@@ -10,6 +10,7 @@ import HeaderSearch from "@/components/HeaderSearch";
 import MobileMenu from "@/components/MobileMenu";
 import BrandLogo from "@/components/BrandLogo";
 import FormLock from "@/components/FormLock";
+import PageDownloads from "@/components/PageDownloads";
 import { financialYearLabel } from "@/lib/financial-year";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
@@ -81,6 +82,7 @@ async function WorkspaceContent({
         </header>
 
         <main className={styles.content}>
+          <PageDownloads />
           {children}
         </main>
       </div>
