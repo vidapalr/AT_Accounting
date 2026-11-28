@@ -5,6 +5,8 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 import { toPaise, inr, inrShort } from "@/lib/reports/money";
 import { getAccountPositions, getCashByPlace, getExpenseBreakdown, getProfitReport } from "@/lib/reports/report-data";
 import { getSyncStatus } from "@/lib/ledger/sync-status";
+import { loadSupplierBalances } from "@/lib/supplier-ledger";
+import { unusualDay } from "@/lib/ai/briefing";
 import { allocate, buildSegments, formatUnits } from "@/lib/investor-shares/engine";
 import { loadShares, profitLookupFor } from "@/lib/investor-shares/data";
 import { cleanParam, reportPeriod, type ReportContent, type ReportType } from "./core";
@@ -412,7 +414,25 @@ async function morningDigest({ db, businessId, place, today }: BuildInput): Prom
   const owingN = Number(owing[0]?.n ?? 0);
   const owingTotal = toPaise(owing[0]?.total ?? 0);
 
-  const attention = newOrders + lowCount + waiting + review;
+  // Bills to pay suppliers, assistant drafts waiting, and whether yesterday was an unusual day.
+  let supplierDue = 0n, suppliersOwed = 0;
+  try {
+    for (const b of (await loadSupplierBalances(db, businessId)).values()) if (b.balance > 0n) { supplierDue += b.balance; suppliersOwed += 1; }
+  } catch { /* no supplier ledger yet */ }
+  let draftsWaiting = 0;
+  try {
+    const [d] = await db.execute<Row[]>(`SELECT COUNT(*) AS n FROM acct_ai_drafts WHERE legal_business_id = ? AND status = 'WAITING'`, [businessId]);
+    draftsWaiting = Number(d[0]?.n ?? 0);
+  } catch { draftsWaiting = 0; }
+  const [daily] = await db.execute<Row[]>(
+    `SELECT h.invoice_date AS d, SUM(h.grand_total) AS t FROM acct_sales_headers h
+      WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.invoice_date >= DATE_SUB(?, INTERVAL 28 DAY) AND h.invoice_date < ?${s.sql}
+      GROUP BY h.invoice_date`,
+    [businessId, yesterday, yesterday, ...s.values]
+  );
+  const unusual = unusualDay(Number(net) / 100, daily.map((r) => Number(r.t)));
+
+  const attention = newOrders + lowCount + waiting + review + draftsWaiting;
   const sections: ReportContent["sections"] = [
     {
       heading: `Yesterday, ${fmtDate(yesterday)}`,
@@ -433,6 +453,9 @@ async function morningDigest({ db, businessId, place, today }: BuildInput): Prom
         ["Low or out-of-stock items", String(lowCount)],
         ["Records waiting to post", String(waiting)],
         ["Records to review", String(review)],
+        ["Assistant drafts to approve", String(draftsWaiting)],
+        ["Suppliers to pay", suppliersOwed ? `${inr(supplierDue)} (${suppliersOwed})` : "None"],
+        ...(unusual ? [["Unusual", unusual]] : []),
       ],
     },
   ];

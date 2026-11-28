@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 
 import { askAssistantAction, type ChatState } from "@/lib/ai-actions";
 import { bigButton, fieldFull, muted } from "@/lib/ui/styles";
@@ -12,10 +12,34 @@ const EXAMPLES = [
   "Who owes us money?",
   "How much stock of kurtis do we have?",
 ];
+const WORK_EXAMPLES = [
+  "Make a bill for Lakshmi: 2 Kanchi pattu sarees",
+  "Reorder the items that are running out",
+  "Prepare reminders for customers who owe us",
+  "Mark Rajeswari present yesterday from 10:00 to 19:00",
+  "Give a ₹2,000 advance to Ravi from the shop cash",
+  "Work out the pay slips for this month",
+];
 
-/** Chat box for the read-only assistant. The conversation is kept on this screen only. */
-export default function AssistantChat() {
+/** Shrinks a phone photo to at most 1600 px (JPEG) so it travels fast and fits the assistant's limit. */
+async function shrinkPhoto(file: File): Promise<File> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.85));
+    return blob ? new File([blob], "photo.jpg", { type: "image/jpeg" }) : file;
+  } catch {
+    return file;
+  }
+}
+
+/** Chat box for the assistant. People allowed to prepare work can ask for drafts and send a photo of a bill. */
+export default function AssistantChat({ canPrepare = false }: { canPrepare?: boolean }) {
   const [state, action, pending] = useActionState<ChatState, FormData>(askAssistantAction, { turns: [] });
+  const [photo, setPhoto] = useState<File | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -37,7 +61,7 @@ export default function AssistantChat() {
           <div>
             <p style={muted}>Try one of these, or type your own question:</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {EXAMPLES.map((q) => (
+              {(canPrepare ? [...WORK_EXAMPLES, ...EXAMPLES.slice(0, 3)] : EXAMPLES).map((q) => (
                 <button key={q} type="button" className="btn-secondary" disabled={pending} onClick={() => ask(q)} style={{ textAlign: "left" }}>{q}</button>
               ))}
             </div>
@@ -63,11 +87,24 @@ export default function AssistantChat() {
         {pending ? <p style={muted}>Looking at your figures…</p> : null}
         <div ref={endRef} />
       </div>
-      <form ref={formRef} action={action} style={{ display: "grid", gap: 8 }}>
+      <form
+        ref={formRef}
+        action={(fd: FormData) => { if (photo) fd.set("photo", photo); else fd.delete("photo"); setPhoto(null); action(fd); }}
+        style={{ display: "grid", gap: 8 }}
+      >
         <label htmlFor="question" style={{ fontWeight: 600 }}>Your question</label>
-        <textarea id="question" name="question" rows={2} maxLength={500} required style={fieldFull} placeholder="e.g. Which size sells most?" />
+        <textarea id="question" name="question" rows={2} maxLength={1000} required={!photo} style={fieldFull}
+          placeholder={canPrepare ? "e.g. Make a bill for Lakshmi, 2 sarees · or add a photo of a supplier bill" : "e.g. Which size sells most?"} />
+        {canPrepare && (
+          <label style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="btn-link" style={{ cursor: "pointer" }}>{photo ? "Change photo" : "Add a photo of a bill or receipt"}</span>
+            <input type="file" accept="image/*" capture="environment" style={{ display: "none" }}
+              onChange={async (e) => { const f = e.target.files?.[0]; setPhoto(f ? await shrinkPhoto(f) : null); }} />
+            {photo && <span style={muted}>Photo ready ({Math.round(photo.size / 1024)} KB). <button type="button" className="btn-link btn-link-small" onClick={() => setPhoto(null)}>Remove</button></span>}
+          </label>
+        )}
         {state.error ? <span role="alert" style={{ color: "#b91c1c" }}>{state.error}</span> : null}
-        <div><button type="submit" disabled={pending} style={bigButton}>{pending ? "Thinking…" : "Ask"}</button></div>
+        <div><button type="submit" disabled={pending} style={bigButton}>{pending ? "Working…" : photo ? "Read the photo" : "Ask"}</button></div>
       </form>
     </div>
   );

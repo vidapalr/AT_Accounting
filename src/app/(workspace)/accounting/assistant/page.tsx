@@ -1,20 +1,31 @@
 import { Suspense } from "react";
 
+import Link from "next/link";
 import { requireAccess } from "@/lib/auth";
+import { canAccess } from "@/lib/access";
 import { assistantReady } from "@/lib/ai/assistant";
 import AssistantChat from "@/components/AssistantChat";
 import { Notice, PageHeader } from "@/components/ui";
 
 async function Content() {
-  await requireAccess("reports");
+  const user = await requireAccess("reports");
+  const canPrepare = canAccess(user.role, "ai_work");
   return (
     <main style={{ maxWidth: 900 }}>
       <PageHeader
         title="Ask about your business"
-        intro="Ask in plain words about sales, products, stock, profit, expenses and dues. The assistant only reads your figures; it never changes, posts or sends anything."
+        intro={canPrepare
+          ? "Ask about sales, stock, profit and dues, or ask it to prepare work: a bill, a purchase from a photo of the supplier bill, a reorder, an advance, attendance, pay slips, a letter. Everything it prepares waits for your approval; it never changes the books by itself."
+          : "Ask in plain words about sales, products, stock, profit, expenses and dues. The assistant only reads your figures; it never changes, posts or sends anything."}
       />
+      {canPrepare && (
+        <p style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <Link className="btn-link" href="/accounting/ai-drafts">Drafts to approve</Link>
+          <Link className="btn-link" href="/accounting/collect-dues">Collect dues</Link>
+        </p>
+      )}
       {assistantReady() ? (
-        <AssistantChat />
+        <AssistantChat canPrepare={canPrepare} />
       ) : (
         <Notice tone="info">
           The assistant is not switched on yet. Add an Anthropic API key as <code>ANTHROPIC_API_KEY</code> in the hosting

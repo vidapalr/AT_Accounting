@@ -1,6 +1,7 @@
 "use server";
 
 import { requireAccess } from "@/lib/auth";
+import { canAccess } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
@@ -8,12 +9,27 @@ import { askAssistant, type ChatTurn } from "@/lib/ai/assistant";
 
 export type ChatState = { turns: ChatTurn[]; error?: string };
 
-/** One question to the read-only assistant; the conversation so far travels with the form. */
+const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+
+/** One question (and maybe a photo of a bill) to the assistant; the conversation so far travels with the form. */
 export async function askAssistantAction(prev: ChatState, form: FormData): Promise<ChatState> {
   const user = await requireAccess("reports");
-  const question = String(form.get("question") ?? "").trim().slice(0, 500);
-  if (!question) return { ...prev, error: "Type a question." };
+  const question = String(form.get("question") ?? "").trim().slice(0, 1000);
+  const photo = form.get("photo");
+  const hasPhoto = photo instanceof File && photo.size > 0;
+  if (!question && !hasPhoto) return { ...prev, error: "Type a question or add a photo." };
+  let image: { mediaType: "image/jpeg" | "image/png" | "image/webp" | "image/gif"; base64: string } | null = null;
+  if (hasPhoto) {
+    if (!PHOTO_TYPES.has(photo.type)) return { ...prev, error: "The photo must be JPG, PNG or WebP." };
+    if (photo.size > 4_500_000) return { ...prev, error: "The photo is too large. Take it again a little further away." };
+    image = { mediaType: photo.type as "image/jpeg", base64: Buffer.from(await photo.arrayBuffer()).toString("base64") };
+  }
   const brand = await getBrand(user.legal_business_id);
-  const answer = await askAssistant(db, { businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question });
-  return { turns: [...prev.turns, { role: "user" as const, text: question }, { role: "assistant" as const, text: answer }].slice(-20) };
+  const canPrepare = canAccess(user.role, "ai_work");
+  const answer = await askAssistant(db, {
+    businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question, image,
+    work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT" } : null,
+  });
+  const said = image ? `${question || "Read this photo"} [photo]` : question;
+  return { turns: [...prev.turns, { role: "user" as const, text: said }, { role: "assistant" as const, text: answer }].slice(-20) };
 }

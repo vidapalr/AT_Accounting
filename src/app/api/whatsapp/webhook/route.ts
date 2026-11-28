@@ -9,6 +9,7 @@ import { optWord } from "@/lib/broadcast-math";
 import { businessIdForWhatsAppNumber, currentBusinessId } from "@/lib/tenant";
 import { loadBrand } from "@/lib/brand";
 import { recordWhatsAppPunch } from "@/lib/attendance-data";
+import { staffMessageToDraft } from "@/lib/ai/staff-whatsapp";
 import { acceptLetterOnWhatsApp } from "@/lib/letter-send";
 
 /**
@@ -139,6 +140,15 @@ export async function POST(request: NextRequest) {
               waMessageId: message.id ?? null,
             });
             continue;
+          }
+          // Staff writing in plain words ("received 10 Kanchi sarees from Ravi Silks", "spent 200 on auto"):
+          // the assistant turns it into a draft for the owner to approve, and replies in a line.
+          if (text) {
+            const staffReply = await staffMessageToDraft(BUSINESS_ID, message.from, text);
+            if (staffReply) {
+              await sendWhatsAppText(message.from, staffReply).catch((e) => console.error("Staff assistant reply failed:", e));
+              continue;
+            }
           }
           const name = change.value?.contacts?.find(c => c.wa_id === message.from)?.profile?.name ?? null;
           await handleIncoming(BUSINESS_ID, { from: message.from, text, id: message.id ?? null, name });
