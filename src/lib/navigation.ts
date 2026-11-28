@@ -318,3 +318,17 @@ export function activeHref(pathname: string, sections: NavSection[]): string | n
   }
   return best;
 }
+
+/** The owner's personal money lives in its own space: its pages start here. */
+export const PERSONAL_SPACE = "/accounting/my-money";
+export const PERSONAL_SECTION = "personal";
+
+export function inPersonalSpace(pathname: string): boolean {
+  return pathname === PERSONAL_SPACE || pathname.startsWith(`${PERSONAL_SPACE}/`) || pathname.startsWith(`${PERSONAL_SPACE}?`);
+}
+
+/** In My money only its own menu shows; in the business, My money is not in the menu (the switch at the top opens it). */
+export function sectionsForSpace(sections: NavSection[], pathname: string): NavSection[] {
+  const personal = inPersonalSpace(pathname);
+  return sections.filter((s) => (s.id === PERSONAL_SECTION) === personal);
+}

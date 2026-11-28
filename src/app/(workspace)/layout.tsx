@@ -1,7 +1,8 @@
 import { Suspense } from "react";
 import { requireUser } from "@/lib/auth";
 import { canOpenPath, ROLE_LABELS } from "@/lib/access";
-import { menuFor, parseModulesOff } from "@/lib/navigation";
+import { menuFor, parseModulesOff, PERSONAL_SECTION } from "@/lib/navigation";
+import SpaceSwitch from "@/components/SpaceSwitch";
 import { businessSetting } from "@/lib/business-settings";
 import SidebarNav from "@/components/SidebarNav";
 import DivisionSwitcher from "@/components/DivisionSwitcher";
@@ -71,6 +72,7 @@ async function WorkspaceContent({
           <HeaderSearch pages={searchable} />
 
           <div className={styles.userArea}>
+            {sections.some((s) => s.id === PERSONAL_SECTION) && <SpaceSwitch />}
             {divisions.length > 1 && user.role !== "INVESTOR" && (
               <DivisionSwitcher divisions={divisions} activeId={activeDivisionId} />
             )}

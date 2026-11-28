@@ -21,7 +21,7 @@ import {
   IdCard,
 } from "lucide-react";
 
-import { activeHref, type NavSection } from "@/lib/navigation";
+import { activeHref, sectionsForSpace, type NavSection } from "@/lib/navigation";
 import styles from "@/app/(workspace)/workspace.module.css";
 
 const ICONS = {
@@ -42,8 +42,9 @@ const ICONS = {
 };
 
 /** Sidebar: the section you are in stays open, the page you are on is highlighted. */
-export default function SidebarNav({ sections }: { sections: NavSection[] }) {
+export default function SidebarNav({ sections: all }: { sections: NavSection[] }) {
   const pathname = usePathname();
+  const sections = sectionsForSpace(all, pathname);
   const active = activeHref(pathname, sections);
   const [openByUser, setOpenByUser] = useState<Record<string, boolean>>({});
 
