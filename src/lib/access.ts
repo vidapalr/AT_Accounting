@@ -83,7 +83,8 @@ export type Feature =
   | "online_orders"
   | "investor_view"
   | "customers"
-  | "tax";
+  | "tax"
+  | "ai_work";
 
 const FEATURE_ROLES: Record<Feature, Role[]> = {
   dashboard: ["GROUP_OWNER", "ACCOUNTANT"],
@@ -116,6 +117,8 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   customers: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
   // Income tax and year-end pack: advance tax, tax statement, loans, papers for the accountant.
   tax: ["GROUP_OWNER", "ACCOUNTANT"],
+  // The assistant prepares drafts (bills, purchases, spending, staff work) and dues reminders; a person approves.
+  ai_work: ["GROUP_OWNER", "ACCOUNTANT"],
 };
 
 export function canAccess(role: string, feature: Feature): boolean {
@@ -132,6 +135,8 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/reconciliation", "reports"],
   ["/accounting/insights", "reports"],
   ["/accounting/assistant", "reports"],
+  ["/accounting/ai-drafts", "ai_work"],
+  ["/accounting/collect-dues", "ai_work"],
   ["/accounting/budgets", "reports"],
   ["/accounting/sales-purchase-report", "reports"],
   ["/accounting/product-profitability", "reports"],

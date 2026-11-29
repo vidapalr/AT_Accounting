@@ -1,0 +1,172 @@
+import "server-only";
+
+/**
+ * The tools that let the assistant prepare work. Lookups only read. `save_draft` writes ONLY to the
+ * assistant's own draft list (acct_ai_drafts): nothing reaches the books, stock or staff records until a
+ * person approves the draft on "Assistant drafts to approve", which runs the normal screen's own save code.
+ */
+import type { Pool, RowDataPacket } from "mysql2/promise";
+
+import { checkDraft, DRAFT_WORDS } from "./draft-kinds";
+import { LETTER_TYPES } from "@/lib/staff-letters";
+import { customerBalances } from "@/lib/customer-balance";
+import { duesReminderText, waLink } from "./dues";
+
+type Row = RowDataPacket & Record<string, string | number | null>;
+export type WorkContext = { businessId: number; userId: number | null; source: "CHAT" | "PHOTO" | "WHATSAPP"; fromPhone?: string | null; today: string; shop: string };
+
+const like = (s: unknown) => `%${String(s ?? "").trim().slice(0, 40).replace(/[%_]/g, "")}%`;
+
+export const WORK_TOOL_DEFS = [
+  {
+    name: "find_items",
+    description: "Find products by name, code or barcode words. Returns variantId (needed for drafts), name, size, colour, code, shop price, suggested price, last buying cost and stock in hand.",
+    input_schema: { type: "object", properties: { search: { type: "string" } }, required: ["search"] },
+  },
+  {
+    name: "find_customers",
+    description: "Find customers by name or phone. Returns name, phone and what they owe (positive) or are owed (negative).",
+    input_schema: { type: "object", properties: { search: { type: "string" } }, required: ["search"] },
+  },
+  {
+    name: "find_suppliers",
+    description: "Find suppliers by name or phone. Returns supplierId (needed for drafts) and name.",
+    input_schema: { type: "object", properties: { search: { type: "string" } }, required: ["search"] },
+  },
+  {
+    name: "find_staff",
+    description: "Find staff by name or phone. Returns employeeId (needed for drafts), name, job, type of work.",
+    input_schema: { type: "object", properties: { search: { type: "string" } }, required: [] },
+  },
+  {
+    name: "find_places",
+    description: "Shops (branchId), warehouses (locationId), cash drawers and bank accounts that can pay (account like CASH:1 or BANK:2, and drawerId for spending), plus the staff letter types.",
+    input_schema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "dues_reminders",
+    description: "Customers who owe money, largest first, each with a polite WhatsApp reminder ready to send with one tap (a link). Use to chase dues.",
+    input_schema: { type: "object", properties: { limit: { type: "number" } }, required: [] },
+  },
+  {
+    name: "save_draft",
+    description: [
+      "Save a piece of work as a DRAFT for a person to approve. It changes nothing by itself. Look up every id first; never invent one.",
+      "kinds and details:",
+      "SALE {branchId, customerName, customerPhone?, date?, lines:[{variantId, name, quantity, price}], note?}",
+      "PURCHASE (a supplier bill, e.g. read from a photo) {supplierId, supplierName, locationId (warehouse), invoiceNo?, date?, lines:[{variantId, name, quantity, cost}], note?}",
+      "PURCHASE_ORDER {supplierId, supplierName, locationId, date?, expectedDate?, lines:[{variantId, name, quantity, cost}], note?}",
+      "SHOP_SPENDING {amount, drawerId, drawerName, kind: DAILYWAGES|TRANSPORT|PACKING|REPAIR|SUPPLIES|PHONE|ADVERT|OTHER, payee?, note?}",
+      "STAFF_ADVANCE {employeeId, employeeName, amount, account (CASH:n or BANK:n), how? (UPI|BANK_TRANSFER|CHEQUE for a bank), instalment?, date?, note?}",
+      "ATTENDANCE {employeeId, employeeName, date, status: PRESENT|HALF_DAY|ABSENT|LEAVE|WEEKLY_OFF|HOLIDAY, inTime? HH:MM, outTime? HH:MM, note?}",
+      "PAYROLL {month: YYYY-MM} (works out the pay slips from attendance; nothing is paid)",
+      "LETTER {employeeId, employeeName, letterType (a key from find_places letters)}",
+      "NOTE {text} (anything else the owner should see)",
+    ].join("\n"),
+    input_schema: {
+      type: "object",
+      properties: { kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, details: { type: "object" } },
+      required: ["kind", "details"],
+    },
+  },
+] as const;
+
+export const WORK_TOOL_NAMES = new Set<string>(WORK_TOOL_DEFS.map((t) => t.name));
+
+export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, input: Record<string, unknown>): Promise<unknown> {
+  const b = ctx.businessId;
+  switch (name) {
+    case "find_items": {
+      const [rows] = await db.query<Row[]>(
+        `SELECT v.id, p.product_name, v.sku, v.barcode, v.size_label, v.color_name, v.shop_price, sp.suggested_price,
+                (SELECT m.unit_cost FROM acct_stock_movements m WHERE m.legal_business_id = v.legal_business_id AND m.variant_id = v.id AND m.quantity_change > 0 AND m.unit_cost IS NOT NULL ORDER BY m.movement_date DESC, m.id DESC LIMIT 1) AS last_cost,
+                (SELECT COALESCE(SUM(m2.quantity_change), 0) FROM acct_stock_movements m2 WHERE m2.legal_business_id = v.legal_business_id AND m2.variant_id = v.id) AS qty
+           FROM acct_product_variants v
+           JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
+           LEFT JOIN acct_selling_prices sp ON sp.legal_business_id = v.legal_business_id AND sp.variant_id = v.id
+          WHERE v.legal_business_id = ? AND v.status = 'ACTIVE' AND (p.product_name LIKE ? OR v.sku LIKE ? OR v.barcode = ?)
+          ORDER BY p.product_name LIMIT 15`,
+        [b, like(input.search), like(input.search), String(input.search ?? "").trim()]
+      );
+      return rows.map((r) => ({
+        variantId: Number(r.id), name: [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" "), code: r.sku,
+        shopPrice: r.shop_price == null ? null : Number(r.shop_price), suggestedPrice: r.suggested_price == null ? null : Number(r.suggested_price),
+        lastCost: r.last_cost == null ? null : Number(r.last_cost), inStock: Number(r.qty),
+      }));
+    }
+    case "find_customers": {
+      const [rows] = await db.query<Row[]>(
+        `SELECT id, full_name, phone FROM acct_customers WHERE legal_business_id = ? AND status = 'ACTIVE' AND (full_name LIKE ? OR phone LIKE ?) ORDER BY full_name LIMIT 10`,
+        [b, like(input.search), like(input.search)]
+      );
+      const bal = await customerBalances(db, b, { customerIds: rows.map((r) => Number(r.id)), includeSupplier: true }).catch(() => new Map<number, { net: bigint }>());
+      return rows.map((r) => {
+        const x = bal.get(Number(r.id));
+        return { name: r.full_name, phone: r.phone, owes: x?.net != null ? Number(x.net) / 100 : null };
+      });
+    }
+    case "find_suppliers": {
+      const [rows] = await db.query<Row[]>(
+        `SELECT id, supplier_name, mobile FROM acct_suppliers WHERE legal_business_id = ? AND status = 'ACTIVE' AND (supplier_name LIKE ? OR mobile LIKE ?) ORDER BY supplier_name LIMIT 10`,
+        [b, like(input.search), like(input.search)]
+      );
+      return rows.map((r) => ({ supplierId: Number(r.id), name: r.supplier_name, phone: r.mobile }));
+    }
+    case "find_staff": {
+      const [rows] = await db.query<Row[]>(
+        `SELECT id, full_name, job_title, employment_type, phone FROM acct_employees WHERE legal_business_id = ? AND status = 'ACTIVE' AND (full_name LIKE ? OR phone LIKE ?) ORDER BY full_name LIMIT 15`,
+        [b, like(input.search), like(input.search)]
+      );
+      return rows.map((r) => ({ employeeId: Number(r.id), name: r.full_name, job: r.job_title, type: r.employment_type }));
+    }
+    case "find_places": {
+      const [branches] = await db.query<Row[]>(`SELECT id, branch_name FROM acct_branches WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY id`, [b]);
+      const [locs] = await db.query<Row[]>(`SELECT id, location_name, location_type FROM acct_inventory_locations WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY id`, [b]);
+      const [cash] = await db.query<Row[]>(`SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY id`, [b]);
+      const [banks] = await db.query<Row[]>(
+        `SELECT id, bank_name FROM acct_bank_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' AND ownership_type = 'BUSINESS' AND verification_status = 'VERIFIED' AND can_send = 1 ORDER BY id`, [b]
+      ).catch(() => [[] as Row[]]);
+      return {
+        shops: branches.map((r) => ({ branchId: Number(r.id), name: r.branch_name })),
+        warehouses: locs.filter((r) => r.location_type === "CENTRAL_WAREHOUSE").map((r) => ({ locationId: Number(r.id), name: r.location_name })),
+        cashDrawers: cash.map((r) => ({ drawerId: Number(r.id), account: `CASH:${r.id}`, name: r.cash_name })),
+        banksThatPay: banks.map((r) => ({ account: `BANK:${r.id}`, name: r.bank_name })),
+        letters: LETTER_TYPES.map((t) => ({ letterType: t.key, name: t.label })),
+      };
+    }
+    case "dues_reminders": {
+      const limit = Math.min(30, Math.max(1, Number(input.limit) || 10));
+      const owing = await customersWhoOwe(db, b, limit);
+      return owing.map((c) => ({ ...c, message: duesReminderText(c.name, c.owes, ctx.shop), sendLink: c.phone ? waLink(c.phone, duesReminderText(c.name, c.owes, ctx.shop)) : null }));
+    }
+    case "save_draft": {
+      const kind = String(input.kind ?? "");
+      const checked = checkDraft(kind, (input.details ?? {}) as Record<string, unknown>, ctx.today);
+      if (!checked.ok) return { saved: false, problem: checked.error };
+      const [res] = await db.execute(
+        `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [b, kind, checked.summary.slice(0, 400), JSON.stringify(checked.payload), ctx.source, ctx.userId, ctx.fromPhone ?? null]
+      );
+      return { saved: true, draftId: Number((res as { insertId: number }).insertId), summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
+    }
+    default:
+      return { error: `Unknown tool ${name}` };
+  }
+}
+
+/** Customers who owe money (after returns and credit), largest first, with their phone. */
+export async function customersWhoOwe(db: Pool, businessId: number, limit: number): Promise<Array<{ customerId: number; name: string; phone: string | null; owes: number }>> {
+  const [rows] = await db.query<Row[]>(
+    `SELECT DISTINCT c.id, c.full_name, c.phone FROM acct_customers c
+       JOIN acct_sales_headers h ON h.customer_id = c.id AND h.legal_business_id = c.legal_business_id AND h.status = 'POSTED'
+      WHERE c.legal_business_id = ? AND c.status = 'ACTIVE'`,
+    [businessId]
+  );
+  if (rows.length === 0) return [];
+  const bal = await customerBalances(db, businessId, { customerIds: rows.map((r) => Number(r.id)), includeSupplier: true });
+  return rows
+    .map((r) => ({ customerId: Number(r.id), name: String(r.full_name), phone: r.phone ? String(r.phone) : null, owes: Number(bal.get(Number(r.id))?.net ?? 0n) / 100 }))
+    .filter((c) => c.owes > 0.5)
+    .sort((a, b) => b.owes - a.owes)
+    .slice(0, limit);
+}

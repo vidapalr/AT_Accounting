@@ -63,7 +63,9 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "Dashboard", href: "/dashboard", hint: "Today's sales, profit and money at a glance" },
       { label: "Insights", href: "/accounting/insights", hint: "Best sellers, who owes, slow stock, what is about to run out" },
-      { label: "Ask about your business", href: "/accounting/assistant", hint: "Type a question about sales, stock, profit or dues and get a plain answer" },
+      { label: "Assistant", href: "/accounting/assistant", hint: "Ask about sales, stock, profit and dues, or have it prepare a bill, a purchase from a photo, a reorder, an advance or pay slips" },
+      { label: "Assistant drafts to approve", href: "/accounting/ai-drafts", hint: "Work the assistant prepared from a chat, a photo or a staff WhatsApp message, waiting for your approval" },
+      { label: "Collect dues", href: "/accounting/collect-dues", hint: "Who owes you, with a WhatsApp reminder ready to send with one tap" },
       { label: "Approvals", href: "/accounting/approvals", hint: "Entries above a limit waiting for a check or a final approval" },
       { label: "My investment", href: "/accounting/my-investment", hint: "Your money in, paid back, and your profit share" },
     ],
@@ -317,4 +319,18 @@ export function activeHref(pathname: string, sections: NavSection[]): string | n
     }
   }
   return best;
+}
+
+/** The owner's personal money lives in its own space: its pages start here. */
+export const PERSONAL_SPACE = "/accounting/my-money";
+export const PERSONAL_SECTION = "personal";
+
+export function inPersonalSpace(pathname: string): boolean {
+  return pathname === PERSONAL_SPACE || pathname.startsWith(`${PERSONAL_SPACE}/`) || pathname.startsWith(`${PERSONAL_SPACE}?`);
+}
+
+/** In My money only its own menu shows; in the business, My money is not in the menu (the switch at the top opens it). */
+export function sectionsForSpace(sections: NavSection[], pathname: string): NavSection[] {
+  const personal = inPersonalSpace(pathname);
+  return sections.filter((s) => (s.id === PERSONAL_SECTION) === personal);
 }

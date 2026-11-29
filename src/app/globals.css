@@ -128,3 +128,10 @@ main nav a.btn-link-primary {
   background: #2f6fed !important;
   color: #fff !important;
 }
+
+/* "Download PDF" takes a picture of the page as it prints: letterhead shown, buttons hidden. */
+.pdf-capture .print-only { display: block !important; }
+.pdf-capture .no-print,
+.pdf-capture .btn-link,
+.pdf-capture main nav a,
+.pdf-capture main button { display: none !important; }

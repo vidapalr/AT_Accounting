@@ -65,6 +65,25 @@ export async function recordWhatsAppPunch(businessId: number, from: string, text
   return punchReply(first, punch, time);
 }
 
+/** The active staff member whose WhatsApp number (or, failing that, mobile) is this number. */
+export async function findStaffByPhone(businessId: number, from: string): Promise<{ id: number; name: string } | null> {
+  const phone = from.replace(/\D/g, "").slice(-10);
+  if (phone.length !== 10) return null;
+  try {
+    const [rows] = await db.query<Row[]>(
+      `SELECT id, full_name FROM acct_employees
+        WHERE legal_business_id = ? AND status = 'ACTIVE'
+          AND (whatsapp_number = ? OR (whatsapp_number IS NULL AND RIGHT(phone, 10) = ?))
+        ORDER BY whatsapp_number IS NULL LIMIT 1`,
+      [businessId, phone, phone]
+    );
+    return rows[0] ? { id: Number(rows[0].id), name: String(rows[0].full_name) } : null;
+  } catch (error) {
+    if (isMissingColumn(error) || isMissingTable(error)) return null;
+    throw error;
+  }
+}
+
 export type RegisterRow = {
   id: number;
   name: string;
