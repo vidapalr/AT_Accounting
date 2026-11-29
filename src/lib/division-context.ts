@@ -54,3 +54,13 @@ export async function divisionOfBranch(
   );
   return rows[0] ? Number(rows[0].division_id) : null;
 }
+
+/** What a division sells (clothing until migration 102 is run, or when not set). */
+export async function divisionTrade(businessId: number, divisionId: number): Promise<string> {
+  try {
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT trade_type FROM acct_divisions WHERE legal_business_id = ? AND id = ?`, [businessId, divisionId]);
+    return String(rows[0]?.trade_type ?? "CLOTHING");
+  } catch {
+    return "CLOTHING";
+  }
+}

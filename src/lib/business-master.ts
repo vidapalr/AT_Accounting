@@ -59,23 +59,26 @@ export async function getBusiness(
 export async function getDivisions(
   businessId: number
 ): Promise<DivisionRecord[]> {
-  const [rows] = await db.execute<DivisionRecord[]>(
-    `SELECT
+  const sql = (trade: string) => `SELECT
        id,
        legal_business_id,
        code,
        name,
-       status,
+       status,${trade}
        DATE_FORMAT(
          created_at, '%Y-%m-%d'
        ) AS created_at
      FROM acct_divisions
      WHERE legal_business_id = ?
-     ORDER BY name`,
-    [businessId]
-  );
-
-  return rows;
+     ORDER BY name`;
+  try {
+    const [rows] = await db.execute<DivisionRecord[]>(sql(" trade_type,"), [businessId]);
+    return rows;
+  } catch {
+    // Migration 102 not run yet: every division is clothing.
+    const [rows] = await db.execute<DivisionRecord[]>(sql(""), [businessId]);
+    return rows;
+  }
 }
 
 export async function getFinancialYears(

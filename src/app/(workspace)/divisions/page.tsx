@@ -9,6 +9,7 @@ import {
 import DivisionChecklist from "@/components/DivisionChecklist";
 import styles from "../masters.module.css";
 import { getBrand } from "@/lib/brand";
+import { TRADE_LABELS, TRADE_TYPES, asTrade } from "@/lib/trade-types";
 
 type PageProps = {
   searchParams: Promise<{
@@ -49,6 +50,7 @@ async function DivisionsContent({
     "Division code already exists.": "Division code already exists.",
     "Invalid division code.": "Invalid division code.",
     "No changes required.": "No changes required.",
+    "Saved.": "Saved.",
     "Unable to create division.": "Unable to create division.",
     "Unable to update division.": "Unable to update division.",
     "Division not found.": "Division not found.",
@@ -118,6 +120,14 @@ async function DivisionsContent({
             />
           </div>
 
+          <div className={styles.formField}>
+            <label htmlFor="divisionTrade" style={{ fontWeight: 600 }}>What does it sell?</label>
+            <select id="divisionTrade" name="trade_type" defaultValue="CLOTHING" required>
+              {TRADE_TYPES.map((t) => <option key={t} value={t}>{TRADE_LABELS[t]}</option>)}
+            </select>
+            <small style={{ color: "#64748b" }}>What it sells decides its forms (size words, batch and expiry, IMEI...). Clothing works exactly as today.</small>
+          </div>
+
           <div className={styles.formSubmit}>
             <button type="submit" className={styles.primaryButton}>
               Create Division
@@ -135,6 +145,7 @@ async function DivisionsContent({
               <tr>
                 <th>Code</th>
                 <th>Division Name</th>
+                <th>Sells</th>
                 <th>Status</th>
                 <th>Created On</th>
                 <th>Action</th>
@@ -149,6 +160,8 @@ async function DivisionsContent({
                   </td>
 
                   <td>{division.name}</td>
+
+                  <td>{TRADE_LABELS[asTrade((division as { trade_type?: string }).trade_type)]}</td>
 
                   <td>
                     <span
@@ -191,6 +204,18 @@ async function DivisionsContent({
                           required
                         />
 
+                        <label htmlFor={`trade-${division.id}`}>
+                          Sells
+                        </label>
+
+                        <select
+                          id={`trade-${division.id}`}
+                          name="trade_type"
+                          defaultValue={asTrade((division as { trade_type?: string }).trade_type)}
+                        >
+                          {TRADE_TYPES.map((t) => <option key={t} value={t}>{TRADE_LABELS[t]}</option>)}
+                        </select>
+
                         <label htmlFor={`status-${division.id}`}>
                           Status
                         </label>
@@ -218,7 +243,7 @@ async function DivisionsContent({
 
               {divisions.length === 0 && (
                 <tr>
-                  <td colSpan={5}>
+                  <td colSpan={6}>
                     No divisions have been created.
                   </td>
                 </tr>

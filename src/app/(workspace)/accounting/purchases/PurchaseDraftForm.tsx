@@ -72,6 +72,8 @@ type Props = {
   draft?: PurchaseDraft;
   /** The business charges GST: costs are as on the supplier's bill, GST included. */
   gstOn?: boolean;
+  /** Words for New item that follow what the division sells (clothing: Size and Colour). */
+  words?: { sizeWord: string; sizeHint: string; colourWord: string | null; colourHint: string };
 };
 
 const MAX_LINE_COUNT = 100;
@@ -85,6 +87,7 @@ export default function PurchaseDraftForm({
   draft,
   prefill,
   gstOn = false,
+  words = { sizeWord: "Size", sizeHint: "Free / L / 42", colourWord: "Colour", colourHint: "Maroon" },
 }: Props) {
   const [lineCount, setLineCount] = useState(
     Math.max(draft?.lines.length ?? prefill?.lines.length ?? 0, 1)
@@ -311,8 +314,8 @@ export default function PurchaseDraftForm({
                           </select>
                         </label>
                         <div style={{ display: "flex", gap: 8 }}>
-                          <label className={styles.field} style={{ flex: 1 }}>Size<input value={newItem.size} onChange={(e) => setNewItem({ ...newItem, size: e.target.value })} placeholder="Free / L / 42" className={styles.control} /></label>
-                          <label className={styles.field} style={{ flex: 1 }}>Colour<input value={newItem.color} onChange={(e) => setNewItem({ ...newItem, color: e.target.value })} placeholder="Maroon" className={styles.control} /></label>
+                          <label className={styles.field} style={{ flex: 1 }}>{words.sizeWord}<input value={newItem.size} onChange={(e) => setNewItem({ ...newItem, size: e.target.value })} placeholder={words.sizeHint} className={styles.control} /></label>
+                          {words.colourWord && <label className={styles.field} style={{ flex: 1 }}>{words.colourWord}<input value={newItem.color} onChange={(e) => setNewItem({ ...newItem, color: e.target.value })} placeholder={words.colourHint || "Maroon"} className={styles.control} /></label>}
                         </div>
                         <label className={styles.field}>Counted in
                           <select value={newItem.unit} onChange={(e) => setNewItem({ ...newItem, unit: e.target.value as "PCS" | "SET" | "METER" })} className={styles.control}>

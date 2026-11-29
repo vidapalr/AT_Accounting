@@ -10,7 +10,8 @@ import {
   createProductAction,
   createProductVariantAction,
 } from "@/lib/product-master-actions";
-import { getActiveDivisionId } from "@/lib/division-context";
+import { divisionTrade, getActiveDivisionId } from "@/lib/division-context";
+import { tradeParts } from "@/lib/trade-types";
 
 type Props = {
   searchParams: Promise<{ result?: string }>;
@@ -95,6 +96,8 @@ async function ProductMasterContent({
 }: Props) {
   const user = await requireAccess("products");
   const DIVISION_ID = await getActiveDivisionId(user);
+  // The words on the item form follow what this division sells (clothing: Size and Colour, as always).
+  const trade = tradeParts(await divisionTrade(user.legal_business_id, DIVISION_ID));
   const query = await searchParams;
   const businessId = user.legal_business_id;
 
@@ -327,24 +330,26 @@ async function ProductMasterContent({
 
 
           <label>
-            Size
+            {trade.sizeWord}
             <input
               name="size_label"
               maxLength={40}
-              placeholder="M / L / XL / FREE"
+              placeholder={trade.sizeHint}
               style={fieldStyle}
             />
           </label>
 
-          <label>
-            Color
-            <input
-              name="color_name"
-              maxLength={80}
-              placeholder="Blue"
-              style={fieldStyle}
-            />
-          </label>
+          {trade.colourWord && (
+            <label>
+              {trade.colourWord}
+              <input
+                name="color_name"
+                maxLength={80}
+                placeholder={trade.colourHint}
+                style={fieldStyle}
+              />
+            </label>
+          )}
 
           <label>
             Design Code (optional, made automatically if empty)
