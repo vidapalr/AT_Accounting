@@ -1,6 +1,8 @@
 
 "use server";
 
+import { asTrade } from "@/lib/trade-types";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -100,6 +102,11 @@ async function createDivision(
        VALUES (?, ?, ?, 'ACTIVE')`,
       [businessId, code, name]
     );
+    // What the division sells; its forms follow it (column added by migration 102).
+    const trade = asTrade(readText(formData, "trade_type"));
+    await connection.execute(`UPDATE acct_divisions SET trade_type = ? WHERE id = ?`, [trade, result.insertId]).catch((e: { code?: string }) => {
+      if (e.code !== "ER_BAD_FIELD_ERROR") throw e;
+    });
 
     await connection.execute(
       `INSERT INTO acct_audit_events
@@ -201,9 +208,15 @@ async function updateDivision(
       return { success: false, message: "Division not found." };
     }
 
+    const trade = readText(formData, "trade_type");
+    if (trade) {
+      await connection.execute(`UPDATE acct_divisions SET trade_type = ? WHERE id = ? AND legal_business_id = ?`, [asTrade(trade), divisionId, businessId]).catch((e: { code?: string }) => {
+        if (e.code !== "ER_BAD_FIELD_ERROR") throw e;
+      });
+    }
     if (current.name === name && current.status === status) {
-      await connection.rollback();
-      return { success: true, message: "No changes required." };
+      await connection.commit();
+      return { success: true, message: "Saved." };
     }
 
     await connection.execute(

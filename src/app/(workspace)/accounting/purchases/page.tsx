@@ -12,7 +12,8 @@ import PurchaseDraftForm, {
   type Prefill,
 } from "./PurchaseDraftForm";
 import styles from "./purchases.module.css";
-import { getActiveDivisionId } from "@/lib/division-context";
+import { divisionTrade, getActiveDivisionId } from "@/lib/division-context";
+import { asTrade, tradeParts } from "@/lib/trade-types";
 import { loadPriceOverrides } from "@/lib/selling-price-data";
 
 type Props = {
@@ -98,6 +99,8 @@ const messages: Record<string, string> = {
 async function PurchaseContent({ searchParams }: Props) {
   const user = await requireAccess("purchases");
   const DIVISION_ID = await getActiveDivisionId(user);
+  const tradeType = asTrade(await divisionTrade(user.legal_business_id, DIVISION_ID));
+  const trade = tradeParts(tradeType);
   const query = await searchParams;
   const businessId = user.legal_business_id;
 
@@ -392,6 +395,7 @@ async function PurchaseContent({ searchParams }: Props) {
         </h2>
         <PurchaseDraftForm
           key={editDraft?.id ?? "new-purchase"}
+          words={tradeType === "CLOTHING" ? undefined : { sizeWord: trade.sizeWord, sizeHint: trade.sizeHint, colourWord: trade.colourWord, colourHint: trade.colourHint }}
           suppliers={suppliers.map((supplier) => ({
             id: Number(supplier.id),
             supplier_code: supplier.supplier_code,
