@@ -39,6 +39,7 @@ export function booksKind(sourceType: string): string {
     case "SALES_INVOICE_EDIT": return "SALES_INVOICE";
     case "SALES_RETURN_EDIT": return "SALES_RETURN";
     case "STOCK_DAMAGE_CANCEL": return "STOCK_DAMAGE";
+    case "STOCK_TRANSFER_SHORTAGE": return "STOCK_TRANSFER"; // missing pieces found later (source id = the move)
     default: return sourceType;
   }
 }

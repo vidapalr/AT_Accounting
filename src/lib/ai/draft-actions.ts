@@ -3,12 +3,14 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { randomUUID } from "node:crypto";
-import type { RowDataPacket } from "mysql2";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { canAccess, type Feature } from "@/lib/access";
-import { DRAFT_FEATURE, DRAFT_WORDS, draftForm, type DraftKind } from "@/lib/ai/draft-kinds";
+import { DRAFT_FEATURE, draftForm, draftOutcome, type DraftKind } from "@/lib/ai/draft-kinds";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
+import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { saveShopSpending } from "@/lib/shop-spending-core";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { createSaleAction } from "@/lib/sales-actions";
@@ -23,67 +25,106 @@ const go = (kind: "saved" | "error", message: string): never => redirect(`${PAGE
 
 /**
  * Approving a draft runs the normal screen's own save code as the person approving, with that screen's own
- * checks and access rules; the screen then opens with the result. A bill, purchase or order lands as a draft
- * on its own screen, to be confirmed there as usual.
+ * checks and access rules. The draft moves WAITING/FAILED -> PROCESSING (so two presses cannot both run it),
+ * then DONE with a link to the record made, or FAILED with the screen's reason so it can be approved again.
  */
 export async function approveAiDraftAction(form: FormData): Promise<void> {
   const user = await requireAccess("ai_work");
   const id = Number(form.get("id"));
   const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT id, kind, payload_json FROM acct_ai_drafts WHERE legal_business_id = ? AND id = ? AND status = 'WAITING'`,
+    `SELECT id, kind, payload_json, status FROM acct_ai_drafts WHERE legal_business_id = ? AND id = ?`,
     [user.legal_business_id, id]
   );
   const draft = rows[0];
-  if (!draft) go("error", "That draft was already handled or is not there.");
+  if (!draft || !["WAITING", "FAILED"].includes(String(draft.status))) go("error", "That draft was already handled or is being saved.");
   const kind = String(draft.kind) as DraftKind;
   const feature = DRAFT_FEATURE[kind];
   if (feature && !canAccess(user.role, feature as Feature)) go("error", "You are not allowed to approve this kind of draft.");
   const payload = JSON.parse(String(draft.payload_json)) as Record<string, unknown>;
 
   // Claim it first, so two people pressing Approve cannot both run it.
-  const [claim] = await db.execute(
-    `UPDATE acct_ai_drafts SET status = 'DONE', decided_by = ?, decided_at = UTC_TIMESTAMP(), result_note = ? WHERE id = ? AND status = 'WAITING'`,
-    [user.id, `Approved: ${DRAFT_WORDS[kind]}`.slice(0, 300), id]
-  );
-  if ((claim as { affectedRows: number }).affectedRows !== 1) go("error", "That draft was already handled.");
-  revalidatePath(PAGE);
+  const [claim] = await db.execute<ResultSetHeader>(
+    `UPDATE acct_ai_drafts SET status = 'PROCESSING', decided_by = ?, decided_at = UTC_TIMESTAMP(), attempts = attempts + 1, result_note = 'Being saved'
+      WHERE id = ? AND legal_business_id = ? AND status IN ('WAITING', 'FAILED')`,
+    [user.id, id, user.legal_business_id]
+  ).catch((e: { code?: string }) => {
+    if (e.code === "ER_BAD_FIELD_ERROR") go("error", "Run the database step 103_ai_draft_outcome in phpMyAdmin first.");
+    throw e;
+  });
+  if (claim.affectedRows !== 1) go("error", "That draft was already handled or is being saved.");
+  const finish = async (ok: boolean, note: string, link: string | null) => {
+    await db.execute(
+      `UPDATE acct_ai_drafts SET status = ?, result_note = ?, result_link = ?, decided_at = UTC_TIMESTAMP() WHERE id = ?`,
+      [ok ? "DONE" : "FAILED", note.slice(0, 300), link, id]
+    );
+    revalidatePath(PAGE);
+  };
 
-  if (kind === "NOTE") go("saved", "Marked as read.");
-  if (kind === "LETTER") redirect(`/accounting/salaries/${Number(payload.employeeId)}/letters?type=${encodeURIComponent(String(payload.letterType))}`);
+  if (kind === "NOTE") { await finish(true, "Read", null); go("saved", "Marked as read."); }
+  if (kind === "LETTER") {
+    const link = `/accounting/salaries/${Number(payload.employeeId)}/letters?type=${encodeURIComponent(String(payload.letterType))}`;
+    await finish(true, "Opened the letter to save and send", link);
+    redirect(link);
+  }
   if (kind === "SHOP_SPENDING") {
     try {
       const saved = await saveShopSpending(user, {
-        kind: String(payload.kind), note: `${String(payload.note ?? "")} · by the assistant`.slice(0, 200), payee: String(payload.payee ?? ""),
+        kind: String(payload.kind), note: `${String(payload.note ?? "")} · from assistant draft #${id}`.slice(0, 200), payee: String(payload.payee ?? ""),
         amount: String(payload.amount), drawerId: Number(payload.drawerId),
       });
-      await db.execute(`UPDATE acct_ai_drafts SET result_note = ? WHERE id = ?`, [`Saved as ${saved.expenseNo}`, id]);
+      await finish(true, `Saved as ${saved.expenseNo}`, "/accounting/expenses");
       go("saved", `Saved as ${saved.expenseNo}.`);
     } catch (e) {
-      if (!(e instanceof QuickExpenseError)) throw e;
-      await db.execute(`UPDATE acct_ai_drafts SET status = 'WAITING', decided_by = NULL, decided_at = NULL, result_note = ? WHERE id = ?`, [`Not saved: ${e.message}`.slice(0, 300), id]);
-      go("error", `Not saved: ${e.message}`);
+      if (isRedirectError(e)) throw e;
+      const reason = e instanceof QuickExpenseError ? e.message : "It could not be saved.";
+      await finish(false, `Not saved: ${reason}`, null);
+      go("error", `Not saved: ${reason} You can correct it and approve again.`);
     }
   }
 
-  // The normal screen's save code, as this person. It opens its own screen with the result.
-  const fields = draftForm(kind, payload, randomUUID());
+  // The normal screen's save code, as this person. Where it sends the person afterwards tells what happened.
+  const fields = draftForm(kind, payload, randomUUID(), id);
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-  switch (kind) {
-    case "SALE": return createSaleAction(fd);
-    case "PURCHASE": return createPurchaseDraftAction(fd);
-    case "PURCHASE_ORDER": return savePurchaseOrderAction(fd);
-    case "STAFF_ADVANCE": return giveStaffAdvanceAction(fd);
-    case "ATTENDANCE": return markAttendanceAction(fd);
-    case "PAYROLL": return preparePayrollAction(fd);
-    default: go("error", "This kind of draft cannot be approved here.");
+  const run: Partial<Record<DraftKind, (f: FormData) => Promise<unknown>>> = {
+    SALE: createSaleAction, PURCHASE: createPurchaseDraftAction, PURCHASE_ORDER: savePurchaseOrderAction,
+    STAFF_ADVANCE: giveStaffAdvanceAction, ATTENDANCE: markAttendanceAction, PAYROLL: preparePayrollAction,
+  };
+  const action = run[kind];
+  if (!action) { await finish(false, "This kind of draft cannot be approved here.", null); go("error", "This kind of draft cannot be approved here."); }
+  try {
+    await action!(fd);
+  } catch (e) {
+    if (!isRedirectError(e)) {
+      console.error("Approving assistant draft failed:", e);
+      await finish(false, "Not saved: something went wrong.", null);
+      go("error", "Not saved: something went wrong. Nothing was changed; you can approve it again.");
+    }
+    const outcome = draftOutcome(kind, getURLFromRedirectError(e as Parameters<typeof getURLFromRedirectError>[0]));
+    await finish(outcome.ok, outcome.ok ? outcome.message : `Not saved: ${outcome.message}`, outcome.link);
+    if (!outcome.ok) go("error", `Not saved: ${outcome.message} The draft is kept; you can approve it again or throw it away.`);
+    throw e; // open the record the screen made
   }
+  await finish(false, "Not saved: the screen did not answer.", null);
+  go("error", "Not saved: the screen did not answer. You can approve it again.");
+}
+
+/** A draft stuck in "being saved" (the server stopped half way) can be put back to try again. */
+export async function retryStuckAiDraftAction(form: FormData): Promise<void> {
+  const user = await requireAccess("ai_work");
+  await db.execute(
+    `UPDATE acct_ai_drafts SET status = 'FAILED', result_note = 'Stopped while saving; check the screen, then approve again or throw away'
+      WHERE legal_business_id = ? AND id = ? AND status = 'PROCESSING' AND decided_at < UTC_TIMESTAMP() - INTERVAL 5 MINUTE`,
+    [user.legal_business_id, Number(form.get("id"))]
+  );
+  revalidatePath(PAGE);
+  go("saved", "Put back. Check the screen it was going to, so it is not saved twice, then approve again or throw it away.");
 }
 
 export async function rejectAiDraftAction(form: FormData): Promise<void> {
   const user = await requireAccess("ai_work");
   await db.execute(
-    `UPDATE acct_ai_drafts SET status = 'REJECTED', decided_by = ?, decided_at = UTC_TIMESTAMP(), result_note = 'Not wanted' WHERE legal_business_id = ? AND id = ? AND status = 'WAITING'`,
+    `UPDATE acct_ai_drafts SET status = 'REJECTED', decided_by = ?, decided_at = UTC_TIMESTAMP(), result_note = 'Not wanted' WHERE legal_business_id = ? AND id = ? AND status IN ('WAITING', 'FAILED')`,
     [user.id, user.legal_business_id, Number(form.get("id"))]
   );
   revalidatePath(PAGE);

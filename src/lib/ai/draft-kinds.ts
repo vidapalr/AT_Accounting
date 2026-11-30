@@ -149,7 +149,8 @@ export function checkDraft(kind: string, p: DraftPayload, today: string): { ok: 
 }
 
 /** The normal screen's form fields for an approved draft (kinds that run a screen's save code). */
-export function draftForm(kind: DraftKind, p: DraftPayload, token: string): Record<string, string> {
+export function draftForm(kind: DraftKind, p: DraftPayload, token: string, draftId?: number): Record<string, string> {
+  const origin = draftId ? `From assistant draft #${draftId}` : "Prepared by the assistant";
   const ls = (p.lines as Line[] | undefined) ?? [];
   const lineFields = (priceKey: "cost") => Object.fromEntries(ls.flatMap((l, i) => [
     [`line_${i}_variant`, String(l.variantId)], [`line_${i}_quantity`, String(l.quantity)], [`line_${i}_${priceKey}`, l.price.toFixed(2)],
@@ -159,33 +160,60 @@ export function draftForm(kind: DraftKind, p: DraftPayload, token: string): Reco
     case "SALE":
       return {
         mode: "DRAFT", branch_id: String(p.branchId), customer_name: String(p.customerName ?? ""), customer_phone: String(p.customerPhone ?? ""),
-        invoice_date: String(p.date), submit_token: token, remarks: note("Prepared by the assistant"),
+        invoice_date: String(p.date), submit_token: token, remarks: note(origin),
         lines_json: JSON.stringify(ls.map((l) => ({ variantId: l.variantId, quantity: String(l.quantity), price: l.price.toFixed(2), discount: "0" }))),
         payments_json: "[]",
       };
     case "PURCHASE":
       return {
         supplier_id: String(p.supplierId), location_id: String(p.locationId), supplier_invoice_no: String(p.invoiceNo ?? ""),
-        invoice_date: String(p.date), remarks: note("Prepared by the assistant"), ...lineFields("cost"),
+        invoice_date: String(p.date), remarks: note(origin), ...lineFields("cost"),
       };
     case "PURCHASE_ORDER":
       return {
         supplier_id: String(p.supplierId), location_id: String(p.locationId), order_date: String(p.date), expected_date: String(p.expectedDate ?? ""),
-        remarks: note("Prepared by the assistant"), ...lineFields("cost"),
+        remarks: note(origin), ...lineFields("cost"),
       };
     case "STAFF_ADVANCE":
       return {
         employee_id: String(p.employeeId), amount: String(p.amount), account: String(p.account), how: String(p.how), given_on: String(p.date),
-        instalment: String(p.instalment ?? ""), note: note("Prepared by the assistant"),
+        instalment: String(p.instalment ?? ""), note: note(origin),
       };
     case "ATTENDANCE":
       return {
         employee_id: String(p.employeeId), work_date: String(p.date), status: String(p.status), in_time: String(p.inTime ?? ""),
-        out_time: String(p.outTime ?? ""), note: note("By the assistant"), month: String(p.date).slice(0, 7),
+        out_time: String(p.outTime ?? ""), note: note(origin), month: String(p.date).slice(0, 7),
       };
     case "PAYROLL":
       return { month: String(p.month) };
     default:
       return {};
   }
+}
+
+/**
+ * What happened when an approved draft ran the normal screen's save code, read from where that screen sent
+ * the person afterwards. ok = the record was made (link = where to see it); otherwise the screen's message.
+ */
+export function draftOutcome(kind: DraftKind, url: string): { ok: boolean; link: string | null; message: string } {
+  const [path, query = ""] = url.split("?");
+  const q = new URLSearchParams(query);
+  const error = q.get("error");
+  if (error) return { ok: false, link: null, message: error };
+  if (kind === "SALE") {
+    const id = q.get("id");
+    if (q.get("result") === "created" && id && /^\d+$/.test(id)) return { ok: true, link: `/accounting/sales/${id}`, message: "Draft bill made" };
+    return { ok: false, link: null, message: `The bill was not made (${q.get("result") ?? "unknown reason"}).` };
+  }
+  if (kind === "PURCHASE") {
+    if (/\/accounting\/purchases\/\d+$/.test(path) && q.get("result") === "draft-saved") return { ok: true, link: path, message: "Purchase saved, waiting for goods" };
+    return { ok: false, link: null, message: `The purchase was not saved (${q.get("result") ?? "unknown reason"}).` };
+  }
+  if (kind === "PURCHASE_ORDER") {
+    if (/\/accounting\/purchase-orders\/\d+$/.test(path)) return { ok: true, link: path, message: "Purchase order saved" };
+    return { ok: false, link: null, message: "The purchase order was not saved." };
+  }
+  const saved = q.get("saved");
+  if (saved) return { ok: true, link: url.slice(0, 300), message: saved.slice(0, 250) };
+  return { ok: false, link: null, message: "It was not saved." };
 }

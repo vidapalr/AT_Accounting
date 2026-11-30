@@ -78,8 +78,9 @@ export default function TransferHistoryTable({transfers, today}: {transfers: Tra
                 <button type="submit" className={styles.actionButton}>Send and receive now</button>
               </form>
             </div>}
-            {t.status === "DISPATCHED" && <form action={receiveStockTransferAction} className={styles.receiveForm} onSubmit={e => {if (!window.confirm(`Confirm full receipt of ${t.transfer_no}? All items will be added to destination stock.`)) e.preventDefault();}}>
-              <input type="hidden" name="transfer_id" value={t.id}/><input type="date" name="received_date" defaultValue={today} min={t.transfer_date} required className={styles.dateControl} aria-label={`Receive date ${t.transfer_no}`}/><button type="submit" className={styles.actionButton}>Receive</button>
+            {t.status === "DISPATCHED" && <form action={receiveStockTransferAction} className={styles.receiveForm} onSubmit={e => {if (!window.confirm(`Receive all of ${t.transfer_no}? Every item is added as arrived fine. To count shortages or damage, open the transfer and use Count and receive.`)) e.preventDefault();}}>
+              <input type="hidden" name="transfer_id" value={t.id}/><input type="date" name="received_date" defaultValue={today} min={t.transfer_date} required className={styles.dateControl} aria-label={`Receive date ${t.transfer_no}`}/><button type="submit" className={styles.actionButton}>Receive all</button>
+              <Link className={styles.editLink} href={`/accounting/stock-transfers?view=${t.id}`}>Count and receive</Link>
             </form>}
             {t.status === "RECEIVED" && <span className={styles.muted}>Completed</span>}
           </td>

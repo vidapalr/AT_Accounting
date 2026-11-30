@@ -3,6 +3,8 @@ import { Suspense } from "react";
 import PrintHeader from "@/components/PrintHeader";
 import Link from "next/link";
 import TransferHistoryTable from "./TransferHistoryTable";
+import { receiveStockTransferAction, settleTransferShortageAction } from "@/lib/stock-transfer-actions";
+import { fromMilli, toMilli } from "@/lib/transfer-receipt";
 import PrintTransferButton from "./PrintTransferButton";
 import type { RowDataPacket } from "mysql2";
 
@@ -55,6 +57,7 @@ interface TransferDetail extends RowDataPacket {
 }
 
 interface TransferDetailLine extends RowDataPacket {
+  line_id: number;
   sku: string;
   product_name: string;
   unit_of_measure: string;
@@ -97,6 +100,10 @@ const messages: Record<string, string> = {
   "not-dispatched": "Only dispatched transfers can be received.",
   "date-invalid": "Receipt date cannot precede transfer date.",
   "valuation-invalid": "Warehouse inventory valuation needs review.",
+  "count-invalid": "Check the counts: fine plus damaged cannot be more than was sent. Nothing was received.",
+  "needs-104": "Run the database step 104_transfer_shortages in phpMyAdmin first. Nothing was received.",
+  "shortage-found": "Missing pieces found and added to stock.",
+  "shortage-lost": "Missing pieces written off as lost.",
   failed: "Unable to save transfer. Check server logs.",
 };
 
@@ -205,6 +212,7 @@ async function TransferContent({ searchParams }: Props) {
   let draft: StockTransferDraft | undefined;
   let selectedTransfer: TransferDetail | undefined;
   let selectedTransferLines: TransferDetailLine[] = [];
+  let shortages: RowDataPacket[] = [];
   const editId =
     edit && /^[1-9]\d*$/.test(edit) &&
     Number.isSafeInteger(Number(edit))
@@ -289,6 +297,7 @@ async function TransferContent({ searchParams }: Props) {
     if (selectedTransfer) {
       const [lines] = await db.execute<TransferDetailLine[]>(
         `SELECT
+           l.id AS line_id,
            v.sku,
            p.product_name,
            v.unit_of_measure,
@@ -315,6 +324,17 @@ async function TransferContent({ searchParams }: Props) {
       );
 
       selectedTransferLines = lines;
+      try {
+        const [sh] = await db.execute<RowDataPacket[]>(
+          `SELECT s.id, s.status, CAST(s.quantity AS CHAR) AS qty, p.product_name, v.sku
+             FROM acct_stock_transfer_shortages s
+             JOIN acct_product_variants v ON v.id = s.variant_id
+             JOIN acct_products p ON p.id = v.product_id
+            WHERE s.legal_business_id = ? AND s.transfer_id = ? ORDER BY s.id`,
+          [businessId, viewId]
+        );
+        shortages = sh;
+      } catch { shortages = []; }
     }
   }
 
@@ -419,6 +439,56 @@ async function TransferContent({ searchParams }: Props) {
               </tbody>
             </table>
           </div>
+          {selectedTransfer.status === "DISPATCHED" && selectedTransferLines.length > 0 && (
+            <form action={receiveStockTransferAction} className={styles.hideWhenPrinting} style={{ marginTop: 16, border: "1px solid #cbd5e1", borderRadius: 10, padding: 14 }}>
+              <h3 style={{ marginTop: 0 }}>Count and receive</h3>
+              <p className={styles.muted}>Count what arrived. Fine pieces go into stock; damaged pieces go into stock and are written off as damaged; anything missing stays open below until it is found or written off.</p>
+              <input type="hidden" name="transfer_id" value={selectedTransfer.id} />
+              <input type="hidden" name="counted" value="1" />
+              <table className={styles.itemsTable}>
+                <thead><tr><th>Item</th><th>Sent</th><th>Arrived fine</th><th>Damaged</th></tr></thead>
+                <tbody>
+                  {selectedTransferLines.map((line) => (
+                    <tr key={String(line.line_id)}>
+                      <td>{line.product_name} — {line.sku}</td>
+                      <td>{line.quantity} {line.unit_of_measure}</td>
+                      <td><input name={`fine_${line.line_id}`} defaultValue={fromMilli(toMilli(String(line.quantity)) ?? 0n)} inputMode="decimal" className={styles.control} style={{ maxWidth: 120 }} aria-label={`Arrived fine: ${line.product_name}`} /></td>
+                      <td><input name={`damaged_${line.line_id}`} defaultValue="0" inputMode="decimal" className={styles.control} style={{ maxWidth: 120 }} aria-label={`Damaged: ${line.product_name}`} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap", marginTop: 10 }}>
+                <label>Received on <input type="date" name="received_date" defaultValue={today} min={selectedTransfer.transfer_date} max={today} required className={styles.dateControl} /></label>
+                <button type="submit" className={styles.actionButton}>Receive what was counted</button>
+              </div>
+            </form>
+          )}
+          {shortages.length > 0 && (
+            <div style={{ marginTop: 16 }}>
+              <h3>Missing on arrival</h3>
+              <table className={styles.itemsTable}>
+                <thead><tr><th>Item</th><th>Missing</th><th>Status</th><th className={styles.hideWhenPrinting}></th></tr></thead>
+                <tbody>
+                  {shortages.map((sh) => (
+                    <tr key={String(sh.id)}>
+                      <td>{String(sh.product_name)} — {String(sh.sku)}</td>
+                      <td>{String(sh.qty)}</td>
+                      <td>{sh.status === "OPEN" ? "Still missing" : sh.status === "FOUND" ? "Found, in stock" : "Written off as lost"}</td>
+                      <td className={styles.hideWhenPrinting}>
+                        {sh.status === "OPEN" && (
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <form action={settleTransferShortageAction}><input type="hidden" name="shortage_id" value={String(sh.id)} /><input type="hidden" name="outcome" value="FOUND" /><button type="submit" className={styles.actionButton}>Found: add to stock</button></form>
+                            <form action={settleTransferShortageAction}><input type="hidden" name="shortage_id" value={String(sh.id)} /><input type="hidden" name="outcome" value="LOST" /><button type="submit" className={styles.secondaryButton}>Lost: write off</button></form>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {selectedTransfer.remarks && (
             <p className={styles.transferRemarks}>
               <strong>Remarks:</strong> {selectedTransfer.remarks}

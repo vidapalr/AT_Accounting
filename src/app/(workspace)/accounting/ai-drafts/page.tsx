@@ -5,7 +5,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { DRAFT_WORDS, type DraftKind, type Line } from "@/lib/ai/draft-kinds";
-import { approveAiDraftAction, rejectAiDraftAction } from "@/lib/ai/draft-actions";
+import { approveAiDraftAction, rejectAiDraftAction, retryStuckAiDraftAction } from "@/lib/ai/draft-actions";
 import { cellTopCompact as cell, muted } from "@/lib/ui/styles";
 import { Badge, EmptyState, Notice, PageHeader, Section, Tabs } from "@/components/ui";
 import ConfirmButton from "@/components/ConfirmButton";
@@ -64,10 +64,11 @@ async function Content({ searchParams }: Props) {
   let ready = true;
   try {
     [rows] = await db.execute<RowDataPacket[]>(
-      `SELECT d.id, d.kind, d.summary, d.payload_json, d.source, d.status, d.from_phone, d.result_note,
+      `SELECT d.id, d.kind, d.summary, d.payload_json, d.source, d.status, d.from_phone, d.result_note, d.result_link,
+              d.decided_at < UTC_TIMESTAMP() - INTERVAL 5 MINUTE AS stuck,
               DATE_FORMAT(DATE_ADD(d.created_at, INTERVAL 330 MINUTE), '%d %b %H:%i') AS made, u.full_name AS who
          FROM acct_ai_drafts d LEFT JOIN acct_app_users u ON u.id = d.created_by
-        WHERE d.legal_business_id = ? AND ${tab === "waiting" ? "d.status = 'WAITING'" : "d.status <> 'WAITING'"}
+        WHERE d.legal_business_id = ? AND ${tab === "waiting" ? "d.status IN ('WAITING', 'FAILED', 'PROCESSING')" : "d.status IN ('DONE', 'REJECTED')"}
         ORDER BY d.id DESC LIMIT 100`,
       [user.legal_business_id]
     );
@@ -80,7 +81,7 @@ async function Content({ searchParams }: Props) {
       <PageHeader title="Assistant drafts to approve" intro="Work the assistant prepared from a chat, a photo or a staff WhatsApp message. Nothing has changed yet: approve to save it through the normal screen, or throw it away." />
       {q.saved && <Notice tone="ok">{q.saved}</Notice>}
       {q.error && <Notice tone="error">{q.error}</Notice>}
-      {!ready && <Notice tone="warn">This page needs the new database step <strong>101_ai_drafts</strong>. Paste it in the phpMyAdmin SQL tab, then reload.</Notice>}
+      {!ready && <Notice tone="warn">This page needs the database steps <strong>101_ai_drafts</strong> and <strong>103_ai_draft_outcome</strong>. Paste them in the phpMyAdmin SQL tab, then reload.</Notice>}
       <p style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <Link className="btn-link btn-link-primary" href="/accounting/assistant">Ask the assistant</Link>
         <Link className="btn-link" href="/accounting/collect-dues">Collect dues</Link>
@@ -94,17 +95,29 @@ async function Content({ searchParams }: Props) {
         const payload = JSON.parse(String(r.payload_json)) as Record<string, unknown>;
         return (
           <Section key={String(r.id)} title={String(r.summary)}
-            aside={r.status === "WAITING" ? <Badge tone="wait">{DRAFT_WORDS[kind] ?? kind}</Badge> : <Badge tone={r.status === "DONE" ? "ok" : undefined}>{r.status === "DONE" ? "Approved" : "Thrown away"}</Badge>}>
+            aside={
+              r.status === "WAITING" ? <Badge tone="wait">{DRAFT_WORDS[kind] ?? kind}</Badge>
+              : r.status === "FAILED" ? <Badge tone="bad">Not saved</Badge>
+              : r.status === "PROCESSING" ? <Badge tone="info">Being saved</Badge>
+              : <Badge tone={r.status === "DONE" ? "ok" : undefined}>{r.status === "DONE" ? "Approved" : "Thrown away"}</Badge>
+            }>
             <p style={{ ...muted, marginTop: 0 }}>
               {SOURCE[String(r.source)] ?? String(r.source)}{r.from_phone ? ` (${String(r.from_phone)})` : r.who ? ` by ${String(r.who)}` : ""} · {String(r.made)}
               {r.result_note ? ` · ${String(r.result_note)}` : ""}
+              {r.result_link ? <> · <Link href={String(r.result_link)}>Open what was made</Link></> : null}
             </p>
             <Details kind={kind} p={payload} />
-            {r.status === "WAITING" && (
+            {r.status === "PROCESSING" && Number(r.stuck) === 1 && (
+              <form action={retryStuckAiDraftAction} style={{ marginTop: 12 }}>
+                <input type="hidden" name="id" value={String(r.id)} />
+                <ConfirmButton label="Stuck? Put it back" question="Put this draft back so it can be approved again? First check the screen it was going to, so it is not saved twice." />
+              </form>
+            )}
+            {(r.status === "WAITING" || r.status === "FAILED") && (
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 12 }}>
                 <form action={approveAiDraftAction}>
                   <input type="hidden" name="id" value={String(r.id)} />
-                  <ConfirmButton label={kind === "NOTE" ? "Mark as read" : "Approve"} className="btn-link btn-link-primary" question={`${String(r.summary)}\n\n${AFTER[kind] ?? "Approve?"}`} />
+                  <ConfirmButton label={kind === "NOTE" ? "Mark as read" : r.status === "FAILED" ? "Approve again" : "Approve"} className="btn-link btn-link-primary" question={`${String(r.summary)}\n\n${AFTER[kind] ?? "Approve?"}`} />
                 </form>
                 <form action={rejectAiDraftAction}>
                   <input type="hidden" name="id" value={String(r.id)} />

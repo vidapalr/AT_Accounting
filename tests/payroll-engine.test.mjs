@@ -116,3 +116,29 @@ test("professional tax slabs read and written as text", () => {
   const feb = computePayslip({ ...base, month: "2027-02", daysInMonth: 28, paidDays: 28, monthlySalary: R(12000) }, { ...on, pt: { enabled: true, slabs: s } });
   assert.equal(rs(feb.employee.pt), 300);
 });
+
+test("half days are paid without a crash, with ESI on and off (review HR-01)", () => {
+  const onEsi = { ...DEFAULT_SETTINGS, esi: { ...DEFAULT_SETTINGS.esi, enabled: true } };
+  const offEsi = { ...DEFAULT_SETTINGS, esi: { ...DEFAULT_SETTINGS.esi, enabled: false } };
+  for (const settings of [onEsi, offEsi]) {
+    for (const paidDays of [0, 0.5, 14.5, 30.5, 31]) {
+      const s = computePayslip({ ...base, paidDays }, settings);
+      assert.ok(s.net >= 0n, `net for ${paidDays} days`);
+    }
+  }
+  const half = computePayslip({ ...base, paidDays: 14.5 }, onEsi);
+  const whole = computePayslip({ ...base, paidDays: 15 }, onEsi);
+  assert.ok(half.gross < whole.gross);
+});
+
+test("ESI low-wage limit at the exact boundary with half days", () => {
+  const limit = DEFAULT_SETTINGS.esi.lowDailyWage; // paise a day
+  const settings = { ...DEFAULT_SETTINGS, esi: { ...DEFAULT_SETTINGS.esi, enabled: true }, pf: { ...DEFAULT_SETTINGS.pf, enabled: false } };
+  const one = [{ code: "BASIC", name: "Basic", percentBps: null, pfWage: true, esiWage: true }];
+  // 30-day month, 14.5 days paid: earned = monthly * 14.5 / 30. Choose monthly so the day rate equals the limit exactly.
+  const monthly = limit * 30n;
+  const at = computePayslip({ ...base, month: "2026-11", daysInMonth: 30, paidDays: 14.5, monthlySalary: monthly, components: one }, settings);
+  assert.match(at.notes.join(" "), /low-wage/);
+  const above = computePayslip({ ...base, month: "2026-11", daysInMonth: 30, paidDays: 14.5, monthlySalary: monthly + 3000n, components: one }, settings);
+  assert.doesNotMatch(above.notes.join(" "), /low-wage/);
+});

@@ -87,6 +87,8 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "100_bank_reconcile", table: "acct_bank_reconcile_checks" },
   { file: "101_ai_drafts", table: "acct_ai_drafts" },
   { file: "102_division_trade", table: "acct_divisions", column: "trade_type" },
+  { file: "103_ai_draft_outcome", table: "acct_ai_drafts", column: "result_link" },
+  { file: "104_transfer_shortages", table: "acct_stock_transfer_shortages" },
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
   { file: "084_letter_templates", table: "acct_letter_templates" },

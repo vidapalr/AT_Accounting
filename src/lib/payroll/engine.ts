@@ -170,7 +170,9 @@ export function computePayslip(input: PayslipInput, settings: PayrollSettings): 
   const esiWageEarned = parts.reduce((t, x, i) => (x.c.esiWage ? t + earnings[i].earned : t), 0n);
   const esiWageFull = parts.reduce((t, x) => (x.c.esiWage ? t + x.full : t), 0n);
   const esiOn = settings.esi.enabled && input.person.esiMember && esiWageEarned > 0n && (esiWageFull <= settings.esi.wageLimit || input.esiCarriedOver === true);
-  const lowWage = paid > 0 && esiWageEarned / BigInt(paid) <= settings.esi.lowDailyWage;
+  // Average pay for a day, compared without dividing: paid days can be a half (14.5), so count in half-days.
+  const halfDays = BigInt(Math.round(paid * 2));
+  const lowWage = halfDays > 0n && esiWageEarned * 2n <= settings.esi.lowDailyWage * halfDays;
   const empEsi = esiOn && !lowWage ? ceilRupee(pct(esiWageEarned, settings.esi.employeeRateBps)) : 0n;
   const erEsi = esiOn ? ceilRupee(pct(esiWageEarned, settings.esi.employerRateBps)) : 0n;
   if (esiOn && lowWage) notes.push("Average pay for a day is at or below the ESI low-wage limit: no employee ESI share.");

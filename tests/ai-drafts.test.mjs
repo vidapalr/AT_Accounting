@@ -55,3 +55,17 @@ test("morning briefing flags an unusual day", async () => {
   assert.equal(unusualDay(16000, usual), "Sales were 60% above a usual day.");
   assert.equal(unusualDay(1, [5, 5]), null);
 });
+
+test("what happened after approving: success links to the record, a refusal keeps the reason (review AI-01)", async () => {
+  const { draftOutcome } = await import("../src/lib/ai/draft-kinds.ts");
+  assert.deepEqual(draftOutcome("SALE", "/accounting/sales?result=created&id=901"), { ok: true, link: "/accounting/sales/901", message: "Draft bill made" });
+  assert.equal(draftOutcome("SALE", "/accounting/sales?result=invalid-branch").ok, false);
+  assert.equal(draftOutcome("PURCHASE", "/accounting/purchases/77?result=draft-saved").link, "/accounting/purchases/77");
+  assert.equal(draftOutcome("PURCHASE", "/accounting/purchases?result=invalid-line").ok, false);
+  assert.equal(draftOutcome("PURCHASE_ORDER", "/accounting/purchase-orders/5?saved=created").ok, true);
+  assert.equal(draftOutcome("PURCHASE_ORDER", "/accounting/purchase-orders/new?error=Check%20the%20dates").message, "Check the dates");
+  assert.equal(draftOutcome("STAFF_ADVANCE", "/accounting/staff-advances?saved=ADV-1").ok, true);
+  assert.equal(draftOutcome("ATTENDANCE", "/accounting/attendance?month=2026-11&error=Choose%20the%20person.").ok, false);
+  const f = (await import("../src/lib/ai/draft-kinds.ts")).draftForm("PAYROLL", { month: "2026-11" }, "t", 12);
+  assert.deepEqual(f, { month: "2026-11" });
+});
