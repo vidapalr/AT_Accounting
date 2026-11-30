@@ -8,6 +8,8 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
+import { orderProgress } from "@/lib/purchase-order-progress";
+import { todayInIndia } from "@/lib/reports/money";
 import { nextCode } from "@/lib/codes";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { parseOrderLines } from "@/lib/po-math";
@@ -111,51 +113,85 @@ export async function savePurchaseOrderAction(form: FormData): Promise<void> {
 
 export async function cancelPurchaseOrderAction(form: FormData): Promise<void> {
   const user = await requireAccess("purchases");
+  const divisionId = await getActiveDivisionId(user);
   const id = Number(text(form, "order_id"));
   const back = `${PAGE}/${id}`;
   await run(back, async (conn) => {
     const [r] = await conn.execute<ResultSetHeader>(
-      `UPDATE acct_purchase_orders SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ? AND status = 'OPEN'`,
-      [user.legal_business_id, id]
+      `UPDATE acct_purchase_orders SET status = 'CANCELLED' WHERE legal_business_id = ? AND division_id = ? AND id = ? AND status = 'OPEN'`,
+      [user.legal_business_id, divisionId, id]
     );
-    if (r.affectedRows !== 1) throw new Stop("This order is not open");
+    if (r.affectedRows !== 1) throw new Stop("Only an order with nothing received yet can be cancelled. Use Close the rest instead.");
     return `${back}?saved=cancelled`;
   });
 }
 
-/** Goods arrived: make a purchase draft from the order (items and prices copied) and open it. */
+/** The supplier will not send the rest: the order is closed with what was received. */
+export async function closePurchaseOrderAction(form: FormData): Promise<void> {
+  const user = await requireAccess("purchases");
+  const divisionId = await getActiveDivisionId(user);
+  const id = Number(text(form, "order_id"));
+  const back = `${PAGE}/${id}`;
+  await run(back, async (conn) => {
+    const [r] = await conn.execute<ResultSetHeader>(
+      `UPDATE acct_purchase_orders SET status = 'CLOSED' WHERE legal_business_id = ? AND division_id = ? AND id = ? AND status = 'PART_RECEIVED'`,
+      [user.legal_business_id, divisionId, id]
+    );
+    if (r.affectedRows !== 1) throw new Stop("Only a partly received order can be closed");
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'PURCHASE_ORDER_CLOSED', 'PURCHASE_ORDER', ?, '{}')`,
+      [user.legal_business_id, user.id, id]
+    );
+    return `${back}?saved=closed`;
+  });
+}
+
+/**
+ * Goods arrived: make a purchase draft for what is still to come (items and prices copied) and open it.
+ * Change the quantities on the draft to what really arrived. The order moves to Partly received or
+ * Received only when that purchase is received (posted). If a draft from this order is already waiting,
+ * that draft is opened instead of making another.
+ */
 export async function receivePurchaseOrderAction(form: FormData): Promise<void> {
   const user = await requireAccess("purchases");
   const businessId = user.legal_business_id;
+  const divisionId = await getActiveDivisionId(user);
   const id = Number(text(form, "order_id"));
   const back = `${PAGE}/${id}`;
   await run(back, async (conn) => {
     const [orders] = await conn.execute<RowDataPacket[]>(
-      `SELECT * FROM acct_purchase_orders WHERE legal_business_id = ? AND id = ? AND status = 'OPEN' FOR UPDATE`,
-      [businessId, id]
+      `SELECT * FROM acct_purchase_orders WHERE legal_business_id = ? AND division_id = ? AND id = ? AND status IN ('OPEN', 'PART_RECEIVED') FOR UPDATE`,
+      [businessId, divisionId, id]
     );
     const o = orders[0];
-    if (!o) throw new Stop("This order is not open");
-    const [lines] = await conn.execute<RowDataPacket[]>(`SELECT * FROM acct_purchase_order_lines WHERE order_id = ? ORDER BY line_no`, [id]);
+    if (!o) throw new Stop("This order is not waiting for goods");
+    const [waiting] = await conn.execute<RowDataPacket[]>(
+      `SELECT id FROM acct_purchase_headers WHERE legal_business_id = ? AND purchase_order_id = ? AND status = 'DRAFT' ORDER BY id LIMIT 1`,
+      [businessId, id]
+    );
+    if (waiting[0]) return `/accounting/purchases/${Number(waiting[0].id)}?result=from-order`;
+    const progress = (await orderProgress(conn, businessId, id)).filter((l) => l.open > 0n);
+    if (progress.length === 0) throw new Stop("Everything on this order has been received");
     const purchaseNo = "ATX-PUR-" + randomBytes(8).toString("hex").toUpperCase();
     const [h] = await conn.execute<ResultSetHeader>(
-      `INSERT INTO acct_purchase_headers (legal_business_id, division_id, purchase_no, supplier_id, invoice_date, receiving_location_id, status, remarks, created_by)
-       VALUES (?, ?, ?, ?, CURDATE(), ?, 'DRAFT', ?, ?)`,
-      [businessId, o.division_id, purchaseNo, o.supplier_id, o.location_id, `From purchase order ${o.order_no}`, user.id]
+      `INSERT INTO acct_purchase_headers (legal_business_id, division_id, purchase_no, supplier_id, invoice_date, receiving_location_id, status, remarks, created_by, purchase_order_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)`,
+      [businessId, o.division_id, purchaseNo, o.supplier_id, todayInIndia(), o.location_id, `From purchase order ${o.order_no}`, user.id, id]
     );
-    for (const l of lines) {
+    for (const [i, l] of progress.entries()) {
+      const qty = `${l.open / 1000n}.${String(l.open % 1000n).padStart(3, "0")}`;
       await conn.execute(
         `INSERT INTO acct_purchase_lines (legal_business_id, division_id, purchase_id, line_no, variant_id, quantity, unit_cost, line_amount)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [businessId, o.division_id, h.insertId, l.line_no, l.variant_id, l.quantity, l.unit_cost, l.line_amount]
+        [businessId, o.division_id, h.insertId, i + 1, l.variantId, qty, l.unitCost.toFixed(4), ((l.unitCost * Number(l.open)) / 1000).toFixed(2)]
       );
     }
-    await conn.execute(`UPDATE acct_purchase_orders SET status = 'RECEIVED', purchase_id = ? WHERE id = ?`, [h.insertId, id]);
+    await conn.execute(`UPDATE acct_purchase_orders SET purchase_id = COALESCE(purchase_id, ?) WHERE id = ?`, [h.insertId, id]);
     await conn.execute(
-      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'PURCHASE_ORDER_RECEIVED', 'PURCHASE_ORDER', ?, ?)`,
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'PURCHASE_ORDER_GOODS_DRAFT', 'PURCHASE_ORDER', ?, ?)`,
       [businessId, user.id, id, JSON.stringify({ orderNo: o.order_no, purchaseId: h.insertId, purchaseNo })]
     );
     revalidatePath("/accounting/purchases");
-    return `/accounting/purchases?edit=${h.insertId}`;
+    return `/accounting/purchases/${h.insertId}?result=from-order`;
   });
 }

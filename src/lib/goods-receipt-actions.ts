@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { refreshOrderForPurchase } from "@/lib/purchase-order-progress";
 import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { applyPurchaseGst } from "@/lib/gst/data";
@@ -387,6 +388,8 @@ export async function postGoodsReceiptAction(
                   }),
                 ]
               );
+              // A purchase made from an order moves the order to Partly received / Received (review PO-01).
+              await refreshOrderForPurchase(conn, businessId, purchaseId);
 
               await conn.commit();
               outcome = "posted";

@@ -59,6 +59,7 @@ const cell: React.CSSProperties = {
 };
 
 const messages: Record<string, string> = {
+  "from-order": "Purchase draft made from the order with what is still to come. Change the quantities to what really arrived, then receive the goods below. The order counts them once received.",
   "draft-saved": "Purchase saved. When the goods arrive at the warehouse, receive them below. Selling prices typed on the lines are already in use.",
   posted: "Goods received. Warehouse stock is updated. Next: move it to the shop, and pay the supplier.",
   edited: "Purchase changed. The old entry was reversed and the new one will be posted.",
@@ -173,9 +174,11 @@ async function PurchaseDetailContent({
   let orderCheck: { orderNo: string; rows: MatchRow[] } | null = null;
   try {
     const [ords] = await db.execute<RowDataPacket[]>(
-      `SELECT id, order_no FROM acct_purchase_orders
-        WHERE legal_business_id = ? AND purchase_id = ? LIMIT 1`,
-      [businessId, purchaseId]
+      `SELECT o.id, o.order_no FROM acct_purchase_orders o
+        WHERE o.legal_business_id = ?
+          AND (o.purchase_id = ? OR o.id = (SELECT h.purchase_order_id FROM acct_purchase_headers h WHERE h.id = ? AND h.legal_business_id = o.legal_business_id))
+        LIMIT 1`,
+      [businessId, purchaseId, purchaseId]
     );
     if (ords[0]) {
       const [ol] = await db.execute<RowDataPacket[]>(

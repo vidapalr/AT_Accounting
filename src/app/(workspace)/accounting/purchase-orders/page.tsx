@@ -27,7 +27,7 @@ async function Content({ searchParams }: Props) {
             ROUND(COALESCE((SELECT SUM(l.line_amount) FROM acct_purchase_order_lines l WHERE l.order_id = o.id), 0) * 100) AS total_paise,
             (SELECT COUNT(*) FROM acct_purchase_order_lines l WHERE l.order_id = o.id) AS items
        FROM acct_purchase_orders o JOIN acct_suppliers s ON s.id = o.supplier_id
-      WHERE o.legal_business_id = ? AND o.division_id = ?${all ? "" : " AND o.status = 'OPEN'"}
+      WHERE o.legal_business_id = ? AND o.division_id = ?${all ? "" : " AND o.status IN ('OPEN', 'PART_RECEIVED')"}
       ORDER BY o.id DESC LIMIT 200`,
     [user.legal_business_id, divisionId]
   );
@@ -47,14 +47,14 @@ async function Content({ searchParams }: Props) {
           <thead><tr><th style={cell}>Order</th><th style={cell}>Supplier</th><th style={cell}>Expected</th><th style={{ ...cell, textAlign: "right" }}>Value</th><th style={cell}>Status</th></tr></thead>
           <tbody>
             {orders.map((o) => {
-              const late = o.status === "OPEN" && o.ed && String(o.ed) < today;
+              const late = (o.status === "OPEN" || o.status === "PART_RECEIVED") && o.ed && String(o.ed) < today;
               return (
                 <tr key={String(o.id)}>
                   <td style={cell}><Link href={`/accounting/purchase-orders/${o.id}`}>{String(o.order_no)}</Link><br /><span style={{ color: "#64748b", fontSize: 13 }}>{pretty(String(o.od))} · {String(o.items)} items</span></td>
                   <td style={cell}>{String(o.supplier_name)}</td>
                   <td style={{ ...cell, color: late ? "#b91c1c" : undefined }}>{o.ed ? pretty(String(o.ed)) : "—"}{late ? " (late)" : ""}</td>
                   <td style={{ ...cell, textAlign: "right" }}>{rupees(BigInt(o.total_paise as number | string))}</td>
-                  <td style={cell}>{o.status === "OPEN" ? "Waiting" : o.status === "RECEIVED" ? "Received" : "Cancelled"}</td>
+                  <td style={cell}>{({ OPEN: "Waiting", PART_RECEIVED: "Partly received", RECEIVED: "Received", CLOSED: "Closed", CANCELLED: "Cancelled" } as Record<string, string>)[String(o.status)] ?? String(o.status)}</td>
                 </tr>
               );
             })}

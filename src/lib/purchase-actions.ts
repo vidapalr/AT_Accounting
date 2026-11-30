@@ -8,6 +8,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
+import { refreshOrderForPurchase } from "@/lib/purchase-order-progress";
 import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
@@ -796,6 +797,7 @@ export async function editReceivedPurchaseAction(form: FormData): Promise<void> 
                 })]
               );
 
+              await refreshOrderForPurchase(conn, businessId, purchaseId);
               await conn.commit();
               outcome = "edited";
             }
