@@ -42,8 +42,8 @@ export async function findOrCreateCustomer(
     try {
       await conn.execute<ResultSetHeader>(
         `INSERT INTO acct_customers
-           (legal_business_id, customer_code, full_name, phone, customer_type, created_by)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (legal_business_id, customer_code, full_name, phone, customer_type, whatsapp_opt_in, created_by)
+         VALUES (?, ?, ?, ?, ?, 1, ?)`,
         [
           input.businessId,
           code,

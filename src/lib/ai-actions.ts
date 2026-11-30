@@ -25,7 +25,7 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
     image = { mediaType: photo.type as "image/jpeg", base64: Buffer.from(await photo.arrayBuffer()).toString("base64") };
   }
   const brand = await getBrand(user.legal_business_id);
-  const canPrepare = canAccess(user.role, "ai_work");
+  const canPrepare = canAccess(user, "ai_work");
   const answer = await askAssistant(db, {
     businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question, image,
     work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT" } : null,

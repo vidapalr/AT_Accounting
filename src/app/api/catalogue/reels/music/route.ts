@@ -11,7 +11,7 @@ const BACK = "/accounting/catalogue/reels/music";
 /** Owner or staff with catalogue access adds a licence-free song for reels. */
 export async function POST(request: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !canAccess(user.role, "products")) return new NextResponse("Unauthorized", { status: 401 });
+  if (!user || !canAccess(user, "products")) return new NextResponse("Unauthorized", { status: 401 });
   const form = await request.formData();
   const file = form.get("file");
   const name = String(form.get("name") ?? "").trim().slice(0, 120);

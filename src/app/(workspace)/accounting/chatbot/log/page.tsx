@@ -24,7 +24,7 @@ type Props = { searchParams: Promise<{ check?: string; sub?: string; why?: strin
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("online_orders");
   const query = await searchParams;
-  const canSetUp = canAccess(user.role, "dashboard");
+  const canSetUp = canAccess(user, "dashboard");
   const conn = canSetUp && query.check === "1" ? await checkWaConnection() : null;
   const host = (await headers()).get("host") ?? "your-site";
   const biz = user.legal_business_id;

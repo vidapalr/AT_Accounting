@@ -184,7 +184,7 @@ async function InvoiceList({ searchParams }: Props) {
   });
 
   // People who are also our suppliers: what we owe them covers their unpaid bills (until a set-off is recorded).
-  const covered = canAccess(user.role, "both_sides")
+  const covered = canAccess(user, "both_sides")
     ? await billsCoveredBySupplier(db, businessId, invoices.filter((i) => i.status === "POSTED").map((i) => Number(i.customer_id ?? 0)))
     : new Map();
   const coveredTotal = [...covered.values()].reduce((sum, c) => sum + Number(c.covered) / 100, 0);

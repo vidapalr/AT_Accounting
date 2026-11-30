@@ -9,7 +9,7 @@ import { readMediaRange } from "@/lib/media-storage";
 /** Plays an uploaded track (signed-in staff only). */
 export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
-  if (!user || !canAccess(user.role, "products")) return new NextResponse("Unauthorized", { status: 401 });
+  if (!user || !canAccess(user, "products")) return new NextResponse("Unauthorized", { status: 401 });
   const { id } = await context.params;
   if (!/^[1-9]\d*$/.test(id)) return new NextResponse("Not found", { status: 404 });
   const [rows] = await db.execute<RowDataPacket[]>(

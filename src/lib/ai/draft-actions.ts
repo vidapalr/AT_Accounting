@@ -39,7 +39,7 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
   if (!draft || !["WAITING", "FAILED"].includes(String(draft.status))) go("error", "That draft was already handled or is being saved.");
   const kind = String(draft.kind) as DraftKind;
   const feature = DRAFT_FEATURE[kind];
-  if (feature && !canAccess(user.role, feature as Feature)) go("error", "You are not allowed to approve this kind of draft.");
+  if (feature && !canAccess(user, feature as Feature)) go("error", "You are not allowed to approve this kind of draft.");
   const payload = JSON.parse(String(draft.payload_json)) as Record<string, unknown>;
 
   // Claim it first, so two people pressing Approve cannot both run it.

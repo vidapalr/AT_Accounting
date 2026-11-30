@@ -124,7 +124,7 @@ async function CustomerPage({ params, searchParams }: Props) {
   const paid = list.reduce((s, b) => s + b.paid, 0);
   const dues = billed - paid;
   // One figure for this person: unpaid bills, less returns and credit we owe them, less what we owe them as a supplier.
-  const balance = await customerBalance(db, businessId, customerId, canAccess(user.role, "both_sides"));
+  const balance = await customerBalance(db, businessId, customerId, canAccess(user, "both_sides"));
   const net = Number(balance.net);
   const breakdown = balanceBreakdown(balance, (p) => `₹${inr(Number(p))}`);
   const average = list.length ? Math.round(billed / list.length) : 0;

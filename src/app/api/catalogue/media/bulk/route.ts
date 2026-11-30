@@ -10,7 +10,7 @@ import { detectMedia, deleteMedia, saveMedia, MAX_IMAGE_BYTES } from "@/lib/medi
 /** One or many photos for each of many products in one go. Fields are named photo_<productId>; a field can hold several files (at most 12 per product). */
 export async function POST(request: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !canAccess(user.role, "products")) return new NextResponse("Unauthorized", { status: 401 });
+  if (!user || !canAccess(user, "products")) return new NextResponse("Unauthorized", { status: 401 });
 
   let form: FormData;
   try {

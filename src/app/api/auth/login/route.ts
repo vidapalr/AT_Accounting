@@ -6,6 +6,7 @@ import {
 import { hasTwoStep, startChallenge } from "@/lib/two-step";
 import { tooManyAttempts, recordWrongPassword, tidyAfterLogin } from "@/lib/login-guard";
 import { fromThisSite, siteOrigin } from "@/lib/same-origin";
+import { loginId } from "@/lib/staff-login-rules";
 
 export async function POST(request: NextRequest) {
   const publicOrigin = siteOrigin(request);
@@ -31,7 +32,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.redirect(loginUrl, 303);
   }
 
-  const cleanEmail = email.trim().toLowerCase();
+  // Count wrong tries per person, however the mobile number was typed (+91, 0, spaces).
+  const cleanEmail = loginId(email)?.value ?? email.trim().toLowerCase();
   const ip = (request.headers.get("x-forwarded-for") ?? "").split(",")[0].trim().slice(0, 64);
 
   try {

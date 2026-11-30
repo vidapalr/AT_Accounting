@@ -8,7 +8,7 @@ import { parseTaxYear } from "@/lib/tax/tax-year";
 export async function GET(request: Request) {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
-  if (!canAccess(user.role, "tax")) return new Response("Not allowed.", { status: 403 });
+  if (!canAccess(user, "tax")) return new Response("Not allowed.", { status: 403 });
   const today = todayInIndia();
   const year = parseTaxYear(new URL(request.url).searchParams.get("year") ?? undefined, today);
   const { zip, fileName } = await buildTaxPack(user.legal_business_id, year, today);

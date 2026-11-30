@@ -17,7 +17,7 @@ import {
 /** Upload one or more photos / videos for a product. */
 export async function POST(request: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !canAccess(user.role, "products")) {
+  if (!user || !canAccess(user, "products")) {
     return new NextResponse("Unauthorized", { status: 401 });
   }
 

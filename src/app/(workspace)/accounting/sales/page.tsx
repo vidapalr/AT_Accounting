@@ -15,6 +15,8 @@ import { bestOffer } from "@/lib/offer-math";
 import { loadOffers } from "@/lib/shop";
 import ShareBillButton from "@/components/ShareBillButton";
 import { autoSendSettings } from "@/lib/wa-auto";
+import { lastAutoSend } from "@/lib/bill-send";
+import { Notice } from "@/components/ui";
 import { normalizePhone as normalizeWaPhone } from "@/lib/whatsapp/core";
 import { GST_STATES } from "@/lib/gst";
 import { loadGstConfig, schemeOn } from "@/lib/gst/data";
@@ -214,7 +216,7 @@ async function SalesContent({ searchParams }: Props) {
   // Same one figure as the customer page: above zero they owe us, below zero we owe them.
   const balances = await customerBalances(db, businessId, {
     customerIds: customerRows.map((c) => Number(c.id)),
-    includeSupplier: canAccess(user.role, "both_sides"),
+    includeSupplier: canAccess(user, "both_sides"),
   });
   const customerOptions = customerRows.map(c => ({
     name: String(c.full_name),
@@ -481,6 +483,17 @@ async function SalesContent({ searchParams }: Props) {
     : [[] as RowDataPacket[]];
   const createdSale = createdRows[0];
   const autoSend = (await autoSendSettings(businessId)).on;
+  // Bills go out on WhatsApp by themselves when saved (customers who agreed); show how that went.
+  let autoStatus: { ok: boolean; reason: string } | null = null;
+  let customerAgreed = false;
+  if (result === "created" && createdSale?.status === "POSTED" && autoSend) {
+    autoStatus = await lastAutoSend(businessId, Number(createdSale.id));
+    const [agreed] = await db.execute<RowDataPacket[]>(
+      `SELECT c.whatsapp_opt_in FROM acct_sales_headers s JOIN acct_customers c ON c.id = s.customer_id AND c.legal_business_id = s.legal_business_id WHERE s.legal_business_id = ? AND s.id = ?`,
+      [businessId, Number(createdSale.id)]
+    );
+    customerAgreed = Number(agreed[0]?.whatsapp_opt_in ?? 0) === 1;
+  }
   // Exchange bill: is the customer still owed something from the returned items?
   const [owedRows] = createdSale
     ? await db.execute<RowDataPacket[]>(
@@ -696,8 +709,12 @@ async function SalesContent({ searchParams }: Props) {
       </nav>
 
       {result === "created" && createdSale?.status === "POSTED" && normalizeWaPhone(String(createdSale.customer_phone ?? "")) ? (
-        <div style={{ margin: "0 0 12px" }}>
-          <ShareBillButton auto={autoSend} saleId={Number(createdSale.id)} label={`Send bill ${String(createdSale.invoice_no)} on WhatsApp`} style={{ fontSize: 18, padding: "14px 22px" }} />
+        <div style={{ margin: "0 0 12px", display: "grid", gap: 8 }}>
+          {autoStatus?.ok ? <Notice tone="ok">Bill {String(createdSale.invoice_no)} was sent to the customer on WhatsApp.</Notice>
+            : autoStatus ? <Notice tone="warn">WhatsApp did not send the bill by itself ({autoStatus.reason || "no reason given"}). Use the button to send it.</Notice>
+            : autoSend && customerAgreed ? <Notice tone="info">The bill is being sent to the customer on WhatsApp by itself. Refresh to see that it went.</Notice>
+            : null}
+          <ShareBillButton auto={autoSend} saleId={Number(createdSale.id)} label={autoStatus?.ok || (autoSend && customerAgreed) ? `Send bill ${String(createdSale.invoice_no)} again` : `Send bill ${String(createdSale.invoice_no)} on WhatsApp`} style={{ fontSize: 18, padding: "14px 22px" }} />
         </div>
       ) : null}
 

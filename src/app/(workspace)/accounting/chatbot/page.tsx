@@ -113,7 +113,8 @@ async function Chatbot({ searchParams }: Props) {
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Send bills automatically</h2>
         <p style={{ color: "#475569", marginTop: 0 }}>
-          When on, the <strong>Send bill on WhatsApp</strong> button sends the bill by itself through the WhatsApp service, with no need to press send in WhatsApp.
+          When on, every confirmed bill is sent to the customer on WhatsApp the moment it is saved, if the customer agreed to WhatsApp
+          (customers with a mobile number agree by default; untick it on their page if they said no). The <strong>Send bill on WhatsApp</strong> button sends it again the same way.
           If WhatsApp refuses a message, the button falls back to opening WhatsApp so staff send it by hand. Meta charges for messages sent this way.
         </p>
         <p style={{ margin: "0 0 8px" }}>Now: <strong>{auto.on ? "ON" : autoChosen ? "ON but the keys are missing, so it is sending by hand" : "OFF, staff send by hand"}</strong></p>

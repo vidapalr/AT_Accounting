@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -28,13 +29,15 @@ async function UsersContent({ searchParams }: Props) {
   const owner = await requireGroupOwner();
   const query = await searchParams;
 
+  // Before migration 108 there is no mobile login column: show emails only.
+  const signIn = await db.execute(`SELECT phone FROM acct_app_users LIMIT 0`).then(() => "COALESCE(u.email, u.phone)", () => "u.email");
   const [users] = await db.execute<RowDataPacket[]>(
-    `SELECT u.id, u.full_name, u.email, u.status,
+    `SELECT u.id, u.full_name, ${signIn} AS email, u.status,
             DATE_FORMAT(u.created_at, '%Y-%m-%d') AS created,
             MAX(a.role) AS role, MAX(a.scope_division_id) AS scope_division_id, MAX(a.party_id) AS party_id
      FROM acct_app_users u
      JOIN acct_user_access a ON a.user_id = u.id AND a.legal_business_id = ?
-     GROUP BY u.id, u.full_name, u.email, u.status, u.created_at
+     GROUP BY u.id
      ORDER BY u.id`,
     [owner.legal_business_id]
   );
@@ -73,7 +76,7 @@ async function UsersContent({ searchParams }: Props) {
       <h2>People</h2>
       <table>
         <thead>
-          <tr><th>Name</th><th>Email</th><th>Access</th><th>Status</th><th>Actions</th></tr>
+          <tr><th>Name</th><th>Signs in with</th><th>Access</th><th>Status</th><th>Actions</th></tr>
         </thead>
         <tbody>
           {users.map((u) => {
@@ -100,6 +103,7 @@ async function UsersContent({ searchParams }: Props) {
                         {scopeFields(u.scope_division_id, u.party_id)}{" "}
                         <button type="submit">Change access</button>
                       </form>
+                      {String(u.role) !== "INVESTOR" && <Link href={`/users/${u.id}/access`}>Choose exactly what they can see</Link>}
                       <form action={resetPasswordAction}>
                         <input type="hidden" name="user_id" value={String(u.id)} />
                         <input type="password" name="password" placeholder="New password" minLength={10} autoComplete="new-password" required />{" "}
@@ -128,7 +132,8 @@ async function UsersContent({ searchParams }: Props) {
       <h2>Add a person</h2>
       <form action={addUserAction} style={{ display: "grid", gap: 10, maxWidth: 420 }}>
         <label>Full name<input name="full_name" required maxLength={160} /></label>
-        <label>Email (used to sign in)<input type="email" name="email" required maxLength={190} /></label>
+        <label>Email or mobile number (used to sign in)<input name="email" required maxLength={190} autoComplete="off" /></label>
+        <p style={{ margin: 0, color: "#475569" }}>For staff, it is easier to make the login from their staff record (Staff &gt; the person &gt; Login): a password is made and sent on WhatsApp.</p>
         <label>
           Access
           <select name="role" defaultValue="ACCOUNTANT">

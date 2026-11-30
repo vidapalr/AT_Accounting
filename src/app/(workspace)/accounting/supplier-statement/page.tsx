@@ -66,7 +66,7 @@ async function StatementContent({ searchParams }: Props) {
     const events = await loadSupplierEvents(db, businessId, supplierId);
     const { rows: supplierRows, balance: supplierBalance } = buildStatement(events);
     // Same person is also a customer: show both sides in one statement, with one running net.
-    const other = canAccess(user.role, "both_sides") ? await loadOtherSide(db, businessId, { supplierId }) : null;
+    const other = canAccess(user, "both_sides") ? await loadOtherSide(db, businessId, { supplierId }) : null;
     const customerEntries = other ? await loadCustomerEntries(db, businessId, other.customerId) : [];
     type Line = { date: string; what: string; ref: string; effect: bigint; side: "S" | "C"; order: number };
     const lines: Line[] = [

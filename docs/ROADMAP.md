@@ -427,3 +427,10 @@ From AT_Accounting_Workflow_Review.md, all P1/P2 items:
 - `src/lib/product.ts` holds the product name. `brandFrom()` uses it when a company has not set "Name of this app", so the top bar, login screen, phone home-screen name, exports and authenticator app say AbhiCore. A company that sets its own app name (white-label) still sees its own.
 - Login heading now shows the app name instead of "Accounting Portal". The owner's new-order email says "Open Online orders in AbhiCore".
 - Migration 107 replaces the old default app-name setting with AbhiCore; a custom name is left alone. Tests: `tests/product-name.test.mjs`, updated `tests/shop-mail-text.test.mjs`.
+
+## Staff logins, access part by part, WhatsApp by default (30 Nov 2026; migration 108)
+
+- 1.21 Staff record > Login (owner only): login made from the staff record, sign-in with email or 10-digit mobile (`staff-login-rules.ts`, pure, tested), password generated and shown once with a tap-to-send WhatsApp message; new password; stop/allow. `acct_app_users.phone`, email nullable, `acct_employees.user_id`.
+- 1.22 Users > Access (`/users/[id]/access`): per feature Hidden / See only / See and change (`acct_user_permissions`, `acct_user_access.custom_access`). `canAccess(who, feature, level)` accepts a role or a user; `requireAccess` needs VIEW for pages and EDIT inside server actions (`next-action` header), refusing with a message back on the page. `SeeOnlyNote` shows on see-only pages. The auditor's role defaults are now VIEW (no changes through actions).
+- 1.23 New customers with a mobile are WhatsApp-agreed; migration backfills customers who never sent STOP.
+- 3.2 Bills are sent on WhatsApp automatically right after a confirmed bill is saved (`after()`, `bill-send.ts`), when the chatbot switch is on and the customer agreed; result shown on the bill screen.

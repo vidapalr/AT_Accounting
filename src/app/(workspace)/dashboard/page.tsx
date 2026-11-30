@@ -66,7 +66,7 @@ async function DashboardContent({ searchParams }: Props) {
     getBalanceReport(db, businessId, today),
     getDailySeries(db, businessId, addDays(today, -29), today),
     getExpenseBreakdown(db, businessId, from, today),
-    customerBalances(db, businessId, { includeSupplier: canAccess(user.role, "both_sides") }),
+    customerBalances(db, businessId, { includeSupplier: canAccess(user, "both_sides") }),
   ]);
 
   const pendingOpeningHeld = [...positions.banks, ...positions.cash].reduce(

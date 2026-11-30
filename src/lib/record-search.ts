@@ -24,7 +24,7 @@ export async function searchRecords(user: U, raw: string): Promise<RecordHit[]> 
   const hits: RecordHit[] = [];
 
   async function run(kind: string, sample: string, sql: string, params: unknown[], map: (r: RowDataPacket) => Omit<RecordHit, "kind">) {
-    if (!canOpenPath(user.role, sample)) return;
+    if (!canOpenPath(user, sample)) return;
     try {
       const [rows] = await db.execute<RowDataPacket[]>(sql, params as never[]);
       for (const r of rows) hits.push({ kind, ...map(r) });

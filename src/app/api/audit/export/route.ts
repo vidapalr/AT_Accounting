@@ -14,7 +14,7 @@ const MONEY = "#,##0.00;[Red]-#,##0.00";
 export async function GET(request: Request) {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
-  if (!canAccess(user.role, "audit_view")) return new Response("Not allowed.", { status: 403 });
+  if (!canAccess(user, "audit_view")) return new Response("Not allowed.", { status: 403 });
 
   const params = new URL(request.url).searchParams;
   const today = todayInIndia();

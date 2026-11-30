@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { SeeOnlyNote } from "@/components/SeeOnlyNote";
 import { requireUser } from "@/lib/auth";
 import { canOpenPath, ROLE_LABELS } from "@/lib/access";
 import { menuFor, parseModulesOff, PERSONAL_SECTION } from "@/lib/navigation";
@@ -40,7 +41,7 @@ async function WorkspaceContent({
   const divisions = await listDivisions(user.legal_business_id, user.scope_division_id);
   const activeDivisionId = divisions.length > 1 ? await getActiveDivisionId(user) : (divisions[0]?.id ?? 0);
 
-  const sections = menuFor((href) => canOpenPath(user.role, href), parseModulesOff(await businessSetting(user.legal_business_id, "modules_off")));
+  const sections = menuFor((href) => canOpenPath(user, href), parseModulesOff(await businessSetting(user.legal_business_id, "modules_off")));
 
   const searchable = sections.flatMap((section) =>
     section.items.map((item) => ({ label: item.label, href: item.href, hint: item.hint, group: section.label })));
@@ -85,6 +86,7 @@ async function WorkspaceContent({
 
         <main className={styles.content}>
           <PageDownloads />
+          <SeeOnlyNote role={user.role} access={user.access ?? null} />
           {children}
         </main>
       </div>

@@ -9,7 +9,7 @@ import { readStaffFile } from "@/lib/document-storage";
 /** Shows one paper from a person's folder. Only staff who may see salaries can open it. */
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
-  if (!user || !canAccess(user.role, "salary")) return new NextResponse("Unauthorized", { status: 401 });
+  if (!user || !canAccess(user, "salary")) return new NextResponse("Unauthorized", { status: 401 });
   const { id } = await context.params;
   if (!/^[1-9]\d{0,17}$/.test(id)) return new NextResponse("Not Found", { status: 404 });
 

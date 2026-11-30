@@ -9,7 +9,7 @@ import { Notice, PageHeader } from "@/components/ui";
 
 async function Content() {
   const user = await requireAccess("reports");
-  const canPrepare = canAccess(user.role, "ai_work");
+  const canPrepare = canAccess(user, "ai_work");
   return (
     <main style={{ maxWidth: 900 }}>
       <PageHeader

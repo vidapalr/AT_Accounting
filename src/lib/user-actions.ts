@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { ASSIGNABLE_ROLES } from "@/lib/access";
 import { removeTwoStep } from "@/lib/two-step";
+import { loginId } from "@/lib/staff-login-rules";
 
 const PAGE = "/users";
 
@@ -91,12 +92,13 @@ export async function addUserAction(form: FormData) {
 
   try {
     const fullName = text(form, "full_name");
-    const email = text(form, "email").toLowerCase();
+    const id = loginId(text(form, "email"));
+    const email = id?.value ?? "";
     const role = text(form, "role");
     const password = String(form.get("password") ?? "");
 
     if (fullName.length < 2 || fullName.length > 160) throw new UserError("Enter the person's full name.");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190) throw new UserError("Enter a valid email address.");
+    if (!id) throw new UserError("Enter a valid email address or a 10-digit mobile number.");
     checkRole(role);
     checkPassword(password);
     const scope = await scopeFor(role, form, owner.legal_business_id);
@@ -106,14 +108,15 @@ export async function addUserAction(form: FormData) {
     try {
       await conn.beginTransaction();
       const [dup] = await conn.execute<RowDataPacket[]>(
-        `SELECT id FROM acct_app_users WHERE email = ? LIMIT 1`,
+        id.kind === "email" ? `SELECT id FROM acct_app_users WHERE email = ? LIMIT 1` : `SELECT id FROM acct_app_users WHERE phone = ? LIMIT 1`,
         [email]
       );
-      if (dup.length > 0) throw new UserError("That email already has a login.");
+      if (dup.length > 0) throw new UserError(`That ${id.kind === "email" ? "email" : "mobile number"} already has a login.`);
 
       const [created] = await conn.execute<ResultSetHeader>(
-        `INSERT INTO acct_app_users (full_name, email, password_hash, status)
-         VALUES (?, ?, ?, 'ACTIVE')`,
+        id.kind === "email"
+          ? `INSERT INTO acct_app_users (full_name, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`
+          : `INSERT INTO acct_app_users (full_name, phone, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`,
         [fullName, email, hash]
       );
       await conn.execute(

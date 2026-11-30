@@ -50,7 +50,7 @@ async function AgeingContent({ searchParams }: Props) {
 
   // People who are also our suppliers: show what we owe them next to what they owe us.
   const alsoSupplier = new Map(
-    (canAccess(user.role, "both_sides") ? await loadLinkedPeople(db, businessId) : []).map((p) => [p.customerId, p])
+    (canAccess(user, "both_sides") ? await loadLinkedPeople(db, businessId) : []).map((p) => [p.customerId, p])
   );
 
   const grouped = new Map<number, { bills: { date: string; amount: bigint }[]; paid: bigint }>();

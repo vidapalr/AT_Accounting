@@ -13,7 +13,7 @@ import { esiSheet, payrollRegister, pfEcr, ptRegister, salaryTdsDetails, type Pa
 export async function GET(request: NextRequest) {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
-  if (!canAccess(user.role, "salary")) return new Response("Not allowed.", { status: 403 });
+  if (!canAccess(user, "salary")) return new Response("Not allowed.", { status: 403 });
   const kind = request.nextUrl.searchParams.get("kind") ?? "";
   const month = request.nextUrl.searchParams.get("month") ?? "";
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !["ecr", "esi", "pt", "tds", "register"].includes(kind)) return new Response("Bad request.", { status: 400 });

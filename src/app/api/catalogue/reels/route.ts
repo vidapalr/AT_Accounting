@@ -9,7 +9,7 @@ import { detectMedia, saveMedia, deleteMedia, MAX_VIDEO_BYTES } from "@/lib/medi
 /** Saves a reel made in the browser as an MP4 video on the product, ready to post. */
 export async function POST(request: NextRequest) {
   const user = await getSessionUser();
-  if (!user || !canAccess(user.role, "products")) return new NextResponse("Unauthorized", { status: 401 });
+  if (!user || !canAccess(user, "products")) return new NextResponse("Unauthorized", { status: 401 });
 
   const form = await request.formData();
   const productId = Number(form.get("product_id"));

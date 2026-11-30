@@ -70,15 +70,17 @@ async function LoginContent({
           method="POST"
           className={styles.form}
         >
-          <label htmlFor="email">Email Address</label>
+          <label htmlFor="email">Email or mobile number</label>
           <input
             id="email"
             name="email"
-            type="email"
+            type="text"
+            inputMode="email"
             autoComplete="username"
+            autoCapitalize="none"
             required
             maxLength={190}
-            placeholder="Enter your email"
+            placeholder="Your email or 10-digit mobile"
           />
 
           <label htmlFor="password">Password</label>

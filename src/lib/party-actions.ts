@@ -108,8 +108,8 @@ export async function addSupplierAsCustomerAction(form: FormData): Promise<void>
     }
     const code = await nextCode(conn, { table: "acct_customers", column: "customer_code", prefix: "CUS-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [ins] = await conn.execute<ResultSetHeader>(
-      `INSERT INTO acct_customers (legal_business_id, customer_code, full_name, phone, linked_supplier_id, created_by) VALUES (?, ?, ?, ?, ?, ?)`,
-      [businessId, code, String(s.supplier_name).slice(0, 150), phone, supplierId, user.id]
+      `INSERT INTO acct_customers (legal_business_id, customer_code, full_name, phone, linked_supplier_id, whatsapp_opt_in, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [businessId, code, String(s.supplier_name).slice(0, 150), phone, supplierId, phone ? 1 : 0, user.id]
     );
     await conn.execute(`UPDATE acct_suppliers SET linked_customer_id = ? WHERE legal_business_id = ? AND id = ?`, [ins.insertId, businessId, supplierId]);
     await audit(conn, businessId, user.id, "PARTY_LINKED", supplierId, { supplierId, customerId: ins.insertId, created: "customer" });

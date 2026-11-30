@@ -9,7 +9,7 @@ import { periodRange } from "@/lib/gst/returns";
 export async function GET(request: Request) {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
-  if (!canAccess(user.role, "tax")) return new Response("Not allowed.", { status: 403 });
+  if (!canAccess(user, "tax")) return new Response("Not allowed.", { status: 403 });
   const ym = new URL(request.url).searchParams.get("ym") ?? "";
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) return new Response("Choose a month.", { status: 400 });
   const cfg = await loadGstConfig(db, user.legal_business_id);

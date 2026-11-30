@@ -91,3 +91,25 @@ test("auditor can only look: reports, ledger lines, change history and account b
   assert.equal(homePath("AUDITOR"), "/accounting/reports");
   assert.equal(canOpenPath("ACCOUNTANT", "/accounting/audit/ledger"), false);
 });
+
+test("own access part by part: hidden, see only, see and change (tracker 1.22)", async () => {
+  const { canAccess, canOpenPath, homePath, roleDefaults, cleanAccess } = await import("../src/lib/access.ts");
+  const who = { role: "CASHIER", access: { sales: "VIEW", customers: "EDIT" } };
+  assert.equal(canAccess(who, "sales"), true);
+  assert.equal(canAccess(who, "sales", "EDIT"), false);
+  assert.equal(canAccess(who, "customers", "EDIT"), true);
+  assert.equal(canAccess(who, "returns"), false); // the cashier's role has returns, but own access says hidden
+  assert.equal(canOpenPath(who, "/accounting/stock"), false);
+  assert.equal(canOpenPath(who, "/accounting/customers/4"), true);
+  assert.equal(homePath(who), "/accounting/sales");
+  assert.equal(homePath({ role: "CASHIER", access: { customers: "VIEW" } }), "/accounting/customers");
+  // no own access: the role's usual access, and the role string still works as before
+  assert.equal(canAccess({ role: "CASHIER", access: null }, "returns", "EDIT"), true);
+  assert.equal(canAccess("CASHIER", "returns", "EDIT"), true);
+  // the auditor only looks; the owner always may
+  assert.equal(canAccess("AUDITOR", "reports", "EDIT"), false);
+  assert.equal(canAccess("AUDITOR", "reports"), true);
+  assert.equal(canAccess({ role: "GROUP_OWNER", access: {} }, "purchases", "EDIT"), true);
+  assert.equal(roleDefaults("CASHIER").sales, "EDIT");
+  assert.deepEqual(cleanAccess({ sales: "VIEW", stock: "EDIT", junk: "EDIT", returns: "ALL" }), { sales: "VIEW", stock: "EDIT" });
+});

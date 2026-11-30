@@ -70,7 +70,7 @@ async function CustomerList({ searchParams }: Props) {
   );
 
   // One figure per person: bills, less returns and credit we owe them, less what we owe them as a supplier.
-  const balances = await customerBalances(db, businessId, { includeSupplier: canAccess(user.role, "both_sides") });
+  const balances = await customerBalances(db, businessId, { includeSupplier: canAccess(user, "both_sides") });
 
   const customers = rows.map(r => ({
     id: Number(r.id),
@@ -194,8 +194,8 @@ async function CustomerList({ searchParams }: Props) {
           </label>
           <label>City (optional)<input name="city" maxLength={100} style={{ width: "100%" }} /></label>
           <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input type="checkbox" name="whatsapp_opt_in" value="yes" />
-            Agreed to receive WhatsApp messages
+            <input type="checkbox" name="whatsapp_opt_in" value="yes" defaultChecked />
+            Agreed to receive WhatsApp messages (ticked for every customer with a mobile number; untick if they said no)
           </label>
           <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", justifyContent: "center" }}>
             Save customer

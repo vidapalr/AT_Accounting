@@ -1,5 +1,7 @@
 
 "use server";
+import { after } from "next/server";
+import { sendBillOnWhatsApp } from "@/lib/bill-send";
 import { cleanNotes, notesValue } from "@/lib/cash-notes";
 
 import { checkRewards, recordRewards } from "@/lib/rewards-data";
@@ -322,6 +324,8 @@ export async function createSaleAction(
   const conn = await db.getConnection();
   let result = "failed";
   let createdId = 0;
+  /** True when this request saved the bill (not a double press that found the other copy). */
+  let madeHere = false;
 
   try {
     await conn.beginTransaction();
@@ -939,6 +943,8 @@ export async function createSaleAction(
 
     if (result !== "created") {
       await conn.rollback();
+    } else {
+      madeHere = true;
     }
   } catch (error) {
     await conn.rollback().catch(() => {});
@@ -1000,6 +1006,14 @@ export async function createSaleAction(
         )
         .catch(() => {});
       revalidatePath("/accounting/online-orders");
+    }
+    // A confirmed bill goes to the customer on WhatsApp by itself when automatic sending is on and they agreed
+    // to WhatsApp. It runs after the page is answered, so the counter never waits for WhatsApp.
+    if (madeHere && mode === "POSTED") {
+      const businessId = user.legal_business_id;
+      const userId = user.id;
+      const saleId = createdId;
+      after(() => sendBillOnWhatsApp(businessId, userId, saleId, { onlyAuto: true }).catch((e) => console.error("Automatic bill sending failed", e)));
     }
     revalidatePath(PAGE);
     revalidatePath("/accounting/stock");

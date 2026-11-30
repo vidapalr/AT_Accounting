@@ -9,7 +9,7 @@ import { readPrivateDocument } from "@/lib/document-storage";
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
-  if (!canAccess(user.role, "tax")) return new Response("Not allowed.", { status: 403 });
+  if (!canAccess(user, "tax")) return new Response("Not allowed.", { status: 403 });
   const { id } = await context.params;
   if (!/^[1-9]\d{0,15}$/.test(id)) return new Response("Not found.", { status: 404 });
   const [rows] = await db.query<RowDataPacket[]>(

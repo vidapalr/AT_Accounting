@@ -121,8 +121,71 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   ai_work: ["GROUP_OWNER", "ACCOUNTANT"],
 };
 
-export function canAccess(role: string, feature: Feature): boolean {
-  return (FEATURE_ROLES[feature] as string[]).includes(role);
+/** How far a person may go in a part of the app: look only, or look and change. */
+export type AccessLevel = "VIEW" | "EDIT";
+
+/**
+ * Who is asking: a role on its own (the role's usual access), or a signed-in person whose owner may have set
+ * their own access, part by part (Users > Access). `access` null or missing = the role's usual access.
+ */
+export type Who = string | { role: string; access?: Partial<Record<Feature, AccessLevel>> | null };
+
+const roleOf = (who: Who) => (typeof who === "string" ? who : who.role);
+
+/** The usual access of a role, part by part. The auditor only looks; every other role may change what it can open. */
+export function roleDefaults(role: string): Partial<Record<Feature, AccessLevel>> {
+  const out: Partial<Record<Feature, AccessLevel>> = {};
+  for (const f of Object.keys(FEATURE_ROLES) as Feature[]) {
+    if ((FEATURE_ROLES[f] as string[]).includes(role)) out[f] = role === "AUDITOR" ? "VIEW" : "EDIT";
+  }
+  return out;
+}
+
+/** May this person open (VIEW) or change (EDIT) this part? The Group Owner always may. */
+export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
+  const role = roleOf(who);
+  if (feature === "investor_view") return role === "INVESTOR";
+  if (role === "GROUP_OWNER") return true;
+  const own = typeof who === "string" ? null : who.access ?? null;
+  const has = own ? own[feature] : roleDefaults(role)[feature];
+  if (!has) return false;
+  return level === "VIEW" || has === "EDIT";
+}
+
+/** The parts the owner can hand out on the access form, in plain words, in menu order. */
+export const ACCESS_MODULES: { feature: Feature; name: string; hint: string }[] = [
+  { feature: "dashboard", name: "Dashboard", hint: "Today's sales, money and alerts" },
+  { feature: "sales", name: "Billing and invoices", hint: "Make bills, estimates, take payments" },
+  { feature: "returns", name: "Customer returns", hint: "Take goods back, refunds and exchanges" },
+  { feature: "customers", name: "Customers", hint: "Customer list, leads, follow-ups, tickets" },
+  { feature: "online_orders", name: "Website orders and chats", hint: "Shop orders, WhatsApp chats" },
+  { feature: "cash_closing", name: "Cash closing", hint: "Count the drawer at the end of the day" },
+  { feature: "shop_spending", name: "Shop spending", hint: "Small cash spent from the drawer" },
+  { feature: "stock", name: "Stock", hint: "Stock in each place, low stock, lots" },
+  { feature: "stock_count", name: "Stock count", hint: "Count the shelves" },
+  { feature: "free_stock", name: "Free stock requests", hint: "Ask to give items away free" },
+  { feature: "approval_items", name: "Items waiting for approval", hint: "New items sent for a check" },
+  { feature: "approval_requests", name: "Money waiting for approval", hint: "Large entries waiting for a check" },
+  { feature: "products", name: "Products and prices", hint: "Items, prices, photos, offers" },
+  { feature: "purchases", name: "Buying stock", hint: "Purchases, orders, suppliers, moving stock" },
+  { feature: "supplier_returns", name: "Returns to suppliers", hint: "Send goods back, supplier statements" },
+  { feature: "both_sides", name: "Customers who are also suppliers", hint: "Set one amount off against the other" },
+  { feature: "expenses", name: "Expenses and assets", hint: "Bills for rent, power, assets, deposits" },
+  { feature: "salary", name: "Staff and payroll", hint: "Staff records, attendance, pay slips, letters" },
+  { feature: "reports", name: "Reports", hint: "Profit, balances, insights, downloads" },
+  { feature: "tax", name: "Tax and GST", hint: "Income tax, GST returns, registrations" },
+  { feature: "audit_view", name: "Change history", hint: "Every entry and who changed what" },
+  { feature: "ai_work", name: "Assistant drafts", hint: "Drafts prepared by the assistant, dues reminders" },
+];
+
+/** Keep only real parts and levels from a submitted form (pure; used before saving). */
+export function cleanAccess(input: Record<string, string>): Partial<Record<Feature, AccessLevel>> {
+  const out: Partial<Record<Feature, AccessLevel>> = {};
+  for (const m of ACCESS_MODULES) {
+    const v = input[m.feature];
+    if (v === "VIEW" || v === "EDIT") out[m.feature] = v;
+  }
+  return out;
 }
 
 /** Page prefixes that belong to a feature. Anything not listed is owner only. */
@@ -203,20 +266,28 @@ export function featureForPath(path: string): Feature | null {
   return null;
 }
 
-export function canOpenPath(role: string, path: string): boolean {
+export function canOpenPath(who: Who, path: string): boolean {
+  const role = roleOf(who);
   // "My investment" is only for investor logins; for everyone else it just bounced to the dashboard.
   if (featureForPath(path) === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;
   const feature = featureForPath(path);
-  return feature !== null && canAccess(role, feature);
+  return feature !== null && canAccess(who, feature);
 }
 
 /** Where a person lands after sign-in, or when they open something they may not. */
-export function homePath(role: string): string {
-  if (canAccess(role, "dashboard")) return "/dashboard";
-  if (canAccess(role, "sales")) return "/accounting/sales";
-  if (role === "AUDITOR") return "/accounting/reports";
+export function homePath(who: Who): string {
+  const role = roleOf(who);
+  if (canAccess(who, "dashboard")) return "/dashboard";
+  if (canAccess(who, "sales")) return "/accounting/sales";
   if (role === "INVESTOR") return "/accounting/my-investment";
+  if (canAccess(who, "reports")) return "/accounting/reports";
+  // Otherwise the first part they were given, in menu order.
+  const first = ACCESS_MODULES.find((m) => canAccess(who, m.feature));
+  if (first) {
+    const hit = PATH_FEATURES.find(([, f]) => f === first.feature);
+    if (hit) return hit[0];
+  }
   return "/login";
 }
 

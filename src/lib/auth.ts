@@ -2,12 +2,14 @@
 import "server-only";
 
 import { randomBytes, createHash } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
-import { canAccess, homePath, LOGIN_ROLES, type Feature } from "@/lib/access";
+import { canAccess, homePath, LOGIN_ROLES, type AccessLevel, type Feature } from "@/lib/access";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
+import { loginId } from "@/lib/staff-login-rules";
 import { currentBusinessId } from "@/lib/tenant";
 import { SESSION_COOKIE } from "@/lib/app-config";
 
@@ -32,6 +34,10 @@ interface SessionUser extends RowDataPacket {
   scope_division_id: number | null;
   /** An Investor login is tied to this investor. */
   party_id: number | null;
+  /** 1 when the owner set this person's access part by part (Users > Access). */
+  custom_access?: number;
+  /** This person's own access, part by part; null = the usual access of their role. */
+  access?: Partial<Record<Feature, AccessLevel>> | null;
 }
 
 function hashToken(token: string): string {
@@ -43,6 +49,10 @@ export async function verifyCredentials(
   password: string
 ) {
   const businessId = await currentBusinessId();
+  // Staff sign in with their email or their 10-digit mobile number.
+  const id = loginId(email);
+  const phone = id?.kind === "phone" ? id.value : null;
+  const byPhone = Boolean(phone);
   const [rows] = await db.execute<UserRow[]>(
     `SELECT
        u.id,
@@ -51,7 +61,7 @@ export async function verifyCredentials(
        u.password_hash,
        u.status
      FROM acct_app_users u
-     WHERE u.email = ?
+     WHERE ${byPhone ? "u.phone = ?" : "u.email = ?"}
        AND EXISTS (
          SELECT 1
          FROM acct_user_access a
@@ -61,8 +71,11 @@ export async function verifyCredentials(
            AND a.role IN (${LOGIN_ROLES.map((r) => `'${r}'`).join(",")})
        )
      LIMIT 1`,
-    [email.trim().toLowerCase(), businessId]
-  );
+    [byPhone ? phone : email.trim().toLowerCase(), businessId]
+  ).catch((e) => {
+    if (byPhone && isMissingColumn(e)) return [[] as UserRow[]] as const; // before migration 108 nobody has a mobile login
+    throw e;
+  });
 
   const user = rows[0];
 
@@ -129,7 +142,8 @@ export async function getSessionUser() {
        a.role,
        a.legal_business_id,
        a.scope_division_id,
-       a.party_id
+       a.party_id,
+       a.custom_access
      FROM acct_sessions s
      JOIN acct_app_users u
        ON u.id = s.user_id
@@ -144,9 +158,33 @@ export async function getSessionUser() {
      ORDER BY FIELD(a.role, 'GROUP_OWNER', 'ACCOUNTANT', 'DIVISION_MANAGER', 'CASHIER', 'AUDITOR', 'INVESTOR')
      LIMIT 1`,
     [hashToken(token), businessId]
-  );
+  ).catch(async (e) => {
+    if (!isMissingColumn(e)) throw e;
+    // Before migration 108: no own access yet.
+    return db.execute<SessionUser[]>(SESSION_SQL_OLD, [hashToken(token), businessId]);
+  });
 
-  return rows[0] ?? null;
+  const user = rows[0] ?? null;
+  if (user) user.access = Number(user.custom_access ?? 0) === 1 ? await loadOwnAccess(businessId, user.id) : null;
+  return user;
+}
+
+const SESSION_SQL_OLD = `SELECT u.id, u.full_name, u.email, a.role, a.legal_business_id, a.scope_division_id, a.party_id
+     FROM acct_sessions s JOIN acct_app_users u ON u.id = s.user_id JOIN acct_user_access a ON a.user_id = u.id
+     WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND u.status = 'ACTIVE' AND a.legal_business_id = ?
+       AND a.division_id IS NULL AND a.role IN (${LOGIN_ROLES.map((r) => `'${r}'`).join(",")})
+     ORDER BY FIELD(a.role, 'GROUP_OWNER', 'ACCOUNTANT', 'DIVISION_MANAGER', 'CASHIER', 'AUDITOR', 'INVESTOR') LIMIT 1`;
+
+/** A person's own access, part by part (Users > Access). Nothing saved = nothing open (deny by default). */
+export async function loadOwnAccess(businessId: number, userId: number): Promise<Partial<Record<Feature, AccessLevel>>> {
+  try {
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT feature, level FROM acct_user_permissions WHERE legal_business_id = ? AND user_id = ?`, [businessId, userId]);
+    return Object.fromEntries(rows.map((r) => [String(r.feature), String(r.level) as AccessLevel]));
+  } catch (e) {
+    if (isMissingTable(e)) return {};
+    throw e;
+  }
 }
 
 /** Group Owner only. Other signed-in users get null, exactly as before. */
@@ -171,18 +209,40 @@ export async function requireGroupOwner() {
   const user = await requireUser();
 
   if (user.role !== "GROUP_OWNER") {
-    redirect(homePath(user.role));
+    redirect(homePath(user));
   }
 
   return user;
 }
 
-/** Pages and actions open to the roles listed for this feature in access.ts. */
+/** True while a form's server action is running (a change), false while a page is being shown (a look). */
+async function inServerAction(): Promise<boolean> {
+  try {
+    return Boolean((await headers()).get("next-action"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pages and actions open to the roles listed for this feature in access.ts, or to the person's own access.
+ * Showing a page needs "see"; a form's action (saving, changing, deleting) needs "see and change", so a person
+ * given "see only" can open the page but every change is refused on the server.
+ */
 export async function requireAccess(feature: Feature) {
   const user = await requireUser();
+  const changing = await inServerAction();
 
-  if (!canAccess(user.role, feature)) {
-    redirect(homePath(user.role));
+  if (!canAccess(user, feature, changing ? "EDIT" : "VIEW")) {
+    if (changing && canAccess(user, feature, "VIEW")) {
+      // Back to the page they were on, with a plain message.
+      const from = (await headers()).get("referer");
+      const back = new URL(homePath(user), "http://x");
+      try { if (from) { const u = new URL(from); back.pathname = u.pathname; back.search = u.search; } } catch { /* keep home */ }
+      back.searchParams.set("error", "You can look at this page but not change it. Ask the owner for access.");
+      redirect(`${back.pathname}${back.search}`);
+    }
+    redirect(homePath(user));
   }
 
   return user;

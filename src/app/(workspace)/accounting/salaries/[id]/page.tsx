@@ -1,4 +1,7 @@
 import { Suspense } from "react";
+import { StaffLoginPanel } from "@/components/staff/StaffLoginPanel";
+import { setStaffLoginStatusAction } from "@/lib/staff-login-actions";
+import { ROLE_LABELS } from "@/lib/access";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -118,7 +121,19 @@ async function Content({ params, searchParams }: Props) {
   const expectedKinds = PAPER_KINDS.filter((k) => k.expected).length;
   const advances = await staffAdvances(businessId, Number(id));
   const advanceLeft = advances.reduce((t, a) => t + a.left, 0n);
-  const tab = (["details", "pay", "advances", "papers", "statutory"] as const).find((t) => t === q.tab) ?? "details";
+  const isOwner = user.role === "GROUP_OWNER";
+  const tab = (["details", "pay", "advances", "papers", "statutory", "login"] as const).find((t) => t === q.tab && (t !== "login" || isOwner)) ?? "details";
+  // The person's login (tracker 1.21), shown to the owner only.
+  let login: RowDataPacket | null = null;
+  if (isOwner && e.user_id) {
+    const [lr] = await db.execute<RowDataPacket[]>(
+      `SELECT u.id, u.email, u.phone, u.status, a.role, a.custom_access
+         FROM acct_app_users u JOIN acct_user_access a ON a.user_id = u.id AND a.legal_business_id = ? AND a.division_id IS NULL
+        WHERE u.id = ? LIMIT 1`,
+      [businessId, Number(e.user_id)]
+    ).catch(() => [[] as RowDataPacket[]]);
+    login = lr[0] ?? null;
+  }
   const base = `/accounting/salaries/${e.id}`;
   const typeWords = { FULL_TIME: "Full time", PART_TIME: "Part time", DAILY_WAGE: "Daily wage", HOURLY: "Paid by the hour" }[workType];
   const payNow = workType === "DAILY_WAGE" ? `${e.daily_wage == null ? "—" : inr(e.daily_wage)} a day` : workType === "HOURLY" ? `${e.hourly_rate == null ? "—" : inr(e.hourly_rate)} an hour` : `${inr(e.monthly_salary)} a month`;
@@ -159,7 +174,41 @@ async function Content({ params, searchParams }: Props) {
         { key: "advances", label: "Advances", count: advances.length },
         { key: "papers", label: "Papers and letters", count: papersReady ? papers.length : undefined },
         { key: "statutory", label: "PF, ESI and tax" },
+        ...(isOwner ? [{ key: "login", label: login ? "Login" : "Login (none yet)" }] : []),
       ]} />
+
+      {tab === "login" && (
+        <section style={box}>
+          <h2>Login to the app</h2>
+          {"user_id" in e ? (
+            <>
+              {login ? (
+                <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                    <span>Signs in with <strong>{String(login.phone || login.email)}</strong></span>
+                    <Badge tone={login.status === "ACTIVE" ? "ok" : "plain"}>{login.status === "ACTIVE" ? "Can sign in" : "Stopped"}</Badge>
+                    <span style={{ color: "#475569" }}>{ROLE_LABELS[String(login.role)] ?? String(login.role)}{Number(login.custom_access) === 1 ? " · own access" : " · usual access"}</span>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <Link className="btn-link btn-link-primary" style={bigButton} href={`/users/${login.id}/access?back=${encodeURIComponent(`${base}?tab=login`)}`}>Choose what they can see</Link>
+                    <form action={setStaffLoginStatusAction}>
+                      <input type="hidden" name="employee_id" value={String(e.id)} />
+                      <input type="hidden" name="status" value={login.status === "ACTIVE" ? "DISABLED" : "ACTIVE"} />
+                      <button type="submit" className="btn-link" style={bigButton}>{login.status === "ACTIVE" ? "Stop their login" : "Let them sign in again"}</button>
+                    </form>
+                  </div>
+                </div>
+              ) : (
+                <p style={{ color: "#475569", marginTop: 0 }}>{String(e.full_name)} has no login yet. Make one so they can bill, count stock or see what you allow.</p>
+              )}
+              {e.status === "ACTIVE" || login ? (
+                <StaffLoginPanel employeeId={Number(e.id)} hasLogin={Boolean(login)} hasDivision={Boolean(e.division_id)}
+                  suggested={String(e.whatsapp_number || e.phone || e.email || "").replace(/^\+91/, "")} />
+              ) : <p>This person has left.</p>}
+            </>
+          ) : <p role="alert">Not set up yet. Run the database file 108_staff_logins_and_access in phpMyAdmin.</p>}
+        </section>
+      )}
 
       {tab === "details" && (
         <>
