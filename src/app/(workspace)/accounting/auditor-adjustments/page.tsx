@@ -1,3 +1,4 @@
+import { todayInIndia } from "@/lib/format";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -19,7 +20,7 @@ async function AdjustmentsContent({ searchParams }: Props) {
   const user = await requireGroupOwner();
   const businessId = user.legal_business_id;
   const query = await searchParams;
-  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  const today = todayInIndia();
 
   const [accounts] = await db.execute<Row[]>(
     `SELECT account_code, account_name FROM acct_chart_of_accounts

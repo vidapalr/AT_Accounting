@@ -1,4 +1,5 @@
 
+import { cumulative } from "@/lib/running-total";
 import LedgerStatusNote from "@/components/LedgerStatusNote";
 import { Suspense } from "react";
 import Link from "next/link";
@@ -62,11 +63,8 @@ async function AccountBalancesContent({
       )
     : [];
 
-  let running = 0n;
-  const details = detailEntries.map(m => {
-    running += m.credit - m.debit;
-    return { ...m, running };
-  });
+  const runs = cumulative(detailEntries.map((m) => m.credit - m.debit));
+  const details = detailEntries.map((m, i) => ({ ...m, running: runs[i] }));
 
   return (
     <main style={{

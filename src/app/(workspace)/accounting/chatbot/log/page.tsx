@@ -1,3 +1,4 @@
+import { requestTimeMs } from "@/lib/format";
 import { Suspense } from "react";
 import Link from "next/link";
 import { headers } from "next/headers";
@@ -98,7 +99,7 @@ async function Content({ searchParams }: Props) {
     const [any] = await db.execute<Row[]>(`SELECT COUNT(*) AS n FROM acct_wa_delivery`);
     anyStatusEver = Number(any[0]?.n ?? 0) > 0;
   } catch { /* before migration 074 */ }
-  const now = Date.now();
+  const now = requestTimeMs();
 
   // When did WhatsApp's server last reach us, and did we turn it away?
   let hook: { okAt: string | null; badAt: string | null; badCount: number } | null = null;

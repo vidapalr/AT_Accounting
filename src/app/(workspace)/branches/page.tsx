@@ -78,7 +78,7 @@ async function BranchesContent({
         <h1>Branch Management</h1>
         <p>
           Create and maintain branches across
-          {brand.groupName}'s business divisions.
+          {brand.groupName}&apos;s business divisions.
         </p>
       </header>
 

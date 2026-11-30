@@ -14,11 +14,11 @@ export default function HeaderSearch({ pages }: { pages: SearchPage[] }) {
   const [pick, setPick] = useState(0);
   const [records, setRecords] = useState<Item[]>([]);
   const pageHits: Item[] = searchPages(pages, q, 4).map(p => ({ key: `p${p.href}`, title: p.label, sub: `${p.group}${p.hint ? ` · ${p.hint}` : ""}`, href: p.href, tag: "Page" }));
-  const found = [...records, ...pageHits];
+  const found = [...(q.trim().length < 2 ? [] : records), ...pageHits];
 
   // Records (customer, bill, product...) are looked up on the server once typing pauses.
   useEffect(() => {
-    if (q.trim().length < 2) { setRecords([]); return; }
+    if (q.trim().length < 2) return;
     let live = true;
     const t = setTimeout(() => {
       searchRecordsAction(q)

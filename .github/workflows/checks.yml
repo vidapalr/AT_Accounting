@@ -1,7 +1,7 @@
 name: Checks
 
 # Runs on every push and pull request. Builds a brand-new empty database from the saved base schema
-# plus every migration above 040 (twice, to prove they are safe to run twice), then type-checks, runs the tests, and runs the integration tests (money flows) on that database.
+# plus every migration above 040 (twice, to prove they are safe to run twice), then lints, type-checks, runs the tests, and runs the integration tests (money flows) on that database.
 on:
   push:
   pull_request:
@@ -52,6 +52,9 @@ jobs:
         run: |
           npx next typegen
           npx tsc --noEmit
+
+      - name: Lint (code rules; any error fails the check)
+        run: npm run lint
 
       - name: Tests (without the database)
         run: npm test

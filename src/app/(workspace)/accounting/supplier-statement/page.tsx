@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { cumulative } from "@/lib/running-total";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -79,8 +80,9 @@ async function StatementContent({ searchParams }: Props) {
         order: 100000 + i,
       })),
     ].sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
-    let running = 0n;
-    const rows = lines.map((l) => { running += l.effect; return { ...l, balance: running }; });
+    const runs = cumulative(lines.map((l) => l.effect));
+    const rows = lines.map((l, i) => ({ ...l, balance: runs[i] }));
+    const running = runs.length ? runs[runs.length - 1] : 0n;
     const balance = other ? running : supplierBalance;
     const bills = events.filter((e) => e.kind === "BILL").map((e) => ({ date: e.date, amount: e.amount }));
     const reductions = events.reduce(

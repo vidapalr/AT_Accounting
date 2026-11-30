@@ -199,7 +199,13 @@ export default function SalesBillingForm({
   const known = digits.length === 10 ? customers.find(c => c.phone === digits) : undefined;
   const [custType, setCustType] = useState<"RETAIL" | "WHOLESALE">("RETAIL");
   const knownType = known?.type;
-  useEffect(() => { if (knownType) setCustType(knownType); }, [knownType, digits]);
+  // A known customer's type is taken once each time the phone number changes to theirs (adjusting state while
+  // rendering, as React recommends, instead of an effect).
+  const [typeTakenFor, setTypeTakenFor] = useState("");
+  if (knownType && typeTakenFor !== digits) {
+    setTypeTakenFor(digits);
+    setCustType(knownType);
+  }
 
   const [branchId, setBranchId] = useState(
     initialInvoice?.branchId ?? prefill?.branchId ?? branches[0]?.id ?? 0
@@ -236,6 +242,9 @@ export default function SalesBillingForm({
   const [submitToken, setSubmitToken] = useState("");
   const addressKey = useSearchParams().toString();
   useEffect(() => {
+    // The token must be made in the browser after the page loads (a random value made while rendering would
+    // differ between server and browser), so setting it from this effect is intended.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSubmitToken(crypto.randomUUID());
   }, [addressKey]);
   const [shipping, setShipping] = useState(
@@ -249,7 +258,7 @@ export default function SalesBillingForm({
   const rewardsOn = !editing && !estimateMode;
   const [pointsUsed, setPointsUsed] = useState(0);
   const [couponCode, setCouponCode] = useState("");
-  const [rewards, setRewards] = useState<RewardPreview | null>(null);
+  const [rewardsSeen, setRewards] = useState<RewardPreview | null>(null);
   // A saved draft can still be confirmed; only a confirmed bill keeps its payments fixed here.
   const editingDraft = initialInvoice?.status === "DRAFT";
   const action = editing ? updateSaleAction : createSaleAction;
@@ -421,6 +430,9 @@ export default function SalesBillingForm({
     const prod = r.variantId > 0 ? products.find(x => x.id === r.variantId && x.branchId === branchId) : undefined;
     return !!prod?.offer && Number(r.discount) > 0;
   });
+  // Nothing to look up without a full phone number or a coupon: show no rewards (worked out, not stored).
+  const rewardsAsked = rewardsOn && (custPhone.replace(/\D/g, "").slice(-10).length === 10 || couponCode.trim() !== "");
+  const rewards = rewardsAsked ? rewardsSeen : null;
   const rewardsActive = rewards?.ok === true && !offerOnBill;
   const rewardsDiscount = rewardsActive && rewards ? rewards.pointsDiscount + rewards.couponDiscount : 0;
   const totalBillDiscount = Number(invoiceDiscount || 0) + rewardsDiscount;
@@ -432,7 +444,7 @@ export default function SalesBillingForm({
   useEffect(() => {
     if (!rewardsOn) return;
     const d = custPhone.replace(/\D/g, "").slice(-10);
-    if (d.length !== 10 && !couponCode.trim()) { setRewards(null); return; }
+    if (d.length !== 10 && !couponCode.trim()) return;
     const t = setTimeout(() => {
       previewRewardsAction({ phone: d, pointsUsed, couponCode, billAmount: subtotal, branchId: Number(branchId) || undefined })
         .then(r => {

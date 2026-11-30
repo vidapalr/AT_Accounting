@@ -87,7 +87,7 @@ export default function TransferHistoryTable({transfers, today}: {transfers: Tra
         </tr>)}{rows.length === 0 && <tr><td colSpan={8} className={styles.emptyState}>No transfers match your filters.</td></tr>}</tbody>
       </table>
     </div>
-    <p className={styles.muted}>*Quantity total combines numeric amounts across items; check each item's unit in Transfer Details.</p>
+    <p className={styles.muted}>*Quantity total combines numeric amounts across items; check each item&apos;s unit in Transfer Details.</p>
     <div className={styles.pager}>
       <button className={styles.secondaryButton} type="button" disabled={activePage <= 1} onClick={() => setPage(p => Math.max(1,p-1))}>Previous</button>
       <span>Page {activePage} of {pages}</span>

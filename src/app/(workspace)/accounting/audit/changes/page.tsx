@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { todayInIndia, daysAgoInIndia } from "@/lib/format";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -35,8 +36,8 @@ async function ChangesContent({ searchParams }: Props) {
   const user = await requireAccess("audit_view");
   const businessId = user.legal_business_id;
   const query = await searchParams;
-  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-  const from = isDate(query.from) ? query.from : new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const today = todayInIndia();
+  const from = isDate(query.from) ? query.from : daysAgoInIndia(30);
   const to = isDate(query.to) ? query.to : today;
   const what = /^[A-Z_]{1,80}$/.test(query.what ?? "") ? String(query.what) : "";
   const who = Number.isInteger(Number(query.who)) && Number(query.who) > 0 ? Number(query.who) : 0;

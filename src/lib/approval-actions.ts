@@ -222,7 +222,7 @@ export async function receiveBackAction(formData: FormData) {
 
       // Part of the line: the rest stays out, the returned part becomes its own closed line.
       let closeId = itemId;
-      let unitCost = String(item.unit_cost);
+      const unitCost = String(item.unit_cost);
       let lineCost = String(item.total_cost);
       if (qty < total) {
         const cost4 = BigInt(unitCost.replace(".", "")); // unit cost with 4 decimals

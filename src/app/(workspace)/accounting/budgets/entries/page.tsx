@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -43,12 +44,8 @@ async function Content({ searchParams }: Props) {
       ORDER BY j.entry_date DESC, j.id DESC LIMIT 500`,
     [biz, range.from, range.to, ...wanted]);
 
-  let total = 0n;
-  const list = rows.map((r) => {
-    const amount = kind === "sales" ? toPaise(r.credit) - toPaise(r.debit) : toPaise(r.debit) - toPaise(r.credit);
-    total += amount;
-    return { r, amount };
-  });
+  const list = rows.map((r) => ({ r, amount: kind === "sales" ? toPaise(r.credit) - toPaise(r.debit) : toPaise(r.debit) - toPaise(r.credit) }));
+  const total = list.reduce((t, x) => t + x.amount, 0n);
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>

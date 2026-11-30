@@ -1,3 +1,4 @@
+import { todayInIndia } from "@/lib/format";
 import { Suspense } from "react";
 import type { RowDataPacket } from "mysql2";
 
@@ -22,7 +23,7 @@ async function LedgerContent({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const query = await searchParams;
 
-  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  const today = todayInIndia();
   const [years] = await db.execute<Row[]>(
     `SELECT DATE_FORMAT(starts_on, '%Y-%m-%d') AS starts_on FROM acct_financial_years
      WHERE legal_business_id = ? AND starts_on <= ? AND ends_on >= ? LIMIT 1`,

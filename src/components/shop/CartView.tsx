@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import styles from "@/app/shop/shop.module.css";
 import { removeFromCart, setQty, updateCartDetails, useCart, type CartLine } from "./cart-store";
@@ -11,7 +11,7 @@ import { inr0 as inr } from "@/lib/format";
 export default function CartView() {
   const lines = useCart();
   const refreshed = useRef(false);
-  const stock = useRef<Map<number, boolean>>(new Map());
+  const [stock, setStock] = useState<Map<number, boolean>>(() => new Map());
 
   // Fresh prices and stock from the shop, once per visit.
   useEffect(() => {
@@ -23,7 +23,7 @@ export default function CartView() {
         const gone = new Set(lines.map((l) => l.variantId));
         for (const f of d.lines) gone.delete(f.variantId);
         gone.forEach((id) => removeFromCart(id));
-        stock.current = new Map(d.lines.map((f) => [f.variantId, f.available]));
+        setStock(new Map(d.lines.map((f) => [f.variantId, f.available])));
         updateCartDetails(d.lines.map((f) => ({ variantId: f.variantId, price: f.price })));
       })
       .catch(() => undefined);
@@ -41,7 +41,7 @@ export default function CartView() {
 
   const unpriced = lines.some((l) => l.price === null);
   const total = lines.reduce((s, l) => s + (l.price ?? 0) * l.qty, 0);
-  const soldOut = (l: CartLine) => stock.current.get(l.variantId) === false;
+  const soldOut = (l: CartLine) => stock.get(l.variantId) === false;
 
   return (
     <>

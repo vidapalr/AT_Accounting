@@ -682,6 +682,8 @@ async function SalesContent({ searchParams }: Props) {
         marginBottom: 22,
         flexWrap: "wrap",
       }}>
+        {/* A full page load on purpose: it clears the billing form. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
         <a className="btn-link btn-link-primary" href="/accounting/sales?estimate=1">
           New estimate (quote)
         </a>
@@ -803,6 +805,8 @@ async function SalesContent({ searchParams }: Props) {
               })),
             }}
           />
+          {/* A full page load on purpose: it clears the billing form. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a href="/accounting/sales">
             Cancel editing
           </a>
@@ -818,6 +822,8 @@ async function SalesContent({ searchParams }: Props) {
           {estimate === "1" && (
             <p role="status" style={{ background: "#eff6ff", padding: 10, borderRadius: 8 }}>
               <strong>New estimate.</strong> Choose the items and prices to quote. Nothing leaves stock and no money is taken.{" "}
+              {/* A full page load on purpose: it clears the billing form. */}
+              {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
               <a href="/accounting/sales">Make a normal bill instead</a>
             </p>
           )}
@@ -991,6 +997,8 @@ async function SalesContent({ searchParams }: Props) {
           {selectedInvoice.remarks && (
             <p>Remarks: {selectedInvoice.remarks}</p>
           )}
+          {/* A full page load on purpose: it clears the billing form. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a href="/accounting/sales">Close invoice details</a>
         </section>
       )}

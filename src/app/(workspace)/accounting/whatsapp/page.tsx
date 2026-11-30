@@ -1,3 +1,4 @@
+import { requestTimeMs } from "@/lib/format";
 import { Suspense } from "react";
 import type { RowDataPacket } from "mysql2";
 
@@ -125,7 +126,7 @@ async function Content({ searchParams }: Props) {
           const r = lastRun.get(key);
           if (!r) return <div key={key}><strong>{label}:</strong> <span style={{ color: "#b91c1c" }}>has never run on its own. Check the Cron Job in hPanel (see the setup steps at the bottom).</span></div>;
           const when = new Date(r[0]);
-          const hours = (Date.now() - when.getTime()) / 3600000;
+          const hours = (requestTimeMs() - when.getTime()) / 3600000;
           const stale = hours > maxHours;
           const at = when.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
           return (

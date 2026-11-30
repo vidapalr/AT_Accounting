@@ -124,7 +124,7 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
                   const name = `${nice(d.kind)} #${d.id}`;
                   return <li key={`${d.kind}-${d.id}`}>{href ? <Link href={href}>{name}</Link> : name}: stock {rupees(d.stockPaise)}, books {rupees(d.booksPaise)}, {reasonText[d.reason]}.</li>;
                 })}{tie.differences.length > 30 && <li>…and {tie.differences.length - 30} more</li>}</ul>
-                <p style={{ color: "#64748b" }}>Records marked "not in the books yet" fix themselves once they are posted (see Waiting to be posted).</p>
+                <p style={{ color: "#64748b" }}>Records marked &ldquo;not in the books yet&rdquo; fix themselves once they are posted (see Waiting to be posted).</p>
               </details>
             )}
           </>

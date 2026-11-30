@@ -10,3 +10,9 @@ export const inr2 = (n: number): string => `₹${n.toLocaleString("en-IN", { min
 export const inr0 = (n: number): string => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
 export { todayInIndia } from "./reports/money.ts";
+
+/** The date n days before today in India, YYYY-MM-DD (for default "from" dates on report screens). */
+export const daysAgoInIndia = (n: number): string => new Date(Date.now() + 5.5 * 3600 * 1000 - n * 86400000).toISOString().slice(0, 10);
+
+/** Milliseconds now. Screens use this instead of Date.now() so rendering stays a plain read of the request time. */
+export const requestTimeMs = (): number => Date.now();

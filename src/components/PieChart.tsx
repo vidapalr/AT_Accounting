@@ -1,3 +1,4 @@
+import { cumulative } from "@/lib/running-total";
 import { arcPath, pieSlices, type SliceIn } from "@/lib/reports/pie";
 
 const nf = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
@@ -12,7 +13,7 @@ export default function PieChart({ title, parts, money = true, note }: { title: 
   const total = slices.reduce((t, s) => t + s.value, 0);
   const fmt = (v: number) => (money ? `₹${nf.format(v)}` : nf.format(v));
   const pct = (s: number) => `${(s * 100).toFixed(s < 0.1 ? 1 : 0)}%`;
-  let angle = 0;
+  const ends = cumulative(slices.map((s) => s.share * Math.PI * 2));
   return (
     <figure style={{ margin: 0, minWidth: 0 }}>
       <figcaption style={{ fontWeight: 600, marginBottom: 6 }}>{title}</figcaption>
@@ -21,11 +22,10 @@ export default function PieChart({ title, parts, money = true, note }: { title: 
       ) : (
         <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
           <svg viewBox="0 0 160 160" width={150} height={150} role="img" aria-label={`${title}: ${slices.map((s) => `${s.label} ${pct(s.share)}`).join(", ")}`} style={{ flex: "0 0 auto" }}>
-            {slices.map((s) => {
-              const a0 = angle;
-              angle += s.share * Math.PI * 2;
+            {slices.map((s, i) => {
+              const a0 = i === 0 ? 0 : ends[i - 1];
               return (
-                <path key={s.label} d={arcPath(80, 80, 76, 44, a0, angle)} fill={s.color} stroke="#fcfcfb" strokeWidth={2}>
+                <path key={s.label} d={arcPath(80, 80, 76, 44, a0, ends[i])} fill={s.color} stroke="#fcfcfb" strokeWidth={2}>
                   <title>{`${s.label}: ${fmt(s.value)} (${pct(s.share)})`}</title>
                 </path>
               );

@@ -282,7 +282,7 @@ export default function InventoryReportClient({
       </div>}
       <section className="ir-panel ir-transit">
         <div className="ir-table-title"><h2>Stock in Transit</h2><span>{transit.length} transfer lines</span></div>
-        <p>Dispatched but not yet received. Not included in destination's available stock.</p>
+        <p>Dispatched but not yet received. Not included in the destination&apos;s available stock.</p>
         {transit.length === 0 ? <div className="ir-empty">No stock currently in transit.</div> :
           <div className="ir-table-scroll" tabIndex={0} role="region" aria-label="Scrollable transit table">
             <table className="ir-table ir-transit-table"><thead><tr>

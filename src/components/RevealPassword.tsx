@@ -10,11 +10,12 @@ type RevealAction = (prev: RevealState, form: FormData) => Promise<RevealState>;
  *  Also used for other secrets (an account number) by passing that secret's server action and a label. */
 export default function RevealPassword({ id, reveal = revealPasswordAction, label = "Show password" }: { id: number; reveal?: RevealAction; label?: string }) {
   const [state, action, pending] = useActionState<RevealState, FormData>(reveal, null);
-  const [visible, setVisible] = useState(false);
+  // Shown as soon as the server answers; hidden again after 30 seconds (the answer it was hidden for is remembered).
+  const [hiddenFor, setHiddenFor] = useState<RevealState>(null);
+  const visible = !!state?.password && hiddenFor !== state;
   useEffect(() => {
     if (!state?.password) return;
-    setVisible(true);
-    const t = setTimeout(() => setVisible(false), 30000);
+    const t = setTimeout(() => setHiddenFor(state), 30000);
     return () => clearTimeout(t);
   }, [state]);
   return (
@@ -24,7 +25,7 @@ export default function RevealPassword({ id, reveal = revealPasswordAction, labe
         <>
           <code style={{ background: "#f0efec", padding: "2px 6px", borderRadius: 4, userSelect: "all" }}>{state.password}</code>
           <button type="button" className="btn-link" onClick={() => navigator.clipboard?.writeText(state.password ?? "")}>Copy</button>
-          <button type="button" className="btn-link" onClick={() => setVisible(false)}>Hide</button>
+          <button type="button" className="btn-link" onClick={() => setHiddenFor(state)}>Hide</button>
         </>
       ) : (
         <button type="submit" className="btn-link" disabled={pending} style={{ cursor: "pointer" }}>{pending ? "Opening…" : label}</button>
