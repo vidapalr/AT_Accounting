@@ -8,7 +8,10 @@ export class QuickExpenseError extends Error {}
 export type QuickExpense = {
   businessId: number;
   userId: number;
+  /** The day the cost belongs to (the expense date in the books). */
   date: string;
+  /** The day the money actually went out, when different from `date` (salary for October paid on 5 November). */
+  paidOn?: string;
   category: string;
   description: string;
   amount: string; // plain rupees, two decimals at most, greater than zero
@@ -106,7 +109,7 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
   const paid = e.payAmount ?? e.amount;
   if (Number(paid) > 0) {
     await recordExpensePayment(conn, {
-      businessId: e.businessId, divisionId: e.divisionId, expenseId: saved.insertId, date: e.date,
+      businessId: e.businessId, divisionId: e.divisionId, expenseId: saved.insertId, date: e.paidOn ?? e.date,
       method: e.pay.method, source: e.pay.source, bankId, cashId, amount: paid, reference: e.pay.reference, userId: e.userId,
     });
   }

@@ -23,6 +23,8 @@ const isMonth = (m: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
 const text = (f: FormData, n: string) => String(f.get(n) ?? "").trim();
 const go = (page: string, params: Record<string, string>): never => redirect(`${page}?${new URLSearchParams(params).toString()}`);
 const isRedirect = (e: unknown) => !!e && typeof e === "object" && "digest" in e && String((e as { digest: unknown }).digest).startsWith("NEXT_REDIRECT");
+/** Last day of a YYYY-MM month, YYYY-MM-DD. */
+const monthEnd = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 const monthLabel = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 
 /** Work out (or refresh) the payslips of everyone for a month. Paid ones are never changed. */
@@ -78,6 +80,7 @@ export async function removePayslipDraftAction(form: FormData): Promise<void> {
  *  - an EMPLOYER_CONTRIBUTION expense for the employer's PF, pension, EDLI, admin and ESI share (owing);
  *  - the monthly salary record, so earlier pages, letters and pay slips keep working.
  *  The amounts paid are the ones saved on the draft that was checked (review HR-02), not worked out again.
+ *  The expenses are dated the last day of the salary month (the month it was earned); the payment, today.
  */
 export async function payPayslipsAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
@@ -93,6 +96,15 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"];
   if (!allowed.includes(how)) go(RUN, { month, error: kind === "CASH" ? "A cash drawer pays in cash." : "A bank pays by UPI, bank transfer or cheque." });
 
+  // Salary is a cost of the month it was earned (owner, 30 Nov 2026): the expense is dated the last day of that
+  // month whatever day it is paid; the payment itself is dated the day the money goes out.
+  const earnedOn = monthEnd(month);
+  const [periods] = await db.query<Row[]>(
+    `SELECT status, period_name FROM acct_accounting_periods WHERE legal_business_id = ? AND ? BETWEEN start_date AND end_date`,
+    [biz, earnedOn]
+  ).catch(() => [[] as Row[]]);
+  if (periods[0] && periods[0].status !== "OPEN")
+    go(RUN, { month, error: `${monthLabel(month)} is closed in the books, so its salary cannot be added to it. Open the month again (Accounting > Periods) or ask your accountant, then pay.` });
   const paidNames: string[] = [];
   const problems: string[] = [];
 
@@ -129,7 +141,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE" };
 
       const salary = await recordQuickExpense(conn, {
-        businessId: biz, userId: user.id, date: today, category: "SALARY",
+        businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "SALARY",
         description: `Salary ${monthLabel(month)}: ${e.full_name}`, payee: String(e.full_name),
         amount: rupeesText(slip.gross), payAmount: rupeesText(slip.net),
         remarks: `Net ${rupeesText(slip.net)}; PF ${rupeesText(slip.employee.pf)}, ESI ${rupeesText(slip.employee.esi)}, PT ${rupeesText(slip.employee.pt)}, TDS ${rupeesText(slip.employee.tds)} owing to government`,
@@ -140,7 +152,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       let employerExpenseId: number | null = null;
       if (slip.employerCost > 0n) {
         const er = await recordQuickExpense(conn, {
-          businessId: biz, userId: user.id, date: today, category: "EMPLOYER_CONTRIBUTION",
+          businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "EMPLOYER_CONTRIBUTION",
           description: `Employer PF and ESI ${monthLabel(month)}: ${e.full_name}`, payee: "Government (PF / ESI)",
           amount: rupeesText(slip.employerCost), payAmount: "0",
           divisionId: division, branchId: branch, pay,
