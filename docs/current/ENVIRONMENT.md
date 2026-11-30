@@ -40,12 +40,13 @@ Names and usage locations only; no environment files or secret values were read.
 | `SMTP_PORT` | [src/lib/mailer.ts](../../src/lib/mailer.ts) |
 | `SMTP_USER` | [src/lib/mailer.ts](../../src/lib/mailer.ts) |
 | `TEXTILES_HOST` | [src/lib/shop-url.ts](../../src/lib/shop-url.ts) |
-| `WHATSAPP_ACCESS_TOKEN` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
-| `WHATSAPP_API_BASE` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts) |
+| `WHATSAPP_ACCESS_TOKEN` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts), [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
+| `WHATSAPP_API_BASE` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts) |
 | `WHATSAPP_API_VERSION` | [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
-| `WHATSAPP_APP_SECRET` | [src/app/api/whatsapp/webhook/route.ts](../../src/app/api/whatsapp/webhook/route.ts) |
-| `WHATSAPP_PHONE_NUMBER_ID` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
+| `WHATSAPP_APP_SECRET` | [src/app/api/whatsapp/webhook/route.ts](../../src/app/api/whatsapp/webhook/route.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts) |
+| `WHATSAPP_PHONE_NUMBER_ID` | [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts), [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
 | `WHATSAPP_PROVIDER` | [src/lib/whatsapp/provider.ts](../../src/lib/whatsapp/provider.ts) |
 | `WHATSAPP_TEMPLATE_PREFIX` | [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts) |
-| `WHATSAPP_VERIFY_TOKEN` | [src/app/api/whatsapp/webhook/route.ts](../../src/app/api/whatsapp/webhook/route.ts) |
+| `WHATSAPP_VERIFY_TOKEN` | [src/app/api/whatsapp/webhook/route.ts](../../src/app/api/whatsapp/webhook/route.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts) |
+| `WHATSAPP_WABA_ID` | [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts) |
 

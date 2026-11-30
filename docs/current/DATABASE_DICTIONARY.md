@@ -2,7 +2,7 @@
 
 Source-derived: base schema (through migration 040), followed by migrations 041–078. These are exact CREATE/ALTER definitions, not a database introspection or a flattened final schema. Read later ALTER statements to determine a column’s latest type/default and indexes. DML backfills, triggers and seed records remain in the linked SQL sources. No migrations were executed. The base dump identifies MariaDB 11.8.9; MySQL compatibility must not be assumed.
 
-Tables with CREATE definitions: **158**. Explicit foreign-key declarations extracted: **192**.
+Tables with CREATE definitions: **166**. Explicit foreign-key declarations extracted: **193**.
 
 ## acct_account_map
 
@@ -323,6 +323,42 @@ ALTER TABLE `acct_agreement_versions`
   ADD CONSTRAINT `fk_version_agreement` FOREIGN KEY (`legal_business_id`,`agreement_id`) REFERENCES `acct_funding_agreements` (`legal_business_id`, `id`),
   ADD CONSTRAINT `fk_version_approver` FOREIGN KEY (`approved_by`) REFERENCES `acct_app_users` (`id`),
   ADD CONSTRAINT `fk_version_creator` FOREIGN KEY (`created_by`) REFERENCES `acct_app_users` (`id`);
+```
+
+## acct_ai_drafts
+
+Definition: [migrations/101_ai_drafts.sql](../../migrations/101_ai_drafts.sql) (line 5)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_ai_drafts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  kind VARCHAR(30) NOT NULL,
+  summary VARCHAR(400) NOT NULL,
+  payload_json LONGTEXT NOT NULL,
+  source VARCHAR(20) NOT NULL DEFAULT 'CHAT',
+  status VARCHAR(20) NOT NULL DEFAULT 'WAITING',
+  created_by BIGINT UNSIGNED NULL,
+  from_phone VARCHAR(20) NULL,
+  decided_by BIGINT UNSIGNED NULL,
+  decided_at DATETIME NULL,
+  result_note VARCHAR(300) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_ai_drafts_status (legal_business_id, status, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Change: [migrations/103_ai_draft_outcome.sql](../../migrations/103_ai_draft_outcome.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD COLUMN IF NOT EXISTS result_link VARCHAR(300) NULL;
+```
+
+Change: [migrations/103_ai_draft_outcome.sql](../../migrations/103_ai_draft_outcome.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0;
 ```
 
 ## acct_amendment_evidence_reviews
@@ -778,6 +814,44 @@ Change: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql)
 ```sql
 ALTER TABLE `acct_bank_evidence`
   ADD CONSTRAINT `fk_bank_evidence_account` FOREIGN KEY (`bank_account_id`) REFERENCES `acct_bank_accounts` (`id`);
+```
+
+## acct_bank_reconcile_checks
+
+Definition: [migrations/100_bank_reconcile.sql](../../migrations/100_bank_reconcile.sql) (line 18)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_bank_reconcile_checks (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  bank_account_id BIGINT UNSIGNED NOT NULL,
+  statement_date DATE NOT NULL,
+  statement_balance DECIMAL(18,2) NOT NULL,
+  books_balance DECIMAL(18,2) NOT NULL,
+  ticked_balance DECIMAL(18,2) NOT NULL,
+  done_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_bank_check (legal_business_id, bank_account_id, statement_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+## acct_bank_reconcile_ticks
+
+Definition: [migrations/100_bank_reconcile.sql](../../migrations/100_bank_reconcile.sql) (line 6)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_bank_reconcile_ticks (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  bank_account_id BIGINT UNSIGNED NOT NULL,
+  journal_line_id BIGINT UNSIGNED NOT NULL,
+  ticked_by BIGINT UNSIGNED NOT NULL,
+  ticked_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_bank_tick_line (legal_business_id, journal_line_id),
+  KEY idx_bank_tick_account (legal_business_id, bank_account_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
 ## acct_bank_statement_lines
@@ -1588,6 +1662,12 @@ ALTER TABLE `acct_divisions`
   ADD CONSTRAINT `acct_divisions_ibfk_1` FOREIGN KEY (`legal_business_id`) REFERENCES `acct_legal_businesses` (`id`);
 ```
 
+Change: [migrations/102_division_trade.sql](../../migrations/102_division_trade.sql)
+
+```sql
+ALTER TABLE acct_divisions ADD COLUMN IF NOT EXISTS trade_type VARCHAR(20) NOT NULL DEFAULT 'CLOTHING';
+```
+
 ## acct_document_copies
 
 Definition: [migrations/058_document_register.sql](../../migrations/058_document_register.sql) (line 4)
@@ -1856,6 +1936,42 @@ Change: [migrations/093_staff_folder_and_papers.sql](../../migrations/093_staff_
 
 ```sql
 ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS aadhaar_last4 CHAR(4) NULL;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS employee_code VARCHAR(20) NULL AFTER id;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS email VARCHAR(150) NULL;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS home_address VARCHAR(300) NULL;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS department VARCHAR(100) NULL;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS reports_to VARCHAR(150) NULL;
+```
+
+Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql)
+
+```sql
+ALTER TABLE acct_employees ADD UNIQUE KEY IF NOT EXISTS uq_employee_code (legal_business_id, employee_code);
 ```
 
 ## acct_expense_payments
@@ -2969,6 +3085,44 @@ ALTER TABLE `acct_legal_businesses`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
 ```
 
+## acct_letter_sends
+
+Definition: [migrations/096_letter_sends.sql](../../migrations/096_letter_sends.sql) (line 6)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_letter_sends (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  document_id BIGINT UNSIGNED NOT NULL,            -- the paper in the person's folder that was sent
+  channel ENUM('WHATSAPP','EMAIL') NOT NULL,
+  sent_to VARCHAR(150) NOT NULL,                   -- +91 number or email address
+  needs_acceptance TINYINT(1) NOT NULL DEFAULT 0,
+  status ENUM('SENT','FAILED','ACCEPTED') NOT NULL,
+  wa_message_id VARCHAR(100) NULL,
+  error_text VARCHAR(300) NULL,
+  file_sha256 CHAR(64) NULL,                        -- fingerprint of the exact file sent
+  accepted_at TIMESTAMP NULL,
+  accepted_from VARCHAR(20) NULL,
+  accepted_words VARCHAR(100) NULL,
+  accepted_message_id VARCHAR(100) NULL,
+  accepted_document_id BIGINT UNSIGNED NULL,        -- the accepted copy kept in the folder
+  sent_by BIGINT UNSIGNED NULL,
+  sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_letter_sends_employee (legal_business_id, employee_id),
+  KEY idx_letter_sends_document (legal_business_id, document_id),
+  KEY idx_letter_sends_open (legal_business_id, status, sent_to),
+  CONSTRAINT fk_letter_sends_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/106_payslip_overrides_and_accepted_copies.sql](../../migrations/106_payslip_overrides_and_accepted_copies.sql)
+
+```sql
+ALTER TABLE acct_letter_sends ADD COLUMN IF NOT EXISTS copy_error VARCHAR(255) NULL;
+```
+
 ## acct_letter_templates
 
 Definition: [migrations/084_letter_templates.sql](../../migrations/084_letter_templates.sql) (line 5)
@@ -3466,6 +3620,78 @@ CREATE TABLE IF NOT EXISTS acct_owner_accounts (
 );
 ```
 
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS owner_user_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS kind ENUM('BANK','CREDIT_CARD','CASH','WALLET') NOT NULL DEFAULT 'BANK';
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120) NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS last4 CHAR(4) NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS credit_limit DECIMAL(14,2) NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS bill_day TINYINT UNSIGNED NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS due_day TINYINT UNSIGNED NULL;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS opening_balance DECIMAL(14,2) NOT NULL DEFAULT 0;
+```
+
+Change: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS opening_date DATE NULL;
+```
+
+Change: [migrations/099_personal_bank_details.sql](../../migrations/099_personal_bank_details.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS account_holder VARCHAR(150) NULL;
+```
+
+Change: [migrations/099_personal_bank_details.sql](../../migrations/099_personal_bank_details.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS ifsc CHAR(11) NULL;
+```
+
+Change: [migrations/099_personal_bank_details.sql](../../migrations/099_personal_bank_details.sql)
+
+```sql
+ALTER TABLE acct_owner_accounts ADD COLUMN IF NOT EXISTS account_no_cipher VARBINARY(128) NULL;
+```
+
 ## acct_owner_money
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 1387)
@@ -3644,6 +3870,95 @@ CREATE TABLE IF NOT EXISTS acct_payslips (
   UNIQUE KEY uq_payslip_month (legal_business_id, employee_id, salary_month),
   KEY idx_payslip_month (legal_business_id, salary_month, status),
   CONSTRAINT fk_payslips_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/106_payslip_overrides_and_accepted_copies.sql](../../migrations/106_payslip_overrides_and_accepted_copies.sql)
+
+```sql
+ALTER TABLE acct_payslips ADD COLUMN IF NOT EXISTS days_set_by_hand TINYINT(1) NOT NULL DEFAULT 0;
+```
+
+Change: [migrations/106_payslip_overrides_and_accepted_copies.sql](../../migrations/106_payslip_overrides_and_accepted_copies.sql)
+
+```sql
+ALTER TABLE acct_payslips ADD COLUMN IF NOT EXISTS advance_set_by_hand TINYINT(1) NOT NULL DEFAULT 0;
+```
+
+## acct_personal_entries
+
+Definition: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql) (line 56)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  entry_date DATE NOT NULL,
+  kind ENUM('INCOME','EXPENSE','TRANSFER','LOAN_GIVEN','LOAN_TAKEN','LOAN_RECEIVED','LOAN_PAID','INVEST','REDEEM') NOT NULL,
+  amount DECIMAL(14,2) NOT NULL,
+  interest_amount DECIMAL(14,2) NOT NULL DEFAULT 0, -- loan repayments: the part that is interest
+  account_id BIGINT UNSIGNED NULL,                    -- your account the money left or entered
+  to_account_id BIGINT UNSIGNED NULL,                 -- transfers and card bill payments
+  category VARCHAR(60) NULL,
+  loan_id BIGINT UNSIGNED NULL,
+  investment_id BIGINT UNSIGNED NULL,
+  note VARCHAR(300) NULL,
+  status ENUM('RECORDED','VOID') NOT NULL DEFAULT 'RECORDED',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_personal_entries_owner (legal_business_id, owner_user_id, entry_date),
+  KEY idx_personal_entries_account (account_id),
+  KEY idx_personal_entries_loan (loan_id),
+  KEY idx_personal_entries_investment (investment_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_investments
+
+Definition: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql) (line 39)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_investments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  kind ENUM('FD','RD','GOLD','SHARES','MUTUAL_FUND','CHIT','PROPERTY','INSURANCE','OTHER') NOT NULL,
+  name VARCHAR(150) NOT NULL,
+  opening_invested DECIMAL(14,2) NOT NULL DEFAULT 0,  -- already put in before it was added here
+  current_value DECIMAL(14,2) NULL,
+  value_on DATE NULL,
+  maturity_date DATE NULL,
+  note VARCHAR(300) NULL,
+  status ENUM('ACTIVE','CLOSED') NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_personal_investments_owner (legal_business_id, owner_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_loans
+
+Definition: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql) (line 20)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_loans (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  direction ENUM('GIVEN','TAKEN') NOT NULL,          -- GIVEN: you lent it; TAKEN: you borrowed it
+  party_name VARCHAR(150) NOT NULL,                   -- the person, bank or lender
+  start_date DATE NOT NULL,
+  opening_outstanding DECIMAL(14,2) NOT NULL DEFAULT 0, -- still owed when it was added (an older loan)
+  interest_rate DECIMAL(6,2) NULL,                    -- % a year
+  emi_amount DECIMAL(14,2) NULL,
+  emi_day TINYINT UNSIGNED NULL,
+  end_date DATE NULL,
+  note VARCHAR(300) NULL,
+  status ENUM('OPEN','CLOSED') NOT NULL DEFAULT 'OPEN',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_personal_loans_owner (legal_business_id, owner_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
@@ -4066,6 +4381,18 @@ Change: [migrations/090_gst.sql](../../migrations/090_gst.sql)
 ALTER TABLE acct_purchase_headers ADD COLUMN IF NOT EXISTS bill_tax_total DECIMAL(14,2) NULL;
 ```
 
+Change: [migrations/105_purchase_order_receipts.sql](../../migrations/105_purchase_order_receipts.sql)
+
+```sql
+ALTER TABLE acct_purchase_headers ADD COLUMN IF NOT EXISTS purchase_order_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/105_purchase_order_receipts.sql](../../migrations/105_purchase_order_receipts.sql)
+
+```sql
+ALTER TABLE acct_purchase_headers ADD INDEX IF NOT EXISTS idx_purchase_from_order (legal_business_id, purchase_order_id);
+```
+
 ## acct_purchase_lines
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 1613)
@@ -4191,6 +4518,12 @@ Change: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql)
 ```sql
 ALTER TABLE `acct_purchase_orders`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+```
+
+Change: [migrations/105_purchase_order_receipts.sql](../../migrations/105_purchase_order_receipts.sql)
+
+```sql
+ALTER TABLE acct_purchase_orders MODIFY status ENUM('OPEN','PART_RECEIVED','RECEIVED','CLOSED','CANCELLED') NOT NULL DEFAULT 'OPEN';
 ```
 
 ## acct_purchase_payments
@@ -5569,6 +5902,42 @@ Change: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql)
 ALTER TABLE `acct_stock_transfer_lines`
   ADD CONSTRAINT `fk_transfer_line_header` FOREIGN KEY (`legal_business_id`,`division_id`,`transfer_id`) REFERENCES `acct_stock_transfers` (`legal_business_id`, `division_id`, `id`),
   ADD CONSTRAINT `fk_transfer_line_variant` FOREIGN KEY (`legal_business_id`,`division_id`,`variant_id`) REFERENCES `acct_product_variants` (`legal_business_id`, `division_id`, `id`);
+```
+
+Change: [migrations/104_transfer_shortages.sql](../../migrations/104_transfer_shortages.sql)
+
+```sql
+ALTER TABLE acct_stock_transfer_lines ADD COLUMN IF NOT EXISTS received_fine DECIMAL(14,3) NULL;
+```
+
+Change: [migrations/104_transfer_shortages.sql](../../migrations/104_transfer_shortages.sql)
+
+```sql
+ALTER TABLE acct_stock_transfer_lines ADD COLUMN IF NOT EXISTS received_damaged DECIMAL(14,3) NULL;
+```
+
+## acct_stock_transfer_shortages
+
+Definition: [migrations/104_transfer_shortages.sql](../../migrations/104_transfer_shortages.sql) (line 5)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_stock_transfer_shortages (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NOT NULL,
+  transfer_id BIGINT UNSIGNED NOT NULL,
+  transfer_line_id BIGINT UNSIGNED NOT NULL,
+  variant_id BIGINT UNSIGNED NOT NULL,
+  quantity DECIMAL(14,3) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+  note VARCHAR(250) NULL,
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_by BIGINT UNSIGNED NULL,
+  resolved_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY idx_transfer_shortage (legal_business_id, transfer_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
 ## acct_stock_transfers

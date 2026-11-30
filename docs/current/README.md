@@ -1,4 +1,4 @@
-# Abhiram Group Accounting — current project documentation
+# AbhiCore (formerly AT Accounting) — current project documentation
 
 Prepared 10 November 2026 from commit `9f8c44e95deba0b6da2d1657a5aaa8d0b0515269`, branch `feat/ledger-dry-run`.
 

@@ -1,4 +1,4 @@
-# AT Accounting review and repair plan
+# AbhiCore (formerly AT Accounting) review and repair plan
 
 Baseline: `c621e8c8430b4d76b47b91c59300370a48bbff51` (main, 22 October 2026).
 

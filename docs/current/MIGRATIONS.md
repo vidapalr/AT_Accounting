@@ -98,4 +98,17 @@ For a new empty database, the documented baseline is the base dump through 040, 
 | [migrations/092_hourly_workers.sql](../../migrations/092_hourly_workers.sql) | hourly workers | acct_employees |
 | [migrations/093_staff_folder_and_papers.sql](../../migrations/093_staff_folder_and_papers.sql) | staff folder and papers | acct_employee_documents, acct_employees, acct_legal_businesses |
 | [migrations/094_attendance_unmatched.sql](../../migrations/094_attendance_unmatched.sql) | attendance unmatched | acct_attendance_unmatched, acct_legal_businesses |
+| [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_and_contact.sql) | staff id and contact | acct_employees |
+| [migrations/096_letter_sends.sql](../../migrations/096_letter_sends.sql) | letter sends | acct_legal_businesses, acct_letter_sends |
+| [migrations/097_returns_clear_unpaid_bills.sql](../../migrations/097_returns_clear_unpaid_bills.sql) | returns clear unpaid bills | acct_sales_headers, acct_sales_payments, acct_sales_refunds, acct_sales_returns |
+| [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql) | personal money | acct_owner_accounts, acct_personal_entries, acct_personal_investments, acct_personal_loans |
+| [migrations/099_personal_bank_details.sql](../../migrations/099_personal_bank_details.sql) | personal bank details | acct_owner_accounts |
+| [migrations/100_bank_reconcile.sql](../../migrations/100_bank_reconcile.sql) | bank reconcile | acct_bank_reconcile_checks, acct_bank_reconcile_ticks |
+| [migrations/101_ai_drafts.sql](../../migrations/101_ai_drafts.sql) | ai drafts | acct_ai_drafts |
+| [migrations/102_division_trade.sql](../../migrations/102_division_trade.sql) | division trade | acct_divisions |
+| [migrations/103_ai_draft_outcome.sql](../../migrations/103_ai_draft_outcome.sql) | ai draft outcome | acct_ai_drafts |
+| [migrations/104_transfer_shortages.sql](../../migrations/104_transfer_shortages.sql) | transfer shortages | acct_stock_transfer_lines, acct_stock_transfer_shortages |
+| [migrations/105_purchase_order_receipts.sql](../../migrations/105_purchase_order_receipts.sql) | purchase order receipts | acct_purchase_headers, acct_purchase_orders |
+| [migrations/106_payslip_overrides_and_accepted_copies.sql](../../migrations/106_payslip_overrides_and_accepted_copies.sql) | payslip overrides and accepted copies | acct_letter_sends, acct_payslips |
+| [migrations/107_product_name_abhicore.sql](../../migrations/107_product_name_abhicore.sql) | product name abhicore | acct_business_settings |
 

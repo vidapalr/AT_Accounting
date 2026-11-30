@@ -1,3 +1,5 @@
+import { PRODUCT_NAME } from "./product.ts";
+
 /**
  * The words, numbers and pictures a company prints on bills, letters, the website and messages.
  * Nothing here is fixed in code: every value comes from the business record and its settings
@@ -103,7 +105,7 @@ export function brandFrom(
     logoSmall: get("logoSmall") || DEFAULT_LOGOS.small,
     logoLarge: get("logoLarge") || DEFAULT_LOGOS.large,
     logoPrint: get("logoPrint") || DEFAULT_LOGOS.print,
-    appName: get("appName") || `${groupName} Accounting`,
+    appName: get("appName") || PRODUCT_NAME,
     mapLink: get("mapLink"),
     instagram: get("instagram"),
     facebook: get("facebook"),

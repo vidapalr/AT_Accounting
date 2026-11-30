@@ -20,10 +20,11 @@ test("each order status has its own subject and the right totals", () => {
   assert.match(orderMail("CANCELLED", { ...o, note: "Out of stock" }, b).text, /Out of stock/);
 });
 
-test("owner alert names the order and customer", () => {
-  const a = ownerAlert({ orderNo: "WEB-00007", name: "Asha", country: "India", items: 499, lines: 1 });
+test("owner alert names the order, the customer and the app to open", () => {
+  const a = ownerAlert({ orderNo: "WEB-00007", name: "Asha", country: "India", items: 499, lines: 1, appName: "AbhiCore" });
   assert.match(a.subject, /WEB-00007/);
   assert.match(a.text, /Asha/);
+  assert.match(a.text, /Open Online orders in AbhiCore to reply\./);
 });
 
 test("emails are signed with the company's own name", () => {

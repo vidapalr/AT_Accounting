@@ -1,12 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import { geistMono, geistSans } from "@/fonts";
 import "./globals.css";
+import { PRODUCT_DESCRIPTION, PRODUCT_NAME } from "@/lib/product";
 
 /** Neutral defaults; the shop and the staff app set their own titles from the company's brand settings. */
 export const metadata: Metadata = {
-  title: { default: "Business suite", template: "%s" },
-  description: "Accounting, stock, customers and online shop.",
-  applicationName: "Business suite",
+  title: { default: PRODUCT_NAME, template: "%s" },
+  description: PRODUCT_DESCRIPTION,
+  applicationName: PRODUCT_NAME,
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, statusBarStyle: "default" },
 };

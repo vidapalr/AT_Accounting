@@ -1,4 +1,6 @@
-﻿# Abhiram Group Accounting
+﻿# AbhiCore
+
+AbhiCore (formerly AT Accounting / Abhiram Group Accounting) is Abhiram Group's business software: billing, stock, purchases, customers, accounts and an online shop.
 
 Accounting and shop operations for Abhiram Group, built with Next.js, React, TypeScript and MariaDB via mysql2.
 

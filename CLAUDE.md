@@ -1,4 +1,6 @@
-# Abhiram Group Accounting – standing instructions
+# AbhiCore (formerly AT Accounting) – standing instructions
+
+The product is called **AbhiCore** (owner's decision, 30 Nov 2026). Use that name in screens, docs and messages. The product name lives in `src/lib/product.ts`; a company can still show its own name via Set-up > Brand and modules > "Name of this app". Repository, folder and web addresses keep their old names until the owner changes them.
 
 Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` before writing Next.js code.
 

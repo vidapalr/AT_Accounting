@@ -12,7 +12,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireAccess("reports")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_audit_events`, `acct_bank_accounts`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_posting_failures`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_bank_accounts`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Account mapping
 
@@ -38,6 +38,18 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: None
 - Referenced tables (dependency closure): `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_funding_parties`, `acct_legal_businesses`, `acct_sessions`, `acct_user_access`
 
+## Assistant drafts to approve
+
+- Route: `/accounting/ai-drafts`
+- Source: [src/app/(workspace)/accounting/ai-drafts/page.tsx](../../src/app/(workspace)/accounting/ai-drafts/page.tsx)
+- Access: GROUP_OWNER, ACCOUNTANT
+- Purpose: Work the assistant prepared from a chat, a photo or a staff WhatsApp message, waiting for your approval
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): `id`
+- Direct guard calls: requireAccess("ai_work")
+- Direct action imports: `@/lib/ai/draft-actions`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_ai_drafts`, `acct_app_users`, `acct_approval_handouts`, `acct_approval_items`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_bill_terms`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_note_log`, `acct_coupons`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_online_orders`, `acct_pay_components`, `acct_payslips`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_order_lines`, `acct_purchase_orders`, `acct_purchase_payments`, `acct_salary_payments`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_stock_drafts`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+
 ## Items on approval
 
 - Route: `/accounting/approval-items`
@@ -62,17 +74,17 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: `@/lib/approval-request-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_approval_requests`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_customers`, `acct_divisions`, `acct_document_sequences`, `acct_expense_payments`, `acct_expenses`, `acct_funding_agreements`, `acct_funding_parties`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_owner_accounts`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
-## Ask about your business
+## Assistant
 
 - Route: `/accounting/assistant`
 - Source: [src/app/(workspace)/accounting/assistant/page.tsx](../../src/app/(workspace)/accounting/assistant/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT, AUDITOR
-- Purpose: Type a question about sales, stock, profit or dues and get a plain answer
+- Purpose: Ask about sales, stock, profit and dues, or have it prepare a bill, a purchase from a photo, a reorder, an advance or pay slips
 - Static headings: Dynamic or delegated
 - Named form controls (including imported UI): `question`
 - Direct guard calls: requireAccess("reports")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_customers`, `acct_divisions`, `acct_expense_payments`, `acct_funding_transactions`, `acct_journal_entries`, `acct_journal_lines`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sessions`, `acct_stock_movements`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_ai_drafts`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_funding_transactions`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_legal_businesses`, `acct_letter_templates`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_selling_prices`, `acct_sessions`, `acct_stock_movements`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Attendance register
 
@@ -157,6 +169,18 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct guard calls: requireGroupOwner()
 - Direct action imports: `@/lib/bank-account-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_bank_accounts`, `acct_bank_evidence`, `acct_bank_verifications`, `acct_business_hosts`, `acct_business_settings`, `acct_chart_of_accounts`, `acct_funding_parties`, `acct_legal_businesses`, `acct_sessions`, `acct_user_access`
+
+## Match with bank statement
+
+- Route: `/accounting/bank-reconcile`
+- Source: [src/app/(workspace)/accounting/bank-reconcile/page.tsx](../../src/app/(workspace)/accounting/bank-reconcile/page.tsx)
+- Access: GROUP_OWNER (navigation default)
+- Purpose: Opening balance, then tick each entry seen on the bank statement
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): `bank`, `bank_balance`, `finish`, `from`, `shown_json`, `ticked_json`, `to`
+- Direct guard calls: requireGroupOwner()
+- Direct action imports: None
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_audit_events`, `acct_bank_accounts`, `acct_bank_reconcile_checks`, `acct_bank_reconcile_ticks`, `acct_bank_statement_lines`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_customer_credits`, `acct_customers`, `acct_financial_years`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_sales_payments`, `acct_sessions`, `acct_user_access`
 
 ## Bank statement check
 
@@ -297,7 +321,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER, ACCOUNTANT
 - Purpose: Add photos and videos; Message for WhatsApp or Instagram; Online details; Sizes, colours and stock
 - Static headings: Add photos and videos; Message for WhatsApp or Instagram; Online details; Sizes, colours and stock
-- Named form controls (including imported UI): `care_text`, `description`, `files`, `highlights`, `media_id`, `product_id`, `size_guide`
+- Named form controls (including imported UI): `care_text`, `description`, `highlights`, `media_id`, `product_id`, `size_guide`
 - Direct guard calls: requireAccess("products")
 - Direct action imports: `@/lib/shop-actions`, `@/lib/catalogue-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_sessions`, `acct_stock_events`, `acct_stock_movements`, `acct_user_access`
@@ -405,7 +429,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER, ACCOUNTANT
 - Purpose: See page source and linked modules for redirect or dynamic content.
 - Static headings: Dynamic or delegated
-- Named form controls (including imported UI): None detected statically
+- Named form controls (including imported UI): `fit`
 - Direct guard calls: requireAccess("products")
 - Direct action imports: None
 - Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_offer_products`, `acct_offers`, `acct_online_order_lines`, `acct_online_orders`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_reel_tracks`, `acct_selling_prices`, `acct_sessions`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_user_access`
@@ -440,10 +464,10 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Source: [src/app/(workspace)/accounting/chatbot/log/page.tsx](../../src/app/(workspace)/accounting/chatbot/log/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT, CASHIER
 - Purpose: Where each bill or photo message stopped
-- Static headings: WhatsApp message log
-- Named form controls (including imported UI): None detected statically
+- Static headings: WhatsApp connection; WhatsApp message log
+- Named form controls (including imported UI): `waba_id`
 - Direct guard calls: requireAccess("online_orders")
-- Direct action imports: None
+- Direct action imports: `@/lib/bot/wa-connection-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_sales_headers`, `acct_sessions`, `acct_user_access`, `acct_wa_broadcast_recipients`, `acct_wa_broadcasts`, `acct_wa_delivery`, `acct_wa_status_log`
 
 ## WhatsApp chatbot
@@ -457,6 +481,18 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct guard calls: requireAccess("online_orders")
 - Direct action imports: `@/lib/broadcast-actions`, `@/lib/bot-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_bot_answers`, `acct_bot_conversations`, `acct_bot_messages`, `acct_business_hosts`, `acct_business_settings`, `acct_customers`, `acct_legal_businesses`, `acct_product_media`, `acct_products`, `acct_sessions`, `acct_stock_events`, `acct_user_access`, `acct_wa_broadcast_recipients`, `acct_wa_broadcasts`
+
+## Collect dues
+
+- Route: `/accounting/collect-dues`
+- Source: [src/app/(workspace)/accounting/collect-dues/page.tsx](../../src/app/(workspace)/accounting/collect-dues/page.tsx)
+- Access: GROUP_OWNER, ACCOUNTANT
+- Purpose: Who owes you, with a WhatsApp reminder ready to send with one tap
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): None detected statically
+- Direct guard calls: requireAccess("ai_work")
+- Direct action imports: None
+- Referenced tables (dependency closure): `acct_ai_drafts`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_customer_credits`, `acct_customers`, `acct_employees`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_letter_templates`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_selling_prices`, `acct_sessions`, `acct_stock_movements`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Who owes, and how long
 
@@ -492,7 +528,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `city`, `customer_type`, `full_name`, `phone`, `q`, `view`, `whatsapp_opt_in`
 - Direct guard calls: requireAccess("customers")
 - Direct action imports: `@/lib/customer-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_customers`, `acct_legal_businesses`, `acct_product_variants`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_customer_credits`, `acct_customers`, `acct_legal_businesses`, `acct_product_variants`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Cut-over check by agreement
 
@@ -672,7 +708,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireAccess("reports")
 - Direct action imports: `@/lib/posting-retry-actions`
-- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_approval_items`, `acct_approval_requests`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_attendance`, `acct_attendance_unmatched`, `acct_audit_events`, `acct_auditor_adjustments`, `acct_bank_accounts`, `acct_bank_statement_lines`, `acct_bot_answers`, `acct_branches`, `acct_budgets`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_cash_note_log`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customer_messages`, `acct_customer_notes`, `acct_customers`, `acct_deals`, `acct_divisions`, `acct_document_log`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_instagram_posts`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_leads`, `acct_legal_businesses`, `acct_letter_templates`, `acct_login_attempts`, `acct_offers`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_accounts`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_payslips`, `acct_posting_failures`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_orders`, `acct_purchase_payments`, `acct_reel_tracks`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_service_tickets`, `acct_sessions`, `acct_shop_customers`, `acct_shop_email_verifications`, `acct_shop_password_resets`, `acct_staff_advances`, `acct_statutory_logins`, `acct_stock_damages`, `acct_stock_finds`, `acct_stock_movements`, `acct_stock_reporters`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_tax_challans`, `acct_user_access`, `acct_user_totp`, `acct_vouchers`, `acct_wa_broadcasts`, `acct_wa_status_log`, `acct_whatsapp_recipients`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_ai_drafts`, `acct_app_users`, `acct_approval_items`, `acct_approval_requests`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_attendance`, `acct_attendance_unmatched`, `acct_audit_events`, `acct_auditor_adjustments`, `acct_bank_accounts`, `acct_bank_reconcile_checks`, `acct_bank_statement_lines`, `acct_bot_answers`, `acct_branches`, `acct_budgets`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_cash_note_log`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customer_messages`, `acct_customer_notes`, `acct_customers`, `acct_deals`, `acct_divisions`, `acct_document_log`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_instagram_posts`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_leads`, `acct_legal_businesses`, `acct_letter_sends`, `acct_letter_templates`, `acct_login_attempts`, `acct_offers`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_accounts`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_payslips`, `acct_personal_entries`, `acct_posting_failures`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_orders`, `acct_purchase_payments`, `acct_reel_tracks`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_service_tickets`, `acct_sessions`, `acct_shop_customers`, `acct_shop_email_verifications`, `acct_shop_password_resets`, `acct_staff_advances`, `acct_statutory_logins`, `acct_stock_damages`, `acct_stock_finds`, `acct_stock_movements`, `acct_stock_reporters`, `acct_stock_transfer_shortages`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_tax_challans`, `acct_user_access`, `acct_user_totp`, `acct_vouchers`, `acct_wa_broadcasts`, `acct_wa_status_log`, `acct_whatsapp_recipients`
 
 ## Earlier funding entries
 
@@ -692,11 +728,11 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Source: [src/app/(workspace)/accounting/insights/page.tsx](../../src/app/(workspace)/accounting/insights/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT, AUDITOR
 - Purpose: Best sellers, who owes, slow stock, what is about to run out
-- Static headings: About to run out; Best sellers this week; Cash coming and going; Customers; Each branch, last 30 days; Good customers who have gone quiet (no bill for 60 days); In stock but not sold in this period; Insights; Lowest margin; Sales and products; Slow movers (in stock, not sold for 60 days); Stock; This week; Top 10 products; Who owes you money
+- Static headings: Best sellers; Cash coming and going; Customers; Each branch; Good customers who have gone quiet (no bill for 60 days); In stock but not sold in this period; Insights; Lowest margin; Slow movers (in stock across all places, not sold for 60 days); Sold out, low or about to run out, at each place; Stock; Top 10 products; Who owes you money
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireAccess("reports")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_customers`, `acct_divisions`, `acct_expense_payments`, `acct_funding_transactions`, `acct_journal_entries`, `acct_journal_lines`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_sessions`, `acct_stock_movements`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_customers`, `acct_divisions`, `acct_expense_payments`, `acct_funding_transactions`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_sessions`, `acct_stock_movements`, `acct_user_access`
 
 ## Investor money by account
 
@@ -708,7 +744,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireGroupOwner()
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_audit_events`, `acct_bank_accounts`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_posting_failures`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_bank_accounts`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Investor bank links
 
@@ -756,7 +792,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `q`, `tab`
 - Direct guard calls: requireAccess("sales")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sessions`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_customers`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Debit and Credit Lines
 
@@ -801,7 +837,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER, ACCOUNTANT
 - Purpose: Wording of offer, joining, salary and leaving letters
 - Static headings: Dynamic or delegated
-- Named form controls (including imported UI): `body`, `heading`, `letter_type`, `needs_acceptance`
+- Named form controls (including imported UI): `body`, `heading`, `letter_type`, `needs_acceptance`, `template_language`, `template_name`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/letter-template-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_letter_templates`, `acct_sessions`, `acct_user_access`
@@ -853,6 +889,18 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct guard calls: requireAccess("investor_view")
 - Direct action imports: None
 - Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_agreement_versions`, `acct_app_users`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_divisions`, `acct_expense_payments`, `acct_financial_years`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_journal_entries`, `acct_journal_lines`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_profit_waterfall_policies`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sessions`, `acct_user_access`
+
+## My money
+
+- Route: `/accounting/my-money`
+- Source: [src/app/(workspace)/accounting/my-money/page.tsx](../../src/app/(workspace)/accounting/my-money/page.tsx)
+- Access: GROUP_OWNER (navigation default)
+- Purpose: Your own bank accounts, cards, spending, loans and investments (only you see this)
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): `account`, `account_holder`, `account_name`, `account_no`, `amount`, `bank_name`, `bill_day`, `category`, `credit_limit`, `current_value`, `direction`, `due_day`, `emi_amount`, `emi_day`, `end_date`, `id`, `ifsc`, `interest_amount`, `interest_rate`, `investment_id`, `kind`, `last4`, `loan_id`, `maturity_date`, `name`, `note`, `opening_balance`, `opening_date`, `owed_today`, `party_name`, `start_date`, `status`, `tab`, `to_account_id`
+- Direct guard calls: requireGroupOwner()
+- Direct action imports: `@/lib/personal-money-actions`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_audit_events`, `acct_bank_accounts`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_customer_credits`, `acct_customers`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_owner_accounts`, `acct_owner_money`, `acct_personal_entries`, `acct_personal_investments`, `acct_personal_loans`, `acct_purchase_payments`, `acct_sales_payments`, `acct_sessions`, `acct_statutory_login_views`, `acct_statutory_logins`, `acct_user_access`
 
 ## Coupons
 
@@ -914,17 +962,17 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: `@/lib/opening-balance-posting-actions`, `@/lib/opening-balance-authorization-actions`
 - Referenced tables (dependency closure): `acct_accounting_periods`, `acct_agreement_funding_policies`, `acct_agreement_versions`, `acct_app_users`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_chart_of_accounts`, `acct_divisions`, `acct_financial_years`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_legal_businesses`, `acct_opening_balance_authorizations`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_funding_details`, `acct_opening_investor_bank_balances`, `acct_sessions`, `acct_user_access`
 
-## Owner accounts
+## /accounting/owner-accounts
 
 - Route: `/accounting/owner-accounts`
 - Source: [src/app/(workspace)/accounting/owner-accounts/page.tsx](../../src/app/(workspace)/accounting/owner-accounts/page.tsx)
 - Access: GROUP_OWNER (navigation default)
-- Purpose: Business money held in your name, and what was paid from it
-- Static headings: Add an owner account; Owner accounts
-- Named form controls (including imported UI): `account_name`, `note`
-- Direct guard calls: requireGroupOwner()
-- Direct action imports: `@/lib/owner-account-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_owner_accounts`, `acct_owner_money`, `acct_purchase_payments`, `acct_sessions`, `acct_user_access`
+- Purpose: See page source and linked modules for redirect or dynamic content.
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): None detected statically
+- Direct guard calls: Inspect page dependencies / layout
+- Direct action imports: None
+- Referenced tables (dependency closure): None detected
 
 ## Owner money in and out
 
@@ -972,7 +1020,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `account`, `challan_no`, `how`, `month`, `paid_on`, `statute`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/payroll-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
 
 ## Tax deducted each quarter
 
@@ -996,7 +1044,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `account`, `advance`, `how`, `month`, `paid_days`, `payslip_id`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/payroll-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
 
 ## /accounting/payroll/payslip/[id]
 
@@ -1020,7 +1068,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `active`, `code`, `esi_wage`, `name`, `payroll_bonus_wage_cap`, `payroll_ctc_days`, `payroll_ctc_hours`, `payroll_pt_slabs`, `payroll_pt_state`, `payroll_tan`, `percent`, `pf_wage`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/payroll-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_remittances`, `acct_user_access`
 
 ## Months and years
 
@@ -1106,12 +1154,12 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: `@/lib/selling-price-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_product_variants`, `acct_products`, `acct_selling_prices`, `acct_sessions`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_user_access`
 
-## Supplier bills and payments
+## Pay supplier bills
 
 - Route: `/accounting/purchase-management`
 - Source: [src/app/(workspace)/accounting/purchase-management/page.tsx](../../src/app/(workspace)/accounting/purchase-management/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
-- Purpose: Receive goods and pay supplier bills
+- Purpose: What you owe on each supplier bill, and paying it
 - Static headings: Purchase Register; Record Payment; Supplier Bills and Payments
 - Named form controls (including imported UI): `amount`, `confirm`, `evidence_reference`, `funding_agreement_id`, `funding_party_id`, `payer_name`, `payment_date`, `payment_id`, `payment_method`, `payment_reference`, `payment_source`, `purchase_id`, `remarks`, `return_to`, `source_bank_account_id`, `source_cash_account_id`
 - Direct guard calls: requireAccess("purchases")
@@ -1123,8 +1171,8 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Route: `/accounting/purchase-orders/[id]`
 - Source: [src/app/(workspace)/accounting/purchase-orders/[id]/page.tsx](../../src/app/(workspace)/accounting/purchase-orders/[id]/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
-- Purpose: Next step
-- Static headings: Next step
+- Purpose: Next step; Purchases from this order
+- Static headings: Next step; Purchases from this order
 - Named form controls (including imported UI): `expected_date`, `location_id`, `order_date`, `order_id`, `remarks`, `supplier_id`
 - Direct guard calls: requireAccess("purchases")
 - Direct action imports: `@/lib/purchase-order-actions`
@@ -1154,13 +1202,13 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: None
 - Referenced tables (dependency closure): `acct_app_users`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_divisions`, `acct_legal_businesses`, `acct_purchase_order_lines`, `acct_purchase_orders`, `acct_sessions`, `acct_suppliers`, `acct_user_access`
 
-## Goods Receipt
+## Purchase Details
 
 - Route: `/accounting/purchases/[id]`
 - Source: [src/app/(workspace)/accounting/purchases/[id]/page.tsx](../../src/app/(workspace)/accounting/purchases/[id]/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
-- Purpose: Goods Receipt; Purchase Details; Purchase Items; Supplier Payments
-- Static headings: Goods Receipt; Purchase Details; Purchase Items; Supplier Payments
+- Purpose: Purchase Details; Purchase Items; Receive goods; Supplier Payments
+- Static headings: Purchase Details; Purchase Items; Receive goods; Supplier Payments
 - Named form controls (including imported UI): `confirm`, `purchase_id`, `received_date`
 - Direct guard calls: requireAccess("purchases")
 - Direct action imports: `@/lib/goods-receipt-actions`
@@ -1183,12 +1231,12 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Route: `/accounting/purchases`
 - Source: [src/app/(workspace)/accounting/purchases/page.tsx](../../src/app/(workspace)/accounting/purchases/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
-- Purpose: Record stock bought from suppliers
+- Purpose: Type a supplier's bill, add new items and selling prices; receive the goods when they arrive
 - Static headings: Buy Stock (Purchases); Recent Purchases; Setup Required
 - Named form controls (including imported UI): `bill_tax_total`, `invoice_date`, `location_id`, `purchase_id`, `remarks`, `report_ids`, `supplier_id`, `supplier_invoice_no`
 - Direct guard calls: requireAccess("purchases")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_customers`, `acct_divisions`, `acct_expenses`, `acct_financial_years`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_customers`, `acct_divisions`, `acct_expenses`, `acct_financial_years`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_order_lines`, `acct_purchase_orders`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Books check
 
@@ -1248,19 +1296,19 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `effective`, `employee_id`, `hours`, `leaves`, `month`, `new_salary`, `notice`, `off`, `probation`, `reason`, `title`, `type`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/staff-paper-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_letter_templates`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_letter_sends`, `acct_letter_templates`, `acct_pay_components`, `acct_payslips`, `acct_product_variants`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_user_access`
 
 ## Change the pay
 
 - Route: `/accounting/salaries/[id]`
 - Source: [src/app/(workspace)/accounting/salaries/[id]/page.tsx](../../src/app/(workspace)/accounting/salaries/[id]/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
-- Purpose: Change the pay; Joined, notice and leaving; Keep a paper in this folder; PF, ESI and income tax; Pay changes; Salary and cost to company (CTC); Salary paid; Type of work and attendance
-- Static headings: Change the pay; Joined, notice and leaving; Keep a paper in this folder; PF, ESI and income tax; Pay changes; Salary and cost to company (CTC); Salary paid; Type of work and attendance
-- Named form controls (including imported UI): `aadhaar`, `ctc`, `daily_wage`, `date_of_birth`, `effective_from`, `employee_id`, `employment_type`, `esi_member`, `esi_number`, `file`, `hourly_rate`, `joined_on`, `kind`, `label`, `left_on`, `monthly_salary`, `name_as_per_uan`, `note`, `notice_given_on`, `old_regime_deductions`, `pan`, `paper_id`, `pf_member`, `pt_applicable`, `tax_regime`, `uan`, `whatsapp_number`
+- Purpose: Change the pay; Contact and job details (for letters); Joined, notice and leaving; PF, ESI and income tax; Pay changes; Salary advances; Salary and cost to company (CTC); Salary paid; Type of work and attendance
+- Static headings: Change the pay; Contact and job details (for letters); Joined, notice and leaving; PF, ESI and income tax; Pay changes; Salary advances; Salary and cost to company (CTC); Salary paid; Type of work and attendance
+- Named form controls (including imported UI): `aadhaar`, `ctc`, `daily_wage`, `date_of_birth`, `department`, `effective_from`, `email`, `employee_id`, `employment_type`, `esi_member`, `esi_number`, `file`, `home_address`, `hourly_rate`, `joined_on`, `kind`, `label`, `left_on`, `monthly_salary`, `name_as_per_uan`, `note`, `notice_given_on`, `old_regime_deductions`, `pan`, `paper_id`, `pf_member`, `pt_applicable`, `reports_to`, `send_id`, `tax_regime`, `uan`, `whatsapp_number`
 - Direct guard calls: requireAccess("salary")
-- Direct action imports: `@/lib/staff-record-actions`, `@/lib/payroll-actions`, `@/lib/staff-paper-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_legal_businesses`, `acct_letter_templates`, `acct_pay_components`, `acct_payslips`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_logins`, `acct_statutory_remittances`, `acct_user_access`
+- Direct action imports: `@/lib/staff-record-actions`, `@/lib/payroll-actions`, `@/lib/salary-actions`, `@/lib/staff-paper-actions`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_attendance`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_document_sequences`, `acct_employee_documents`, `acct_employee_pay_history`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_journal_entries`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_letter_sends`, `acct_letter_templates`, `acct_pay_components`, `acct_payslips`, `acct_product_variants`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_statutory_logins`, `acct_statutory_remittances`, `acct_user_access`
 
 ## Staff records
 
@@ -1268,11 +1316,11 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Source: [src/app/(workspace)/accounting/salaries/page.tsx](../../src/app/(workspace)/accounting/salaries/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
 - Purpose: People, salaries, joining and leaving, letters
-- Static headings: Add a person; Salaries
-- Named form controls (including imported UI): `branch_id`, `daily_wage`, `employee_id`, `employment_type`, `full_name`, `hourly_rate`, `job_title`, `joined_on`, `month`, `monthly_salary`, `phone`, `what`, `whatsapp_number`
+- Static headings: Dynamic or delegated
+- Named form controls (including imported UI): `branch_id`, `daily_wage`, `employment_type`, `full_name`, `hourly_rate`, `job_title`, `joined_on`, `month`, `monthly_salary`, `phone`, `whatsapp_number`
 - Direct guard calls: requireAccess("salary")
 - Direct action imports: `@/lib/salary-actions`
-- Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_employee_pay_history`, `acct_employees`, `acct_legal_businesses`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_employee_pay_history`, `acct_employees`, `acct_legal_businesses`, `acct_letter_sends`, `acct_product_variants`, `acct_salary_payments`, `acct_sessions`, `acct_staff_advance_recoveries`, `acct_staff_advances`, `acct_user_access`
 
 ## Sales and purchase report
 
@@ -1284,7 +1332,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `branch`, `division`, `month`, `type`, `year`
 - Direct guard calls: requireAccess("reports")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_posting_failures`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Payment Details
 
@@ -1293,10 +1341,10 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER, ACCOUNTANT, CASHIER, DIVISION_MANAGER
 - Purpose: Payment Details; Returns on this bill
 - Static headings: Payment Details; Returns on this bill
-- Named form controls (including imported UI): `account`, `address`, `amount`, `method`, `payment_date`, `phone`, `reason`, `reference`, `sale_id`
+- Named form controls (including imported UI): `account`, `address`, `amount`, `method`, `money`, `op`, `payment_date`, `payment_id`, `phone`, `reason`, `reference`, `sale_id`, `why`
 - Direct guard calls: requireAccess("sales")
-- Direct action imports: `@/lib/sales-actions`, `@/lib/customer-credit-actions`, `@/lib/sale-payment-actions`, `@/lib/customer-merge-actions`
-- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_approval_handouts`, `acct_approval_items`, `acct_audit_events`, `acct_bank_accounts`, `acct_bill_terms`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_note_log`, `acct_coupons`, `acct_customer_credits`, `acct_customer_messages`, `acct_customers`, `acct_divisions`, `acct_document_copies`, `acct_document_log`, `acct_document_sequences`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_free_stock`, `acct_inventory_locations`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_offer_products`, `acct_offers`, `acct_online_order_lines`, `acct_online_orders`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_suppliers`, `acct_user_access`, `acct_wa_delivery`
+- Direct action imports: `@/lib/sales-actions`, `@/lib/customer-credit-actions`, `@/lib/sale-payment-actions`, `@/lib/sale-cancel-actions`, `@/lib/customer-merge-actions`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_approval_handouts`, `acct_approval_items`, `acct_audit_events`, `acct_bank_accounts`, `acct_bill_terms`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_note_log`, `acct_coupons`, `acct_customer_credits`, `acct_customer_messages`, `acct_customers`, `acct_divisions`, `acct_document_copies`, `acct_document_log`, `acct_document_sequences`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_free_stock`, `acct_inventory_locations`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_offer_products`, `acct_offers`, `acct_online_order_lines`, `acct_online_orders`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`, `acct_wa_delivery`
 
 ## New sale / bill
 
@@ -1305,10 +1353,10 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER, ACCOUNTANT, CASHIER, DIVISION_MANAGER
 - Purpose: Make a bill and take payment
 - Static headings: Recent Sales & Invoices; Recorded Payments; Sales and Billing
-- Named form controls (including imported UI): `approval_item_ids`, `branch_id`, `buyer_gstin`, `confirm_draft_id`, `coupon_code`, `customer_address`, `customer_name`, `customer_phone`, `customer_type`, `exchange_return_id`, `invoice_date`, `invoice_discount`, `lines_json`, `mode`, `online_order_id`, `payments_json`, `place_of_supply`, `points_used`, `remarks`, `report_id`, `sale_id`, `shipping_charge`, `submit_token`
+- Named form controls (including imported UI): `approval_item_ids`, `branch_id`, `buyer_gstin`, `confirm_draft_id`, `coupon_code`, `customer_address`, `customer_name`, `customer_phone`, `customer_type`, `exchange_return_id`, `invoice_date`, `invoice_discount`, `lines_json`, `mode`, `online_order_id`, `payment_edits_json`, `payments_json`, `place_of_supply`, `points_used`, `remarks`, `report_id`, `sale_id`, `shipping_charge`, `submit_token`
 - Direct guard calls: requireAccess("sales")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_approval_handouts`, `acct_approval_items`, `acct_audit_events`, `acct_bank_accounts`, `acct_bill_terms`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_note_log`, `acct_coupons`, `acct_customers`, `acct_divisions`, `acct_document_sequences`, `acct_expenses`, `acct_financial_years`, `acct_inventory_locations`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_offer_products`, `acct_offers`, `acct_online_order_lines`, `acct_online_orders`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_accounting_periods`, `acct_app_users`, `acct_approval_handouts`, `acct_approval_items`, `acct_audit_events`, `acct_bank_accounts`, `acct_bill_terms`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_note_log`, `acct_coupons`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_document_sequences`, `acct_expenses`, `acct_financial_years`, `acct_inventory_locations`, `acct_invoice_shares`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_offer_products`, `acct_offers`, `acct_online_order_lines`, `acct_online_orders`, `acct_product_media`, `acct_product_variants`, `acct_products`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sale_rewards`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_selling_prices`, `acct_serials`, `acct_sessions`, `acct_stock_drafts`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Two-step login
 
@@ -1412,11 +1460,11 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Source: [src/app/(workspace)/accounting/stock-transfers/page.tsx](../../src/app/(workspace)/accounting/stock-transfers/page.tsx)
 - Access: GROUP_OWNER, ACCOUNTANT
 - Purpose: Send stock between warehouse and shops
-- Static headings: Stock Transfer History; Stock Transfers
-- Named form controls (including imported UI): `from_location_id`, `received_date`, `remarks`, `to_location_id`, `transfer_date`, `transfer_id`
+- Static headings: Count and receive; Missing on arrival; Stock Transfer History; Stock Transfers
+- Named form controls (including imported UI): `counted`, `from_location_id`, `outcome`, `received_date`, `remarks`, `shortage_id`, `to_location_id`, `transfer_date`, `transfer_id`
 - Direct guard calls: requireAccess("purchases")
-- Direct action imports: None
-- Referenced tables (dependency closure): `acct_app_users`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_divisions`, `acct_document_sequences`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_product_variants`, `acct_products`, `acct_sessions`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfers`, `acct_user_access`
+- Direct action imports: `@/lib/stock-transfer-actions`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_divisions`, `acct_document_sequences`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_product_variants`, `acct_products`, `acct_selling_prices`, `acct_sessions`, `acct_stock_damages`, `acct_stock_movements`, `acct_stock_transfer_lines`, `acct_stock_transfer_shortages`, `acct_stock_transfers`, `acct_user_access`
 
 ## Stock on hand
 
@@ -1464,7 +1512,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireAccess("supplier_returns")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_customers`, `acct_legal_businesses`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_app_users`, `acct_business_hosts`, `acct_business_settings`, `acct_customer_credits`, `acct_customers`, `acct_legal_businesses`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_returns`, `acct_sessions`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Suppliers
 
@@ -1596,7 +1644,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): `full_name`, `investor_party_id`, `phone`, `recipient_id`, `report_type`, `scope`, `status`, `subscription_id`
 - Direct guard calls: requireGroupOwner()
 - Direct action imports: `@/lib/whatsapp-actions`
-- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_advances`, `acct_agreement_versions`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_gst_payments`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_product_variants`, `acct_products`, `acct_profit_waterfall_policies`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_stock_movements`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`, `acct_whatsapp_outbox`, `acct_whatsapp_recipients`, `acct_whatsapp_subscriptions`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_advances`, `acct_agreement_versions`, `acct_ai_drafts`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_parties`, `acct_funding_transactions`, `acct_gst_payments`, `acct_inventory_locations`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_product_variants`, `acct_products`, `acct_profit_waterfall_policies`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_stock_movements`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`, `acct_whatsapp_outbox`, `acct_whatsapp_recipients`, `acct_whatsapp_subscriptions`
 
 ## Year end
 
@@ -1632,7 +1680,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Named form controls (including imported UI): None detected statically
 - Direct guard calls: requireAccess("dashboard")
 - Direct action imports: None
-- Referenced tables (dependency closure): `acct_account_map`, `acct_accounting_periods`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_post_sequences`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_posting_failures`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
+- Referenced tables (dependency closure): `acct_account_map`, `acct_advance_transactions`, `acct_advances`, `acct_app_users`, `acct_asset_dep_runs`, `acct_asset_depreciation`, `acct_audit_events`, `acct_bank_accounts`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_cash_closings`, `acct_chart_of_accounts`, `acct_customer_credits`, `acct_customers`, `acct_divisions`, `acct_employees`, `acct_expense_payments`, `acct_expenses`, `acct_financial_years`, `acct_fixed_assets`, `acct_free_stock`, `acct_funding_agreements`, `acct_funding_transactions`, `acct_gst_payments`, `acct_journal_entries`, `acct_journal_lines`, `acct_journal_reversals`, `acct_legal_businesses`, `acct_online_orders`, `acct_opening_balance_batches`, `acct_opening_balance_lines`, `acct_opening_investor_bank_balances`, `acct_owner_money`, `acct_party_setoff_lines`, `acct_party_setoffs`, `acct_purchase_headers`, `acct_purchase_lines`, `acct_purchase_payments`, `acct_sales_headers`, `acct_sales_lines`, `acct_sales_payments`, `acct_sales_refunds`, `acct_sales_return_lines`, `acct_sales_returns`, `acct_sessions`, `acct_staff_advances`, `acct_stock_damages`, `acct_stock_finds`, `acct_supplier_refunds`, `acct_supplier_returns`, `acct_suppliers`, `acct_user_access`
 
 ## Divisions
 
@@ -1641,7 +1689,7 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Access: GROUP_OWNER (navigation default)
 - Purpose: Add New Division; Business Divisions; Division Register
 - Static headings: Add New Division; Business Divisions; Division Register
-- Named form controls (including imported UI): `divisionId`, `name`, `status`
+- Named form controls (including imported UI): `divisionId`, `name`, `status`, `trade_type`
 - Direct guard calls: requireGroupOwner()
 - Direct action imports: `@/lib/division-actions`
 - Referenced tables (dependency closure): `acct_app_users`, `acct_audit_events`, `acct_branches`, `acct_business_hosts`, `acct_business_settings`, `acct_cash_accounts`, `acct_divisions`, `acct_financial_years`, `acct_inventory_locations`, `acct_legal_businesses`, `acct_product_categories`, `acct_product_variants`, `acct_products`, `acct_sessions`, `acct_user_access`
@@ -1754,13 +1802,13 @@ Every page.tsx in the checkout is listed below. Extracted from source, not brows
 - Direct action imports: None
 - Referenced tables (dependency closure): `acct_business_hosts`, `acct_business_settings`, `acct_legal_businesses`, `acct_login_challenges`, `acct_user_backup_codes`, `acct_user_totp`
 
-## Accounting Portal
+## /login
 
 - Route: `/login`
 - Source: [src/app/login/page.tsx](../../src/app/login/page.tsx)
 - Access: Outside workspace; public or shop-account-specific checks apply
-- Purpose: Accounting Portal
-- Static headings: Accounting Portal
+- Purpose: See page source and linked modules for redirect or dynamic content.
+- Static headings: Dynamic or delegated
 - Named form controls (including imported UI): `email`, `password`
 - Direct guard calls: getSessionUser()
 - Direct action imports: None

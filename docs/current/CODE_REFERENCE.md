@@ -4,11 +4,21 @@ Exported declarations, imports and table references are extracted mechanically. 
 
 ## src/components/AssistantChat.tsx
 
-[src/components/AssistantChat.tsx](../../src/components/AssistantChat.tsx) · 75 lines
+[src/components/AssistantChat.tsx](../../src/components/AssistantChat.tsx) · 112 lines
 
 Exports: `AssistantChat`
 
 Local dependencies: [src/lib/ai-actions.ts](../../src/lib/ai-actions.ts), [src/lib/ui/styles.ts](../../src/lib/ui/styles.ts)
+
+Direct table references: None
+
+## src/components/BankReconcileTable.tsx
+
+[src/components/BankReconcileTable.tsx](../../src/components/BankReconcileTable.tsx) · 130 lines
+
+Exports: `ReconRow`, `BankReconcileTable`
+
+Local dependencies: [src/components/SubmitButton.tsx](../../src/components/SubmitButton.tsx), [src/lib/bank-reconcile-actions.ts](../../src/lib/bank-reconcile-actions.ts)
 
 Direct table references: None
 
@@ -164,7 +174,7 @@ Direct table references: None
 
 ## src/components/InstagramPostKit.tsx
 
-[src/components/InstagramPostKit.tsx](../../src/components/InstagramPostKit.tsx) · 157 lines
+[src/components/InstagramPostKit.tsx](../../src/components/InstagramPostKit.tsx) · 169 lines
 
 Exports: `InstagramPostKit`
 
@@ -174,11 +184,21 @@ Direct table references: None
 
 ## src/components/LedgerStatusNote.tsx
 
-[src/components/LedgerStatusNote.tsx](../../src/components/LedgerStatusNote.tsx) · 45 lines
+[src/components/LedgerStatusNote.tsx](../../src/components/LedgerStatusNote.tsx) · 43 lines
 
 Exports: `LedgerStatusNote`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/ledger/auto-post.ts](../../src/lib/ledger/auto-post.ts), [src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts)
+
+Direct table references: None
+
+## src/components/LetterPackView.tsx
+
+[src/components/LetterPackView.tsx](../../src/components/LetterPackView.tsx) · 99 lines
+
+Exports: `LetterPackView`
+
+Local dependencies: [src/components/Letterhead.tsx](../../src/components/Letterhead.tsx), [src/lib/letter-pack.ts](../../src/lib/letter-pack.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
 Direct table references: None
 
@@ -202,9 +222,19 @@ Local dependencies: [src/lib/document-register-actions.ts](../../src/lib/documen
 
 Direct table references: None
 
+## src/components/MediaUploader.tsx
+
+[src/components/MediaUploader.tsx](../../src/components/MediaUploader.tsx) · 64 lines
+
+Exports: `MediaUploader`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/components/MobileMenu.tsx
 
-[src/components/MobileMenu.tsx](../../src/components/MobileMenu.tsx) · 32 lines
+[src/components/MobileMenu.tsx](../../src/components/MobileMenu.tsx) · 35 lines
 
 Exports: `MobileMenu`
 
@@ -219,6 +249,16 @@ Direct table references: None
 Exports: `OpeningSteps`
 
 Local dependencies: None
+
+Direct table references: None
+
+## src/components/PageDownloads.tsx
+
+[src/components/PageDownloads.tsx](../../src/components/PageDownloads.tsx) · 218 lines
+
+Exports: `PageDownloads`
+
+Local dependencies: [src/lib/export-cells.ts](../../src/lib/export-cells.ts)
 
 Direct table references: None
 
@@ -252,13 +292,33 @@ Local dependencies: [src/lib/brand.ts](../../src/lib/brand.ts)
 
 Direct table references: acct_employees, acct_payslips
 
+## src/components/PersonalAccountForm.tsx
+
+[src/components/PersonalAccountForm.tsx](../../src/components/PersonalAccountForm.tsx) · 81 lines
+
+Exports: `AccountFormValues`, `PersonalAccountForm`
+
+Local dependencies: [src/components/SubmitButton.tsx](../../src/components/SubmitButton.tsx), [src/lib/ui/styles.ts](../../src/lib/ui/styles.ts), [src/lib/personal-money-actions.ts](../../src/lib/personal-money-actions.ts), [src/lib/ifsc.ts](../../src/lib/ifsc.ts)
+
+Direct table references: None
+
+## src/components/PersonalMoneyForms.tsx
+
+[src/components/PersonalMoneyForms.tsx](../../src/components/PersonalMoneyForms.tsx) · 149 lines
+
+Exports: `AccountSelect`, `EntryForm`, `CardPayForm`, `LoanForm`, `LoanPaymentForm`, `INVESTMENT_KIND_WORDS`, `InvestmentForm`, `InvestmentMoveForm`
+
+Local dependencies: [src/components/SubmitButton.tsx](../../src/components/SubmitButton.tsx), [src/lib/ui/styles.ts](../../src/lib/ui/styles.ts), [src/lib/personal-money-actions.ts](../../src/lib/personal-money-actions.ts), [src/lib/personal-money.ts](../../src/lib/personal-money.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts)
+
+Direct table references: None
+
 ## src/components/PieChart.tsx
 
 [src/components/PieChart.tsx](../../src/components/PieChart.tsx) · 56 lines
 
 Exports: `PieChart`
 
-Local dependencies: [src/lib/reports/pie.ts](../../src/lib/reports/pie.ts)
+Local dependencies: [src/lib/running-total.ts](../../src/lib/running-total.ts), [src/lib/reports/pie.ts](../../src/lib/reports/pie.ts)
 
 Direct table references: None
 
@@ -284,7 +344,7 @@ Direct table references: None
 
 ## src/components/ReelMaker.tsx
 
-[src/components/ReelMaker.tsx](../../src/components/ReelMaker.tsx) · 221 lines
+[src/components/ReelMaker.tsx](../../src/components/ReelMaker.tsx) · 242 lines
 
 Exports: `ReelMaker`
 
@@ -294,7 +354,7 @@ Direct table references: None
 
 ## src/components/RevealPassword.tsx
 
-[src/components/RevealPassword.tsx](../../src/components/RevealPassword.tsx) · 33 lines
+[src/components/RevealPassword.tsx](../../src/components/RevealPassword.tsx) · 37 lines
 
 Exports: `RevealPassword`
 
@@ -334,11 +394,21 @@ Direct table references: None
 
 ## src/components/SidebarNav.tsx
 
-[src/components/SidebarNav.tsx](../../src/components/SidebarNav.tsx) · 107 lines
+[src/components/SidebarNav.tsx](../../src/components/SidebarNav.tsx) · 108 lines
 
 Exports: `SidebarNav`
 
 Local dependencies: [src/lib/navigation.ts](../../src/lib/navigation.ts), [src/app/(workspace)/workspace.module.css](../../src/app/(workspace)/workspace.module.css)
+
+Direct table references: None
+
+## src/components/SpaceSwitch.tsx
+
+[src/components/SpaceSwitch.tsx](../../src/components/SpaceSwitch.tsx) · 22 lines
+
+Exports: `SpaceSwitch`
+
+Local dependencies: [src/lib/navigation.ts](../../src/lib/navigation.ts)
 
 Direct table references: None
 
@@ -434,17 +504,17 @@ Direct table references: None
 
 ## src/components/accounting/OtherSideNote.tsx
 
-[src/components/accounting/OtherSideNote.tsx](../../src/components/accounting/OtherSideNote.tsx) · 33 lines
+[src/components/accounting/OtherSideNote.tsx](../../src/components/accounting/OtherSideNote.tsx) · 37 lines
 
 Exports: `OtherSideNote`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/party-link.ts](../../src/lib/party-link.ts), [src/lib/setoff-math.ts](../../src/lib/setoff-math.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/party-link.ts](../../src/lib/party-link.ts), [src/lib/customer-balance.ts](../../src/lib/customer-balance.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
 Direct table references: None
 
 ## src/components/accounting/SalesBillingForm.tsx
 
-[src/components/accounting/SalesBillingForm.tsx](../../src/components/accounting/SalesBillingForm.tsx) · 1156 lines
+[src/components/accounting/SalesBillingForm.tsx](../../src/components/accounting/SalesBillingForm.tsx) · 1261 lines
 
 Exports: `SalesBillingForm`
 
@@ -494,11 +564,11 @@ Direct table references: None
 
 ## src/components/shop/AnnounceBar.tsx
 
-[src/components/shop/AnnounceBar.tsx](../../src/components/shop/AnnounceBar.tsx) · 22 lines
+[src/components/shop/AnnounceBar.tsx](../../src/components/shop/AnnounceBar.tsx) · 23 lines
 
 Exports: `AnnounceBar`
 
-Local dependencies: [src/lib/shop.ts](../../src/lib/shop.ts), [src/app/shop/shop.module.css](../../src/app/shop/shop.module.css)
+Local dependencies: [src/lib/format.ts](../../src/lib/format.ts), [src/lib/shop.ts](../../src/lib/shop.ts), [src/app/shop/shop.module.css](../../src/app/shop/shop.module.css)
 
 Direct table references: None
 
@@ -594,9 +664,9 @@ Direct table references: None
 
 ## src/components/ui/index.tsx
 
-[src/components/ui/index.tsx](../../src/components/ui/index.tsx) · 83 lines
+[src/components/ui/index.tsx](../../src/components/ui/index.tsx) · 125 lines
 
-Exports: `PageHeader`, `NoticeTone`, `Notice`, `ResultNotice`, `Section`, `Field`, `EmptyState`
+Exports: `PageHeader`, `NoticeTone`, `Notice`, `ResultNotice`, `Section`, `Field`, `EmptyState`, `Tabs`, `Badge`, `StatTile`
 
 Local dependencies: [src/lib/ui/styles.ts](../../src/lib/ui/styles.ts)
 
@@ -604,7 +674,7 @@ Direct table references: None
 
 ## src/lib/access.ts
 
-[src/lib/access.ts](../../src/lib/access.ts) · 227 lines
+[src/lib/access.ts](../../src/lib/access.ts) · 232 lines
 
 Exports: `Role`, `canApproveFreeStock`, `canWriteOffStockCount`, `CASHIER_SPENDING_LIMIT`, `canMergeCustomers`, `LOGIN_ROLES`, `ASSIGNABLE_ROLES`, `ROLE_LABELS`, `ROLE_SUMMARY`, `Feature`, `canAccess`, `featureForPath`, `canOpenPath`, `homePath`, `canRedoCashClosing`, `canGiveBillDiscount`
 
@@ -714,33 +784,93 @@ Direct table references: None
 
 ## src/lib/ai-actions.ts
 
-[src/lib/ai-actions.ts](../../src/lib/ai-actions.ts) · 20 lines
+[src/lib/ai-actions.ts](../../src/lib/ai-actions.ts) · 36 lines
 
 Exports: `ChatState`, `askAssistantAction`
 
-Local dependencies: [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/ai/assistant.ts](../../src/lib/ai/assistant.ts)
+Local dependencies: [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/ai/assistant.ts](../../src/lib/ai/assistant.ts)
 
 Direct table references: None
 
 ## src/lib/ai/assistant.ts
 
-[src/lib/ai/assistant.ts](../../src/lib/ai/assistant.ts) · 72 lines
+[src/lib/ai/assistant.ts](../../src/lib/ai/assistant.ts) · 113 lines
 
-Exports: `ChatTurn`, `assistantReady`, `askAssistant`
+Exports: `ChatTurn`, `assistantReady`, `AskInput`, `askAssistant`
 
-Local dependencies: [src/lib/app-config.ts](../../src/lib/app-config.ts), [src/lib/ai/tools.ts](../../src/lib/ai/tools.ts)
+Local dependencies: [src/lib/app-config.ts](../../src/lib/app-config.ts), [src/lib/ai/tools.ts](../../src/lib/ai/tools.ts), [src/lib/ai/work-tools.ts](../../src/lib/ai/work-tools.ts)
+
+Direct table references: None
+
+## src/lib/ai/briefing.ts
+
+[src/lib/ai/briefing.ts](../../src/lib/ai/briefing.ts) · 15 lines
+
+Exports: `unusualDay`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/ai/draft-actions.ts
+
+[src/lib/ai/draft-actions.ts](../../src/lib/ai/draft-actions.ts) · 133 lines
+
+Exports: `approveAiDraftAction`, `retryStuckAiDraftAction`, `rejectAiDraftAction`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/ai/draft-kinds.ts](../../src/lib/ai/draft-kinds.ts), [src/lib/shop-spending-core.ts](../../src/lib/shop-spending-core.ts), [src/lib/expense-quick.ts](../../src/lib/expense-quick.ts), [src/lib/sales-actions.ts](../../src/lib/sales-actions.ts), [src/lib/purchase-actions.ts](../../src/lib/purchase-actions.ts), [src/lib/purchase-order-actions.ts](../../src/lib/purchase-order-actions.ts), [src/lib/staff-advance-actions.ts](../../src/lib/staff-advance-actions.ts), [src/lib/attendance-actions.ts](../../src/lib/attendance-actions.ts), [src/lib/payroll-actions.ts](../../src/lib/payroll-actions.ts)
+
+Direct table references: acct_ai_drafts
+
+## src/lib/ai/draft-kinds.ts
+
+[src/lib/ai/draft-kinds.ts](../../src/lib/ai/draft-kinds.ts) · 220 lines
+
+Exports: `DraftKind`, `DRAFT_WORDS`, `DRAFT_FEATURE`, `Line`, `DraftPayload`, `checkDraft`, `draftForm`, `draftOutcome`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/ai/dues.ts
+
+[src/lib/ai/dues.ts](../../src/lib/ai/dues.ts) · 20 lines
+
+Exports: `duesReminderText`, `waLink`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/ai/staff-whatsapp.ts
+
+[src/lib/ai/staff-whatsapp.ts](../../src/lib/ai/staff-whatsapp.ts) · 35 lines
+
+Exports: `staffMessageToDraft`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/business-settings.ts](../../src/lib/business-settings.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/attendance-data.ts](../../src/lib/attendance-data.ts), [src/lib/ai/assistant.ts](../../src/lib/ai/assistant.ts)
 
 Direct table references: None
 
 ## src/lib/ai/tools.ts
 
-[src/lib/ai/tools.ts](../../src/lib/ai/tools.ts) · 111 lines
+[src/lib/ai/tools.ts](../../src/lib/ai/tools.ts) · 124 lines
 
 Exports: `TOOL_DEFS`, `runTool`
 
-Local dependencies: [src/lib/reports/report-data.ts](../../src/lib/reports/report-data.ts), [src/lib/reports/breakdowns.ts](../../src/lib/reports/breakdowns.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/supplier-ledger.ts](../../src/lib/supplier-ledger.ts)
+Local dependencies: [src/lib/reports/report-data.ts](../../src/lib/reports/report-data.ts), [src/lib/reports/breakdowns.ts](../../src/lib/reports/breakdowns.ts), [src/lib/reports/sales-metrics.ts](../../src/lib/reports/sales-metrics.ts), [src/lib/reports/metric-defs.ts](../../src/lib/reports/metric-defs.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/supplier-ledger.ts](../../src/lib/supplier-ledger.ts)
 
 Direct table references: acct_customers, acct_product_variants, acct_products, acct_sales_headers, acct_sales_payments, acct_stock_movements, acct_suppliers
+
+## src/lib/ai/work-tools.ts
+
+[src/lib/ai/work-tools.ts](../../src/lib/ai/work-tools.ts) · 173 lines
+
+Exports: `WorkContext`, `WORK_TOOL_DEFS`, `WORK_TOOL_NAMES`, `runWorkTool`, `customersWhoOwe`
+
+Local dependencies: [src/lib/ai/draft-kinds.ts](../../src/lib/ai/draft-kinds.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts), [src/lib/customer-balance.ts](../../src/lib/customer-balance.ts), [src/lib/ai/dues.ts](../../src/lib/ai/dues.ts)
+
+Direct table references: acct_ai_drafts, acct_bank_accounts, acct_branches, acct_cash_accounts, acct_customers, acct_employees, acct_inventory_locations, acct_product_variants, acct_products, acct_sales_headers, acct_selling_prices, acct_stock_movements, acct_suppliers
 
 ## src/lib/amendment-approval-actions.ts
 
@@ -864,17 +994,17 @@ Direct table references: acct_attendance, acct_employees
 
 ## src/lib/attendance-data.ts
 
-[src/lib/attendance-data.ts](../../src/lib/attendance-data.ts) · 131 lines
+[src/lib/attendance-data.ts](../../src/lib/attendance-data.ts) · 162 lines
 
-Exports: `recordWhatsAppPunch`, `RegisterRow`, `unmatchedPunches`, `loadRegister`
+Exports: `recordWhatsAppPunch`, `findStaffByPhone`, `RegisterRow`, `unmatchedPunches`, `loadRegister`, `lastIncomingMessage`
 
 Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/attendance.ts](../../src/lib/attendance.ts)
 
-Direct table references: acct_attendance, acct_attendance_unmatched, acct_employees
+Direct table references: acct_attendance, acct_attendance_unmatched, acct_business_settings, acct_employees
 
 ## src/lib/attendance.ts
 
-[src/lib/attendance.ts](../../src/lib/attendance.ts) · 84 lines
+[src/lib/attendance.ts](../../src/lib/attendance.ts) · 86 lines
 
 Exports: `Punch`, `DayStatus`, `DAY_STATUSES`, `parseAttendanceMessage`, `indiaDateTime`, `DayRecord`, `applyPunch`, `hoursWorked`, `monthHours`, `monthMarks`, `punchReply`
 
@@ -961,6 +1091,36 @@ Exports: `mapBankToGLAction`
 Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/bank-action-navigation.ts](../../src/lib/bank-action-navigation.ts)
 
 Direct table references: acct_audit_events, acct_bank_accounts, acct_chart_of_accounts, acct_legal_businesses
+
+## src/lib/bank-reconcile-actions.ts
+
+[src/lib/bank-reconcile-actions.ts](../../src/lib/bank-reconcile-actions.ts) · 104 lines
+
+Exports: `saveBankTicksAction`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts), [src/lib/bank-reconcile-data.ts](../../src/lib/bank-reconcile-data.ts), [src/lib/bank-reconcile.ts](../../src/lib/bank-reconcile.ts)
+
+Direct table references: acct_bank_reconcile_checks, acct_bank_reconcile_ticks, acct_journal_lines
+
+## src/lib/bank-reconcile-data.ts
+
+[src/lib/bank-reconcile-data.ts](../../src/lib/bank-reconcile-data.ts) · 72 lines
+
+Exports: `ReconBank`, `ReconCheck`, `loadReconBanks`, `loadReconLines`
+
+Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/bank-reconcile.ts](../../src/lib/bank-reconcile.ts)
+
+Direct table references: acct_bank_accounts, acct_bank_reconcile_checks, acct_bank_reconcile_ticks, acct_bank_statement_lines, acct_journal_entries, acct_journal_lines, acct_journal_reversals
+
+## src/lib/bank-reconcile.ts
+
+[src/lib/bank-reconcile.ts](../../src/lib/bank-reconcile.ts) · 52 lines
+
+Exports: `ReconLine`, `ReconView`, `reconView`, `reconDifference`
+
+Local dependencies: None
+
+Direct table references: None
 
 ## src/lib/bank-statement-actions.ts
 
@@ -1074,9 +1234,29 @@ Direct table references: acct_bot_answers, acct_bot_conversations, acct_bot_mess
 
 ## src/lib/bot/send.ts
 
-[src/lib/bot/send.ts](../../src/lib/bot/send.ts) · 62 lines
+[src/lib/bot/send.ts](../../src/lib/bot/send.ts) · 122 lines
 
-Exports: `botConfigured`, `SendResult`, `sendWhatsAppText`, `sendWhatsAppTextDetailed`, `sendWhatsAppTemplate`, `sendWhatsAppImage`
+Exports: `botConfigured`, `SendResult`, `sendWhatsAppText`, `sendWhatsAppTextDetailed`, `sendWhatsAppTemplate`, `sendWhatsAppImage`, `uploadWhatsAppMedia`, `sendWhatsAppDocumentWithButtons`, `sendWhatsAppDocumentTemplate`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/bot/wa-connection-actions.ts
+
+[src/lib/bot/wa-connection-actions.ts](../../src/lib/bot/wa-connection-actions.ts) · 16 lines
+
+Exports: `subscribeWabaAction`
+
+Local dependencies: [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts)
+
+Direct table references: None
+
+## src/lib/bot/wa-connection.ts
+
+[src/lib/bot/wa-connection.ts](../../src/lib/bot/wa-connection.ts) · 126 lines
+
+Exports: `WabaCheck`, `WaConnection`, `checkWaConnection`, `subscribeWaba`
 
 Local dependencies: None
 
@@ -1134,11 +1314,11 @@ Direct table references: None
 
 ## src/lib/brand-core.ts
 
-[src/lib/brand-core.ts](../../src/lib/brand-core.ts) · 124 lines
+[src/lib/brand-core.ts](../../src/lib/brand-core.ts) · 126 lines
 
 Exports: `Brand`, `BRAND_KEYS`, `DEFAULT_LOGOS`, `billLinks`, `slugify`, `brandFrom`, `groupNameSql`
 
-Local dependencies: None
+Local dependencies: [src/lib/product.ts](../../src/lib/product.ts)
 
 Direct table references: acct_business_settings, acct_legal_businesses
 
@@ -1214,7 +1394,7 @@ Direct table references: acct_business_documents, acct_divisions
 
 ## src/lib/business-master.ts
 
-[src/lib/business-master.ts](../../src/lib/business-master.ts) · 103 lines
+[src/lib/business-master.ts](../../src/lib/business-master.ts) · 106 lines
 
 Exports: `BusinessRecord`, `DivisionRecord`, `FinancialYearRecord`, `getBusiness`, `getDivisions`, `getFinancialYears`
 
@@ -1241,6 +1421,16 @@ Exports: `businessSetting`, `businessSettings`, `saveBusinessSettings`
 Local dependencies: [src/lib/db.ts](../../src/lib/db.ts)
 
 Direct table references: acct_business_settings
+
+## src/lib/buying-prices.ts
+
+[src/lib/buying-prices.ts](../../src/lib/buying-prices.ts) · 34 lines
+
+Exports: `saveBuyingPrices`
+
+Local dependencies: [src/lib/pricing-rules.ts](../../src/lib/pricing-rules.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts)
+
+Direct table references: acct_selling_prices
 
 ## src/lib/cash-account-actions.ts
 
@@ -1342,15 +1532,35 @@ Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../.
 
 Direct table references: acct_customers
 
+## src/lib/customer-balance-math.ts
+
+[src/lib/customer-balance-math.ts](../../src/lib/customer-balance-math.ts) · 66 lines
+
+Exports: `BalanceParts`, `Balance`, `ZERO_PARTS`, `customerSide`, `netBalance`, `withNet`, `balanceWords`, `balanceBreakdown`, `balanceTotals`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/customer-balance.ts
+
+[src/lib/customer-balance.ts](../../src/lib/customer-balance.ts) · 106 lines
+
+Exports: `WALK_IN`, `customerBalances`, `customerBalance`
+
+Local dependencies: [src/lib/customer-credit-math.ts](../../src/lib/customer-credit-math.ts), [src/lib/customer-balance-math.ts](../../src/lib/customer-balance-math.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/party-link.ts](../../src/lib/party-link.ts)
+
+Direct table references: acct_customer_credits, acct_sales_headers, acct_sales_payments, acct_sales_refunds, acct_sales_returns
+
 ## src/lib/customer-credit-actions.ts
 
-[src/lib/customer-credit-actions.ts](../../src/lib/customer-credit-actions.ts) · 160 lines
+[src/lib/customer-credit-actions.ts](../../src/lib/customer-credit-actions.ts) · 222 lines
 
-Exports: `receiveCreditAction`, `refundCreditAction`, `useCreditOnSaleAction`
+Exports: `receiveCreditAction`, `refundCreditAction`, `useCreditOnSaleAction`, `useReturnValueOnSaleAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/customer-credit.ts](../../src/lib/customer-credit.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/customer-credit.ts](../../src/lib/customer-credit.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/return-credit.ts](../../src/lib/return-credit.ts)
 
-Direct table references: acct_audit_events, acct_bank_accounts, acct_cash_accounts, acct_customer_credits, acct_divisions, acct_sales_headers, acct_sales_payments
+Direct table references: acct_audit_events, acct_bank_accounts, acct_cash_accounts, acct_customer_credits, acct_divisions, acct_sales_headers, acct_sales_payments, acct_sales_returns
 
 ## src/lib/customer-credit-math.ts
 
@@ -1454,9 +1664,9 @@ Direct table references: None
 
 ## src/lib/db-errors.ts
 
-[src/lib/db-errors.ts](../../src/lib/db-errors.ts) · 12 lines
+[src/lib/db-errors.ts](../../src/lib/db-errors.ts) · 18 lines
 
-Exports: `isMissingTable`, `isMissingColumn`
+Exports: `isMissingTable`, `isMissingColumn`, `isDuplicateKey`
 
 Local dependencies: None
 
@@ -1494,19 +1704,19 @@ Direct table references: None
 
 ## src/lib/division-actions.ts
 
-[src/lib/division-actions.ts](../../src/lib/division-actions.ts) · 284 lines
+[src/lib/division-actions.ts](../../src/lib/division-actions.ts) · 297 lines
 
 Exports: `createDivisionAction`, `updateDivisionAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/auth.ts](../../src/lib/auth.ts)
+Local dependencies: [src/lib/trade-types.ts](../../src/lib/trade-types.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/auth.ts](../../src/lib/auth.ts)
 
 Direct table references: acct_audit_events, acct_divisions, acct_legal_businesses
 
 ## src/lib/division-context.ts
 
-[src/lib/division-context.ts](../../src/lib/division-context.ts) · 57 lines
+[src/lib/division-context.ts](../../src/lib/division-context.ts) · 67 lines
 
-Exports: `ACTIVE_DIVISION_COOKIE`, `DivisionOption`, `listDivisions`, `getActiveDivisionId`, `getActiveDivision`, `divisionOfBranch`
+Exports: `ACTIVE_DIVISION_COOKIE`, `DivisionOption`, `listDivisions`, `getActiveDivisionId`, `getActiveDivision`, `divisionOfBranch`, `divisionTrade`
 
 Local dependencies: [src/lib/db.ts](../../src/lib/db.ts)
 
@@ -1612,6 +1822,16 @@ Local dependencies: [src/lib/effective-profit-participation.ts](../../src/lib/ef
 
 Direct table references: acct_agreement_versions
 
+## src/lib/employee-code.ts
+
+[src/lib/employee-code.ts](../../src/lib/employee-code.ts) · 36 lines
+
+Exports: `ensureEmployeeCode`
+
+Local dependencies: [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts)
+
+Direct table references: acct_employees
+
 ## src/lib/expense-actions.ts
 
 [src/lib/expense-actions.ts](../../src/lib/expense-actions.ts) · 51 lines
@@ -1674,13 +1894,23 @@ Direct table references: acct_bank_accounts, acct_cash_accounts, acct_expense_pa
 
 ## src/lib/expense-quick.ts
 
-[src/lib/expense-quick.ts](../../src/lib/expense-quick.ts) · 146 lines
+[src/lib/expense-quick.ts](../../src/lib/expense-quick.ts) · 149 lines
 
 Exports: `QuickExpenseError`, `QuickExpense`, `recordQuickExpense`, `ExpensePayment`, `recordExpensePayment`
 
 Local dependencies: [src/lib/doc-numbers.ts](../../src/lib/doc-numbers.ts)
 
 Direct table references: acct_bank_accounts, acct_cash_accounts, acct_document_sequences, acct_expense_payments, acct_expenses
+
+## src/lib/export-cells.ts
+
+[src/lib/export-cells.ts](../../src/lib/export-cells.ts) · 28 lines
+
+Exports: `ExportCell`, `exportCell`, `exportFileName`
+
+Local dependencies: None
+
+Direct table references: None
 
 ## src/lib/export/ledger-data.ts
 
@@ -1704,9 +1934,9 @@ Direct table references: None
 
 ## src/lib/facebook-publish.ts
 
-[src/lib/facebook-publish.ts](../../src/lib/facebook-publish.ts) · 51 lines
+[src/lib/facebook-publish.ts](../../src/lib/facebook-publish.ts) · 79 lines
 
-Exports: `FacebookError`, `publishToFacebook`
+Exports: `FacebookError`, `publishToFacebook`, `publishReelToFacebook`
 
 Local dependencies: None
 
@@ -1744,9 +1974,9 @@ Direct table references: None
 
 ## src/lib/format.ts
 
-[src/lib/format.ts](../../src/lib/format.ts) · 13 lines
+[src/lib/format.ts](../../src/lib/format.ts) · 19 lines
 
-Exports: `inr2`, `inr0`
+Exports: `inr2`, `inr0`, `daysAgoInIndia`, `requestTimeMs`
 
 Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
@@ -1864,11 +2094,11 @@ Direct table references: acct_agreement_funding_policies, acct_agreement_version
 
 ## src/lib/goods-receipt-actions.ts
 
-[src/lib/goods-receipt-actions.ts](../../src/lib/goods-receipt-actions.ts) · 417 lines
+[src/lib/goods-receipt-actions.ts](../../src/lib/goods-receipt-actions.ts) · 420 lines
 
 Exports: `postGoodsReceiptAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst/engine.ts](../../src/lib/gst/engine.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/purchase-order-progress.ts](../../src/lib/purchase-order-progress.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst/engine.ts](../../src/lib/gst/engine.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
 Direct table references: acct_audit_events, acct_inventory_locations, acct_legal_businesses, acct_product_variants, acct_products, acct_purchase_headers, acct_purchase_lines, acct_stock_events, acct_stock_movements, acct_suppliers
 
@@ -1972,6 +2202,16 @@ Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../.
 
 Direct table references: acct_agreement_versions, acct_audit_events, acct_funding_agreements, acct_funding_transactions, acct_historical_funding_batches, acct_historical_funding_items, acct_legal_businesses, acct_opening_balance_batches
 
+## src/lib/ifsc.ts
+
+[src/lib/ifsc.ts](../../src/lib/ifsc.ts) · 28 lines
+
+Exports: `IFSC_PATTERN`, `normalIfsc`, `bankFromIfsc`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/instagram-caption.ts
 
 [src/lib/instagram-caption.ts](../../src/lib/instagram-caption.ts) · 44 lines
@@ -1979,6 +2219,26 @@ Direct table references: acct_agreement_versions, acct_audit_events, acct_fundin
 Exports: `CaptionInput`, `toHashtag`, `buildCaption`
 
 Local dependencies: None
+
+Direct table references: None
+
+## src/lib/instagram-photo-math.ts
+
+[src/lib/instagram-photo-math.ts](../../src/lib/instagram-photo-math.ts) · 18 lines
+
+Exports: `IG_MIN_RATIO`, `IG_MAX_RATIO`, `IG_MAX_WIDTH`, `igCanvas`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/instagram-photo.ts
+
+[src/lib/instagram-photo.ts](../../src/lib/instagram-photo.ts) · 43 lines
+
+Exports: `instagramJpeg`
+
+Local dependencies: [src/lib/media-storage.ts](../../src/lib/media-storage.ts), [src/lib/instagram-photo-math.ts](../../src/lib/instagram-photo-math.ts)
 
 Direct table references: None
 
@@ -2182,6 +2442,16 @@ Local dependencies: [src/lib/ledger/post-drafts.ts](../../src/lib/ledger/post-dr
 
 Direct table references: acct_app_users, acct_business_settings, acct_journal_entries, acct_journal_reversals, acct_posting_failures, acct_user_access
 
+## src/lib/ledger/journal-signature.ts
+
+[src/lib/ledger/journal-signature.ts](../../src/lib/ledger/journal-signature.ts) · 29 lines
+
+Exports: `SignatureLine`, `journalSignature`, `journalMatchesSource`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/ledger/post-drafts.ts
 
 [src/lib/ledger/post-drafts.ts](../../src/lib/ledger/post-drafts.ts) · 176 lines
@@ -2254,7 +2524,7 @@ Direct table references: acct_advance_transactions, acct_advances, acct_asset_de
 
 ## src/lib/ledger/stock-tieout.ts
 
-[src/lib/ledger/stock-tieout.ts](../../src/lib/ledger/stock-tieout.ts) · 121 lines
+[src/lib/ledger/stock-tieout.ts](../../src/lib/ledger/stock-tieout.ts) · 122 lines
 
 Exports: `StockMove`, `BookLine`, `StockDifference`, `StockTieOut`, `booksKind`, `compareStockToBooks`, `getStockTieOut`
 
@@ -2264,11 +2534,11 @@ Direct table references: acct_chart_of_accounts, acct_journal_entries, acct_jour
 
 ## src/lib/ledger/sync-status.ts
 
-[src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts) · 87 lines
+[src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts) · 107 lines
 
 Exports: `SyncStatus`, `getSyncStatus`
 
-Local dependencies: [src/lib/ledger/posting-rules.ts](../../src/lib/ledger/posting-rules.ts), [src/lib/ledger/reversible-sources.ts](../../src/lib/ledger/reversible-sources.ts), [src/lib/ledger/source-events.ts](../../src/lib/ledger/source-events.ts)
+Local dependencies: [src/lib/ledger/posting-rules.ts](../../src/lib/ledger/posting-rules.ts), [src/lib/ledger/reversible-sources.ts](../../src/lib/ledger/reversible-sources.ts), [src/lib/ledger/source-events.ts](../../src/lib/ledger/source-events.ts), [src/lib/ledger/journal-signature.ts](../../src/lib/ledger/journal-signature.ts)
 
 Direct table references: acct_chart_of_accounts, acct_journal_entries, acct_journal_lines, acct_journal_reversals
 
@@ -2282,13 +2552,53 @@ Local dependencies: None
 
 Direct table references: None
 
+## src/lib/letter-accept.ts
+
+[src/lib/letter-accept.ts](../../src/lib/letter-accept.ts) · 45 lines
+
+Exports: `LETTER_TEMPLATE_KEYS`, `LETTER_TEMPLATE_TEXT`, `acceptPayload`, `parseAcceptance`, `acceptanceRecord`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/letter-pack-pdf.ts
+
+[src/lib/letter-pack-pdf.ts](../../src/lib/letter-pack-pdf.ts) · 232 lines
+
+Exports: `letterPackToPdf`
+
+Local dependencies: [src/lib/brand-core.ts](../../src/lib/brand-core.ts), [src/lib/letter-pack.ts](../../src/lib/letter-pack.ts), [src/lib/pdf-assets.ts](../../src/lib/pdf-assets.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
+
+Direct table references: None
+
+## src/lib/letter-pack.ts
+
+[src/lib/letter-pack.ts](../../src/lib/letter-pack.ts) · 248 lines
+
+Exports: `MoneyRow`, `PackBlock`, `PackPage`, `LetterPack`, `letterRef`, `addDaysDmy`, `salaryAnnexure`, `PackInput`, `buildLetterPack`
+
+Local dependencies: [src/lib/payroll/engine.ts](../../src/lib/payroll/engine.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts)
+
+Direct table references: None
+
+## src/lib/letter-send.ts
+
+[src/lib/letter-send.ts](../../src/lib/letter-send.ts) · 283 lines
+
+Exports: `SendOutcome`, `sendStaffPaper`, `acceptLetterOnWhatsApp`, `makeAcceptedCopy`, `LetterSendState`, `letterSendStatus`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/business-settings.ts](../../src/lib/business-settings.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/document-storage.ts](../../src/lib/document-storage.ts), [src/lib/mailer.ts](../../src/lib/mailer.ts), [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts), [src/lib/bot/send.ts](../../src/lib/bot/send.ts), [src/lib/letter-accept.ts](../../src/lib/letter-accept.ts), [src/lib/letter-pack-pdf.ts](../../src/lib/letter-pack-pdf.ts), [src/lib/staff-papers.ts](../../src/lib/staff-papers.ts), [src/lib/staff-letter-data.ts](../../src/lib/staff-letter-data.ts)
+
+Direct table references: acct_audit_events, acct_employee_documents, acct_employees, acct_letter_sends
+
 ## src/lib/letter-template-actions.ts
 
-[src/lib/letter-template-actions.ts](../../src/lib/letter-template-actions.ts) · 46 lines
+[src/lib/letter-template-actions.ts](../../src/lib/letter-template-actions.ts) · 73 lines
 
-Exports: `saveLetterTemplateAction`, `resetLetterTemplateAction`
+Exports: `saveLetterTemplateAction`, `resetLetterTemplateAction`, `resetAllLetterTemplatesAction`, `saveLetterWhatsAppTemplateAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts), [src/lib/business-settings.ts](../../src/lib/business-settings.ts), [src/lib/letter-accept.ts](../../src/lib/letter-accept.ts)
 
 Direct table references: acct_audit_events, acct_letter_templates
 
@@ -2314,9 +2624,9 @@ Direct table references: acct_login_attempts, acct_sessions
 
 ## src/lib/mailer.ts
 
-[src/lib/mailer.ts](../../src/lib/mailer.ts) · 32 lines
+[src/lib/mailer.ts](../../src/lib/mailer.ts) · 34 lines
 
-Exports: `mailConfigured`, `sendMail`
+Exports: `mailConfigured`, `MailAttachment`, `sendMail`
 
 Local dependencies: [src/lib/shop-mail-text.ts](../../src/lib/shop-mail-text.ts)
 
@@ -2334,13 +2644,13 @@ Direct table references: None
 
 ## src/lib/migration-check.ts
 
-[src/lib/migration-check.ts](../../src/lib/migration-check.ts) · 120 lines
+[src/lib/migration-check.ts](../../src/lib/migration-check.ts) · 131 lines
 
 Exports: `MIGRATION_MARKERS`, `missingMigrations`
 
 Local dependencies: None
 
-Direct table references: acct_account_map, acct_approval_items, acct_approval_requests, acct_attendance, acct_attendance_unmatched, acct_auditor_adjustments, acct_bank_statement_lines, acct_bot_answers, acct_budgets, acct_business_hosts, acct_business_settings, acct_cash_closings, acct_cash_note_log, acct_customer_credits, acct_customer_messages, acct_customer_notes, acct_customers, acct_deals, acct_document_log, acct_employee_documents, acct_employee_pay_history, acct_employees, acct_expenses, acct_fixed_assets, acct_funding_transactions, acct_gst_payments, acct_instagram_posts, acct_invoice_shares, acct_leads, acct_letter_templates, acct_login_attempts, acct_offers, acct_online_orders, acct_owner_accounts, acct_owner_money, acct_party_setoffs, acct_payslips, acct_posting_failures, acct_product_media, acct_product_variants, acct_products, acct_purchase_lines, acct_purchase_orders, acct_purchase_payments, acct_reel_tracks, acct_sale_rewards, acct_sales_headers, acct_sales_payments, acct_sales_returns, acct_selling_prices, acct_serials, acct_service_tickets, acct_shop_customers, acct_shop_email_verifications, acct_shop_password_resets, acct_staff_advances, acct_statutory_logins, acct_stock_finds, acct_stock_movements, acct_stock_reporters, acct_supplier_returns, acct_suppliers, acct_tax_challans, acct_user_access, acct_user_totp, acct_vouchers, acct_wa_broadcasts, acct_wa_status_log, acct_whatsapp_recipients
+Direct table references: acct_account_map, acct_ai_drafts, acct_approval_items, acct_approval_requests, acct_attendance, acct_attendance_unmatched, acct_auditor_adjustments, acct_bank_reconcile_checks, acct_bank_statement_lines, acct_bot_answers, acct_budgets, acct_business_hosts, acct_business_settings, acct_cash_closings, acct_cash_note_log, acct_customer_credits, acct_customer_messages, acct_customer_notes, acct_customers, acct_deals, acct_divisions, acct_document_log, acct_employee_documents, acct_employee_pay_history, acct_employees, acct_expenses, acct_fixed_assets, acct_funding_transactions, acct_gst_payments, acct_instagram_posts, acct_invoice_shares, acct_leads, acct_letter_sends, acct_letter_templates, acct_login_attempts, acct_offers, acct_online_orders, acct_owner_accounts, acct_owner_money, acct_party_setoffs, acct_payslips, acct_personal_entries, acct_posting_failures, acct_product_media, acct_product_variants, acct_products, acct_purchase_headers, acct_purchase_lines, acct_purchase_orders, acct_purchase_payments, acct_reel_tracks, acct_sale_rewards, acct_sales_headers, acct_sales_payments, acct_sales_returns, acct_selling_prices, acct_serials, acct_service_tickets, acct_shop_customers, acct_shop_email_verifications, acct_shop_password_resets, acct_staff_advances, acct_statutory_logins, acct_stock_finds, acct_stock_movements, acct_stock_reporters, acct_stock_transfer_shortages, acct_supplier_returns, acct_suppliers, acct_tax_challans, acct_user_access, acct_user_totp, acct_vouchers, acct_wa_broadcasts, acct_wa_status_log, acct_whatsapp_recipients
 
 ## src/lib/month-close.ts
 
@@ -2364,9 +2674,9 @@ Direct table references: None
 
 ## src/lib/navigation.ts
 
-[src/lib/navigation.ts](../../src/lib/navigation.ts) · 307 lines
+[src/lib/navigation.ts](../../src/lib/navigation.ts) · 337 lines
 
-Exports: `NavItem`, `NavModule`, `NavSection`, `OPTIONAL_MODULES`, `NAVIGATION`, `parseModulesOff`, `menuFor`, `activeHref`
+Exports: `NavItem`, `NavModule`, `NavSection`, `OPTIONAL_MODULES`, `NAVIGATION`, `parseModulesOff`, `menuFor`, `activeHref`, `PERSONAL_SPACE`, `PERSONAL_SECTION`, `inPersonalSpace`, `sectionsForSpace`
 
 Local dependencies: None
 
@@ -2474,7 +2784,7 @@ Direct table references: acct_agreement_funding_policies, acct_agreement_version
 
 ## src/lib/order-mail.ts
 
-[src/lib/order-mail.ts](../../src/lib/order-mail.ts) · 34 lines
+[src/lib/order-mail.ts](../../src/lib/order-mail.ts) · 35 lines
 
 Exports: `emailOrderStatus`
 
@@ -2491,26 +2801,6 @@ Exports: `TOLERANCE_PERCENT`, `MatchLine`, `MatchRow`, `matchOrder`, `MATCH_WORD
 Local dependencies: None
 
 Direct table references: None
-
-## src/lib/owner-account-actions.ts
-
-[src/lib/owner-account-actions.ts](../../src/lib/owner-account-actions.ts) · 40 lines
-
-Exports: `createOwnerAccountAction`
-
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts)
-
-Direct table references: acct_audit_events, acct_owner_accounts
-
-## src/lib/owner-accounts-data.ts
-
-[src/lib/owner-accounts-data.ts](../../src/lib/owner-accounts-data.ts) · 108 lines
-
-Exports: `OwnerLine`, `OwnerAccountView`, `OwnerAccountsResult`, `netBalance`, `loadOwnerAccounts`
-
-Local dependencies: None
-
-Direct table references: acct_cash_accounts, acct_cash_closings, acct_expense_payments, acct_expenses, acct_owner_accounts, acct_owner_money, acct_purchase_payments
 
 ## src/lib/owner-money-actions.ts
 
@@ -2564,9 +2854,9 @@ Direct table references: acct_audit_events, acct_customers, acct_party_setoff_li
 
 ## src/lib/party-link.ts
 
-[src/lib/party-link.ts](../../src/lib/party-link.ts) · 134 lines
+[src/lib/party-link.ts](../../src/lib/party-link.ts) · 163 lines
 
-Exports: `NamedBill`, `loadCustomerBills`, `loadSupplierBills`, `LinkedPerson`, `loadLinkedPeople`, `loadOtherSide`, `CustomerEntry`, `loadCustomerEntries`
+Exports: `NamedBill`, `loadCustomerBills`, `loadSupplierBills`, `LinkedPerson`, `loadLinkedPeople`, `loadOtherSide`, `CustomerEntry`, `loadCustomerEntries`, `CoveredBill`, `billsCoveredBySupplier`
 
 Local dependencies: [src/lib/supplier-ledger.ts](../../src/lib/supplier-ledger.ts), [src/lib/setoff-math.ts](../../src/lib/setoff-math.ts)
 
@@ -2584,13 +2874,13 @@ Direct table references: acct_bank_accounts, acct_cash_accounts
 
 ## src/lib/payroll-actions.ts
 
-[src/lib/payroll-actions.ts](../../src/lib/payroll-actions.ts) · 376 lines
+[src/lib/payroll-actions.ts](../../src/lib/payroll-actions.ts) · 408 lines
 
 Exports: `preparePayrollAction`, `updatePayslipAction`, `removePayslipDraftAction`, `payPayslipsAction`, `remitStatutoryAction`, `savePayrollSettingsAction`, `savePayComponentsAction`, `saveEmployeeStatutoryAction`, `saveEmploymentAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/expense-quick.ts](../../src/lib/expense-quick.ts), [src/lib/staff-advance-recovery.ts](../../src/lib/staff-advance-recovery.ts), [src/lib/business-settings.ts](../../src/lib/business-settings.ts), [src/lib/format.ts](../../src/lib/format.ts), [src/lib/payroll/data.ts](../../src/lib/payroll/data.ts), [src/lib/payroll/rules.ts](../../src/lib/payroll/rules.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/expense-quick.ts](../../src/lib/expense-quick.ts), [src/lib/staff-advance-recovery.ts](../../src/lib/staff-advance-recovery.ts), [src/lib/business-settings.ts](../../src/lib/business-settings.ts), [src/lib/format.ts](../../src/lib/format.ts), [src/lib/payroll/data.ts](../../src/lib/payroll/data.ts), [src/lib/payroll/rules.ts](../../src/lib/payroll/rules.ts)
 
-Direct table references: acct_audit_events, acct_employees, acct_pay_components, acct_payslips, acct_salary_payments, acct_statutory_remittances
+Direct table references: acct_accounting_periods, acct_audit_events, acct_employees, acct_pay_components, acct_payslips, acct_salary_payments, acct_statutory_remittances
 
 ## src/lib/payroll/ctc.ts
 
@@ -2604,7 +2894,7 @@ Direct table references: None
 
 ## src/lib/payroll/data.ts
 
-[src/lib/payroll/data.ts](../../src/lib/payroll/data.ts) · 329 lines
+[src/lib/payroll/data.ts](../../src/lib/payroll/data.ts) · 339 lines
 
 Exports: `toPaise`, `rupeesText`, `PAYROLL_KEYS`, `loadPayrollSettings`, `loadComponents`, `salaryInForce`, `yearToDate`, `EmployeeForPay`, `buildPayslip`, `attendanceHours`, `attendanceMarks`, `loadCtcOptions`, `employeesForPay`, `preparePayslips`, `loadNormalMonth`, `advanceOwed`, `payslipColumns`, `saveDraftPayslip`
 
@@ -2614,7 +2904,7 @@ Direct table references: acct_attendance, acct_business_settings, acct_employee_
 
 ## src/lib/payroll/engine.ts
 
-[src/lib/payroll/engine.ts](../../src/lib/payroll/engine.ts) · 242 lines
+[src/lib/payroll/engine.ts](../../src/lib/payroll/engine.ts) · 244 lines
 
 Exports: `PayrollSettings`, `DEFAULT_SETTINGS`, `PayComponent`, `PayslipInput`, `EarningLine`, `Payslip`, `roundRupee`, `ceilRupee`, `daysIn`, `fyStartOf`, `monthsLeftInFy`, `pfCeiling`, `splitSalary`, `slabTax`, `annualTax`, `ptFor`, `computePayslip`, `defaultPaidDays`, `ageAt`
 
@@ -2642,6 +2932,16 @@ Local dependencies: None
 
 Direct table references: acct_business_settings
 
+## src/lib/pdf-assets.ts
+
+[src/lib/pdf-assets.ts](../../src/lib/pdf-assets.ts) · 24 lines
+
+Exports: `appAsset`, `logoFile`, `pdfFonts`
+
+Local dependencies: [src/lib/brand-core.ts](../../src/lib/brand-core.ts)
+
+Direct table references: None
+
 ## src/lib/period-math.ts
 
 [src/lib/period-math.ts](../../src/lib/period-math.ts) · 30 lines
@@ -2662,6 +2962,36 @@ Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../.
 
 Direct table references: acct_audit_events, acct_business_people, acct_divisions
 
+## src/lib/personal-money-actions.ts
+
+[src/lib/personal-money-actions.ts](../../src/lib/personal-money-actions.ts) · 294 lines
+
+Exports: `savePersonalAccountAction`, `RevealState`, `revealPersonalAccountNoAction`, `addPersonalEntryAction`, `voidPersonalEntryAction`, `addPersonalLoanAction`, `setPersonalLoanStatusAction`, `addPersonalInvestmentAction`, `updatePersonalInvestmentAction`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts), [src/lib/personal-money.ts](../../src/lib/personal-money.ts), [src/lib/ifsc.ts](../../src/lib/ifsc.ts), [src/lib/secret-box.ts](../../src/lib/secret-box.ts)
+
+Direct table references: acct_owner_accounts, acct_personal_entries, acct_personal_investments, acct_personal_loans
+
+## src/lib/personal-money-data.ts
+
+[src/lib/personal-money-data.ts](../../src/lib/personal-money-data.ts) · 266 lines
+
+Exports: `AccountKind`, `ACCOUNT_KIND_WORDS`, `StatementLine`, `PersonalAccount`, `PersonalLoan`, `PersonalInvestment`, `PersonalEntry`, `PersonalMoney`, `entryLabel`, `loadPersonalMoney`
+
+Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/personal-money.ts](../../src/lib/personal-money.ts)
+
+Direct table references: acct_cash_accounts, acct_cash_closings, acct_expense_payments, acct_expenses, acct_owner_accounts, acct_owner_money, acct_personal_entries, acct_personal_investments, acct_personal_loans, acct_purchase_payments
+
+## src/lib/personal-money.ts
+
+[src/lib/personal-money.ts](../../src/lib/personal-money.ts) · 148 lines
+
+Exports: `EntryKind`, `BusinessLink`, `ENTRY_WORDS`, `LINK_WORDS`, `INCOME_CATEGORIES`, `EXPENSE_CATEGORIES`, `Effect`, `entryEffect`, `linkEffect`, `nextDayOfMonth`, `cardStatus`, `netWorth`, `dayOfMonthAfter`, `CardLine`, `BillCycle`, `OpenCycle`, `billCycles`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/po-math.ts
 
 [src/lib/po-math.ts](../../src/lib/po-math.ts) · 33 lines
@@ -2674,11 +3004,21 @@ Direct table references: None
 
 ## src/lib/posting-retry-actions.ts
 
-[src/lib/posting-retry-actions.ts](../../src/lib/posting-retry-actions.ts) · 22 lines
+[src/lib/posting-retry-actions.ts](../../src/lib/posting-retry-actions.ts) · 65 lines
 
-Exports: `retryPostingAction`
+Exports: `retryPostingAction`, `reverseStaleEntriesAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/ledger/auto-post.ts](../../src/lib/ledger/auto-post.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/ledger/auto-post.ts](../../src/lib/ledger/auto-post.ts), [src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts)
+
+Direct table references: acct_legal_businesses
+
+## src/lib/pricing-rules.ts
+
+[src/lib/pricing-rules.ts](../../src/lib/pricing-rules.ts) · 25 lines
+
+Exports: `BAND`, `priceBand`, `cost4ToPaise`
+
+Local dependencies: None
 
 Direct table references: None
 
@@ -2704,13 +3044,33 @@ Direct table references: acct_audit_events, acct_divisions, acct_legal_businesse
 
 ## src/lib/product-master-actions.ts
 
-[src/lib/product-master-actions.ts](../../src/lib/product-master-actions.ts) · 299 lines
+[src/lib/product-master-actions.ts](../../src/lib/product-master-actions.ts) · 212 lines
 
 Exports: `createProductAction`, `createProductVariantAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/product-master-core.ts](../../src/lib/product-master-core.ts)
 
-Direct table references: acct_audit_events, acct_legal_businesses, acct_product_categories, acct_product_variants, acct_products
+Direct table references: acct_legal_businesses, acct_product_categories, acct_product_variants, acct_products
+
+## src/lib/product-master-core.ts
+
+[src/lib/product-master-core.ts](../../src/lib/product-master-core.ts) · 54 lines
+
+Exports: `insertProduct`, `insertVariant`
+
+Local dependencies: [src/lib/codes.ts](../../src/lib/codes.ts)
+
+Direct table references: acct_audit_events, acct_product_variants, acct_products
+
+## src/lib/product.ts
+
+[src/lib/product.ts](../../src/lib/product.ts) · 11 lines
+
+Exports: `PRODUCT_NAME`, `PRODUCT_DESCRIPTION`
+
+Local dependencies: None
+
+Direct table references: None
 
 ## src/lib/profit-participation.ts
 
@@ -2744,21 +3104,21 @@ Direct table references: None
 
 ## src/lib/purchase-actions.ts
 
-[src/lib/purchase-actions.ts](../../src/lib/purchase-actions.ts) · 812 lines
+[src/lib/purchase-actions.ts](../../src/lib/purchase-actions.ts) · 826 lines
 
 Exports: `createPurchaseDraftAction`, `updatePurchaseDraftAction`, `editReceivedPurchaseAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst/engine.ts](../../src/lib/gst/engine.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/purchase-order-progress.ts](../../src/lib/purchase-order-progress.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst/engine.ts](../../src/lib/gst/engine.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/buying-prices.ts](../../src/lib/buying-prices.ts)
 
 Direct table references: acct_audit_events, acct_divisions, acct_inventory_locations, acct_legal_businesses, acct_product_variants, acct_products, acct_purchase_headers, acct_purchase_lines, acct_purchase_payments, acct_stock_drafts, acct_stock_movements, acct_supplier_returns, acct_suppliers
 
 ## src/lib/purchase-order-actions.ts
 
-[src/lib/purchase-order-actions.ts](../../src/lib/purchase-order-actions.ts) · 162 lines
+[src/lib/purchase-order-actions.ts](../../src/lib/purchase-order-actions.ts) · 198 lines
 
-Exports: `savePurchaseOrderAction`, `cancelPurchaseOrderAction`, `receivePurchaseOrderAction`
+Exports: `savePurchaseOrderAction`, `cancelPurchaseOrderAction`, `closePurchaseOrderAction`, `receivePurchaseOrderAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/po-math.ts](../../src/lib/po-math.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/purchase-order-progress.ts](../../src/lib/purchase-order-progress.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/po-math.ts](../../src/lib/po-math.ts)
 
 Direct table references: acct_audit_events, acct_inventory_locations, acct_product_variants, acct_purchase_headers, acct_purchase_lines, acct_purchase_order_lines, acct_purchase_orders, acct_suppliers
 
@@ -2771,6 +3131,26 @@ Exports: `loadOrderChoices`
 Local dependencies: [src/lib/db.ts](../../src/lib/db.ts)
 
 Direct table references: acct_inventory_locations, acct_product_variants, acct_products, acct_suppliers
+
+## src/lib/purchase-order-progress.ts
+
+[src/lib/purchase-order-progress.ts](../../src/lib/purchase-order-progress.ts) · 48 lines
+
+Exports: `orderProgress`, `refreshOrderForPurchase`
+
+Local dependencies: [src/lib/purchase-order-status.ts](../../src/lib/purchase-order-status.ts)
+
+Direct table references: acct_purchase_headers, acct_purchase_lines, acct_purchase_order_lines, acct_purchase_orders
+
+## src/lib/purchase-order-status.ts
+
+[src/lib/purchase-order-status.ts](../../src/lib/purchase-order-status.ts) · 30 lines
+
+Exports: `OrderLine`, `OrderStatus`, `orderStatus`, `stillToCome`, `spreadReceived`
+
+Local dependencies: None
+
+Direct table references: None
 
 ## src/lib/purchase-payment-actions.ts
 
@@ -2842,6 +3222,16 @@ Local dependencies: None
 
 Direct table references: None
 
+## src/lib/quick-item-actions.ts
+
+[src/lib/quick-item-actions.ts](../../src/lib/quick-item-actions.ts) · 75 lines
+
+Exports: `QuickItemInput`, `QuickItemResult`, `quickCreateItemAction`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/product-master-core.ts](../../src/lib/product-master-core.ts)
+
+Direct table references: acct_legal_businesses, acct_product_categories, acct_product_variants, acct_products
+
 ## src/lib/quick-supplier-actions.ts
 
 [src/lib/quick-supplier-actions.ts](../../src/lib/quick-supplier-actions.ts) · 211 lines
@@ -2894,9 +3284,9 @@ Direct table references: acct_reel_tracks
 
 ## src/lib/reel-math.ts
 
-[src/lib/reel-math.ts](../../src/lib/reel-math.ts) · 41 lines
+[src/lib/reel-math.ts](../../src/lib/reel-math.ts) · 60 lines
 
-Exports: `REEL_MIN_SECONDS`, `REEL_MAX_SECONDS`, `REEL_MAX_PHOTOS`, `REEL_FADE`, `clampSeconds`, `reelDuration`, `Frame`, `frameAt`, `volumeAt`
+Exports: `REEL_MIN_SECONDS`, `REEL_MAX_SECONDS`, `REEL_MAX_PHOTOS`, `REEL_FADE`, `clampSeconds`, `reelDuration`, `Frame`, `frameAt`, `volumeAt`, `REEL_MAX_ZOOM`, `Box`, `photoBox`
 
 Local dependencies: None
 
@@ -2982,6 +3372,16 @@ Local dependencies: [src/lib/reports/account-flow.ts](../../src/lib/reports/acco
 
 Direct table references: acct_bank_accounts, acct_cash_accounts, acct_journal_entries, acct_journal_lines
 
+## src/lib/reports/metric-defs.ts
+
+[src/lib/reports/metric-defs.ts](../../src/lib/reports/metric-defs.ts) · 113 lines
+
+Exports: `MetricInput`, `MetricSet`, `metricSet`, `METRIC_WORDS`, `periodLabel`, `previousPeriod`, `changePct`, `StockAlertRow`, `StockAlert`, `stockAlerts`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/reports/money.ts
 
 [src/lib/reports/money.ts](../../src/lib/reports/money.ts) · 57 lines
@@ -3004,9 +3404,9 @@ Direct table references: None
 
 ## src/lib/reports/profit-levels.ts
 
-[src/lib/reports/profit-levels.ts](../../src/lib/reports/profit-levels.ts) · 178 lines
+[src/lib/reports/profit-levels.ts](../../src/lib/reports/profit-levels.ts) · 190 lines
 
-Exports: `SETUP_ACCOUNT`, `LedgerTotal`, `ProfitFigures`, `ScopeProfit`, `profitByScope`, `BalanceSheet`, `balanceSheet`
+Exports: `SETUP_ACCOUNT`, `LedgerTotal`, `ProfitFigures`, `ScopeProfit`, `profitByScope`, `BalanceSheet`, `balanceSheet`, `salesBreakdown`
 
 Local dependencies: None
 
@@ -3022,19 +3422,29 @@ Local dependencies: [src/lib/reports/profit-levels.ts](../../src/lib/reports/pro
 
 Direct table references: acct_advance_transactions, acct_bank_accounts, acct_branches, acct_cash_accounts, acct_chart_of_accounts, acct_divisions, acct_expense_payments, acct_funding_transactions, acct_journal_entries, acct_journal_lines, acct_opening_balance_batches, acct_opening_balance_lines, acct_opening_investor_bank_balances, acct_purchase_payments, acct_sales_headers, acct_sales_payments, acct_sales_refunds
 
+## src/lib/reports/sales-metrics.ts
+
+[src/lib/reports/sales-metrics.ts](../../src/lib/reports/sales-metrics.ts) · 78 lines
+
+Exports: `salesMetrics`, `PlacedStockAlert`, `stockAlertsByPlace`
+
+Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/reports/report-data.ts](../../src/lib/reports/report-data.ts), [src/lib/reports/metric-defs.ts](../../src/lib/reports/metric-defs.ts)
+
+Direct table references: acct_inventory_locations, acct_journal_entries, acct_product_variants, acct_products, acct_sales_headers, acct_sales_lines, acct_sales_payments, acct_sales_refunds, acct_sales_returns, acct_stock_movements
+
 ## src/lib/return-credit.ts
 
-[src/lib/return-credit.ts](../../src/lib/return-credit.ts) · 48 lines
+[src/lib/return-credit.ts](../../src/lib/return-credit.ts) · 83 lines
 
-Exports: `ReturnCredit`, `lockReturnCredit`
+Exports: `ReturnCredit`, `lockReturnCredit`, `settleBillFromReturn`
 
 Local dependencies: None
 
-Direct table references: acct_sales_payments, acct_sales_refunds, acct_sales_returns
+Direct table references: acct_sales_headers, acct_sales_payments, acct_sales_refunds, acct_sales_returns
 
 ## src/lib/returns-actions.ts
 
-[src/lib/returns-actions.ts](../../src/lib/returns-actions.ts) · 695 lines
+[src/lib/returns-actions.ts](../../src/lib/returns-actions.ts) · 703 lines
 
 Exports: `createSalesReturnAction`, `editSalesReturnAction`, `recordRefundAction`, `editRefundAction`, `recordStockDamageAction`
 
@@ -3082,35 +3492,75 @@ Local dependencies: None
 
 Direct table references: None
 
+## src/lib/running-total.ts
+
+[src/lib/running-total.ts](../../src/lib/running-total.ts) · 10 lines
+
+Exports: `cumulative`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/salary-actions.ts
 
-[src/lib/salary-actions.ts](../../src/lib/salary-actions.ts) · 139 lines
+[src/lib/salary-actions.ts](../../src/lib/salary-actions.ts) · 168 lines
 
-Exports: `addEmployeeAction`, `updateEmployeeAction`
+Exports: `addEmployeeAction`, `updateEmployeeAction`, `saveStaffDetailsAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/customer-phone.ts](../../src/lib/customer-phone.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/customer-phone.ts](../../src/lib/customer-phone.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/employee-code.ts](../../src/lib/employee-code.ts)
 
 Direct table references: acct_audit_events, acct_branches, acct_employee_pay_history, acct_employees
 
+## src/lib/sale-cancel-actions.ts
+
+[src/lib/sale-cancel-actions.ts](../../src/lib/sale-cancel-actions.ts) · 41 lines
+
+Exports: `cancelSaleAction`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/sale-cancel.ts](../../src/lib/sale-cancel.ts)
+
+Direct table references: acct_legal_businesses
+
+## src/lib/sale-cancel.ts
+
+[src/lib/sale-cancel.ts](../../src/lib/sale-cancel.ts) · 94 lines
+
+Exports: `cancelSaleInTx`
+
+Local dependencies: [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
+
+Direct table references: acct_audit_events, acct_customer_credits, acct_sales_headers, acct_sales_lines, acct_sales_payments, acct_sales_returns, acct_serials, acct_stock_movements
+
 ## src/lib/sale-payment-actions.ts
 
-[src/lib/sale-payment-actions.ts](../../src/lib/sale-payment-actions.ts) · 243 lines
+[src/lib/sale-payment-actions.ts](../../src/lib/sale-payment-actions.ts) · 275 lines
 
-Exports: `receiveSalePaymentAction`, `giveBillDiscountAction`
+Exports: `receiveSalePaymentAction`, `giveBillDiscountAction`, `correctSalePaymentAction`
 
-Local dependencies: [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/customer-credit-math.ts](../../src/lib/customer-credit-math.ts), [src/lib/customer-credit.ts](../../src/lib/customer-credit.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts)
+Local dependencies: [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/customer-credit-math.ts](../../src/lib/customer-credit-math.ts), [src/lib/customer-credit.ts](../../src/lib/customer-credit.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts)
 
-Direct table references: acct_audit_events, acct_bank_accounts, acct_cash_accounts, acct_customer_credits, acct_sales_headers, acct_sales_payments
+Direct table references: acct_audit_events, acct_customer_credits, acct_legal_businesses, acct_sales_headers, acct_sales_payments
+
+## src/lib/sale-payments.ts
+
+[src/lib/sale-payments.ts](../../src/lib/sale-payments.ts) · 158 lines
+
+Exports: `MONEY_METHODS`, `rupeesText`, `ReceivingAccount`, `receivingAccount`, `moveExcessToCustomerCredit`, `PaymentFix`, `fixSalePayment`, `insertSalePayment`
+
+Local dependencies: [src/lib/customer-credit.ts](../../src/lib/customer-credit.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts)
+
+Direct table references: acct_audit_events, acct_bank_accounts, acct_cash_accounts, acct_customer_credits, acct_sales_payments
 
 ## src/lib/sales-actions.ts
 
-[src/lib/sales-actions.ts](../../src/lib/sales-actions.ts) · 1739 lines
+[src/lib/sales-actions.ts](../../src/lib/sales-actions.ts) · 1811 lines
 
 Exports: `createSaleAction`, `updateSaleAction`, `voidEstimateAction`, `setInvoiceAddressAction`
 
-Local dependencies: [src/lib/cash-notes.ts](../../src/lib/cash-notes.ts), [src/lib/rewards-data.ts](../../src/lib/rewards-data.ts), [src/lib/selling-price-data.ts](../../src/lib/selling-price-data.ts), [src/lib/return-credit.ts](../../src/lib/return-credit.ts), [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/customers.ts](../../src/lib/customers.ts), [src/lib/customer-phone.ts](../../src/lib/customer-phone.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/approval-stock.ts](../../src/lib/approval-stock.ts), [src/lib/bill-terms.ts](../../src/lib/bill-terms.ts), [src/lib/doc-numbers.ts](../../src/lib/doc-numbers.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst.ts](../../src/lib/gst.ts)
+Local dependencies: [src/lib/cash-notes.ts](../../src/lib/cash-notes.ts), [src/lib/rewards-data.ts](../../src/lib/rewards-data.ts), [src/lib/selling-price-data.ts](../../src/lib/selling-price-data.ts), [src/lib/return-credit.ts](../../src/lib/return-credit.ts), [src/lib/scope.ts](../../src/lib/scope.ts), [src/lib/customers.ts](../../src/lib/customers.ts), [src/lib/customer-phone.ts](../../src/lib/customer-phone.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/sale-payments.ts](../../src/lib/sale-payments.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/access.ts](../../src/lib/access.ts), [src/lib/codes.ts](../../src/lib/codes.ts), [src/lib/approval-stock.ts](../../src/lib/approval-stock.ts), [src/lib/bill-terms.ts](../../src/lib/bill-terms.ts), [src/lib/doc-numbers.ts](../../src/lib/doc-numbers.ts), [src/lib/gst/data.ts](../../src/lib/gst/data.ts), [src/lib/gst.ts](../../src/lib/gst.ts)
 
-Direct table references: acct_approval_items, acct_audit_events, acct_bank_accounts, acct_branches, acct_cash_accounts, acct_cash_note_log, acct_customers, acct_document_sequences, acct_inventory_locations, acct_journal_entries, acct_legal_businesses, acct_online_orders, acct_product_variants, acct_products, acct_sales_headers, acct_sales_lines, acct_sales_payments, acct_serials, acct_stock_drafts, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfers
+Direct table references: acct_approval_items, acct_audit_events, acct_bank_accounts, acct_branches, acct_cash_accounts, acct_cash_note_log, acct_customers, acct_document_sequences, acct_inventory_locations, acct_journal_entries, acct_legal_businesses, acct_online_orders, acct_product_variants, acct_products, acct_sales_headers, acct_sales_lines, acct_sales_payments, acct_sales_returns, acct_serials, acct_stock_drafts, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfers
 
 ## src/lib/same-origin.ts
 
@@ -3194,9 +3644,9 @@ Direct table references: None
 
 ## src/lib/setoff-math.ts
 
-[src/lib/setoff-math.ts](../../src/lib/setoff-math.ts) · 43 lines
+[src/lib/setoff-math.ts](../../src/lib/setoff-math.ts) · 54 lines
 
-Exports: `DueBill`, `Share`, `spreadOldestFirst`, `totalDue`, `maxSetoff`, `netSentence`
+Exports: `DueBill`, `Share`, `spreadOldestFirst`, `totalDue`, `maxSetoff`, `netSentence`, `coveredByWhatWeOwe`
 
 Local dependencies: None
 
@@ -3384,17 +3834,17 @@ Direct table references: acct_shop_customers, acct_shop_email_verifications
 
 ## src/lib/shop.ts
 
-[src/lib/shop.ts](../../src/lib/shop.ts) · 229 lines
+[src/lib/shop.ts](../../src/lib/shop.ts) · 237 lines
 
 Exports: `shopBusinessId`, `withShopBusiness`, `getShopSettings`, `latestPrices`, `loadOffers`, `sellableQty`, `ShopVariant`, `ShopProduct`, `getShopProducts`, `getShopProduct`, `getShopMedia`
 
 Local dependencies: [src/lib/selling-price-data.ts](../../src/lib/selling-price-data.ts), [src/lib/db.ts](../../src/lib/db.ts), [src/lib/tenant.ts](../../src/lib/tenant.ts), [src/lib/offer-math.ts](../../src/lib/offer-math.ts)
 
-Direct table references: acct_business_settings, acct_offer_products, acct_offers, acct_online_order_lines, acct_online_orders, acct_product_media, acct_product_variants, acct_products, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfers
+Direct table references: acct_business_settings, acct_offer_products, acct_offers, acct_online_order_lines, acct_online_orders, acct_product_media, acct_product_variants, acct_products, acct_selling_prices, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfers
 
 ## src/lib/social-actions.ts
 
-[src/lib/social-actions.ts](../../src/lib/social-actions.ts) · 135 lines
+[src/lib/social-actions.ts](../../src/lib/social-actions.ts) · 146 lines
 
 Exports: `SocialResult`, `postToSocialAction`
 
@@ -3412,6 +3862,16 @@ Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../.
 
 Direct table references: acct_audit_events, acct_bank_accounts, acct_cash_accounts, acct_employees, acct_staff_advances
 
+## src/lib/staff-advance-data.ts
+
+[src/lib/staff-advance-data.ts](../../src/lib/staff-advance-data.ts) · 56 lines
+
+Exports: `StaffAdvance`, `staffAdvances`
+
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
+
+Direct table references: acct_journal_entries, acct_journal_reversals, acct_staff_advance_recoveries, acct_staff_advances
+
 ## src/lib/staff-advance-recovery.ts
 
 [src/lib/staff-advance-recovery.ts](../../src/lib/staff-advance-recovery.ts) · 41 lines
@@ -3424,19 +3884,19 @@ Direct table references: acct_staff_advance_recoveries, acct_staff_advances
 
 ## src/lib/staff-letter-data.ts
 
-[src/lib/staff-letter-data.ts](../../src/lib/staff-letter-data.ts) · 121 lines
+[src/lib/staff-letter-data.ts](../../src/lib/staff-letter-data.ts) · 170 lines
 
-Exports: `LetterQuery`, `typeOfWork`, `defaultLetterType`, `ctcForEmployee`, `StaffLetter`, `loadStaffLetter`
+Exports: `LetterQuery`, `typeOfWork`, `defaultLetterType`, `ctcForEmployee`, `branchAddress`, `StaffLetter`, `loadStaffLetter`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/letter-templates.ts](../../src/lib/letter-templates.ts), [src/lib/payroll/ctc.ts](../../src/lib/payroll/ctc.ts), [src/lib/payroll/data.ts](../../src/lib/payroll/data.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts), [src/lib/format.ts](../../src/lib/format.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/brand.ts](../../src/lib/brand.ts), [src/lib/letter-templates.ts](../../src/lib/letter-templates.ts), [src/lib/payroll/ctc.ts](../../src/lib/payroll/ctc.ts), [src/lib/payroll/data.ts](../../src/lib/payroll/data.ts), [src/lib/staff-letters.ts](../../src/lib/staff-letters.ts), [src/lib/letter-pack.ts](../../src/lib/letter-pack.ts), [src/lib/payroll/engine.ts](../../src/lib/payroll/engine.ts), [src/lib/employee-code.ts](../../src/lib/employee-code.ts), [src/lib/format.ts](../../src/lib/format.ts)
 
 Direct table references: acct_branches, acct_employees
 
 ## src/lib/staff-letters.ts
 
-[src/lib/staff-letters.ts](../../src/lib/staff-letters.ts) · 370 lines
+[src/lib/staff-letters.ts](../../src/lib/staff-letters.ts) · 526 lines
 
-Exports: `LetterType`, `TemplateLetterType`, `LETTER_TYPES`, `Terms`, `DEFAULT_TERMS`, `LetterContext`, `LetterTemplate`, `LetterBlock`, `Letter`, `LETTER_FIELDS`, `DEFAULT_TEMPLATES`, `leaveWords`, `letterValues`, `renderLetter`, `buildLetter`, `PaySlip`
+Exports: `LetterType`, `TemplateLetterType`, `TermsTemplate`, `TERMS_FOR`, `PACK_LETTERS`, `LETTER_TYPES`, `TEMPLATE_LIST`, `Terms`, `DEFAULT_TERMS`, `LetterContext`, `LetterTemplate`, `LetterBlock`, `Letter`, `LETTER_FIELDS`, `DEFAULT_TEMPLATES`, `leaveWords`, `letterValues`, `renderLetter`, `buildLetter`, `PaySlip`
 
 Local dependencies: None
 
@@ -3444,19 +3904,19 @@ Direct table references: acct_letter_templates
 
 ## src/lib/staff-paper-actions.ts
 
-[src/lib/staff-paper-actions.ts](../../src/lib/staff-paper-actions.ts) · 221 lines
+[src/lib/staff-paper-actions.ts](../../src/lib/staff-paper-actions.ts) · 242 lines
 
-Exports: `addStaffPaperAction`, `removeStaffPaperAction`, `saveAadhaarAction`, `keepLetterAction`, `keepPayslipAction`
+Exports: `addStaffPaperAction`, `removeStaffPaperAction`, `saveAadhaarAction`, `keepLetterAction`, `keepPayslipAction`, `sendStaffPaperAction`, `remakeAcceptedCopyAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/document-storage.ts](../../src/lib/document-storage.ts), [src/lib/staff-papers.ts](../../src/lib/staff-papers.ts), [src/lib/staff-letter-data.ts](../../src/lib/staff-letter-data.ts), [src/lib/paper-pdf.ts](../../src/lib/paper-pdf.ts), [src/lib/brand.ts](../../src/lib/brand.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/db-errors.ts](../../src/lib/db-errors.ts), [src/lib/document-storage.ts](../../src/lib/document-storage.ts), [src/lib/staff-papers.ts](../../src/lib/staff-papers.ts), [src/lib/staff-letter-data.ts](../../src/lib/staff-letter-data.ts), [src/lib/paper-pdf.ts](../../src/lib/paper-pdf.ts), [src/lib/letter-pack-pdf.ts](../../src/lib/letter-pack-pdf.ts), [src/lib/letter-send.ts](../../src/lib/letter-send.ts), [src/lib/brand.ts](../../src/lib/brand.ts)
 
-Direct table references: acct_employee_documents, acct_employees, acct_payslips
+Direct table references: acct_employee_documents, acct_employees, acct_letter_sends, acct_payslips
 
 ## src/lib/staff-papers.ts
 
-[src/lib/staff-papers.ts](../../src/lib/staff-papers.ts) · 63 lines
+[src/lib/staff-papers.ts](../../src/lib/staff-papers.ts) · 66 lines
 
-Exports: `PaperFolder`, `PaperKind`, `PAPER_KINDS`, `isPaperKind`, `paperLabel`, `folderOf`, `letterKindFor`, `missingPapers`, `aadhaarLast4`
+Exports: `PaperFolder`, `PaperKind`, `PAPER_KINDS`, `isPaperKind`, `paperLabel`, `folderOf`, `letterKindFor`, `missingPapers`, `aadhaarLast4`, `ACCEPT_KINDS`
 
 Local dependencies: None
 
@@ -3544,13 +4004,13 @@ Direct table references: acct_inventory_locations, acct_stock_drafts, acct_stock
 
 ## src/lib/stock-transfer-actions.ts
 
-[src/lib/stock-transfer-actions.ts](../../src/lib/stock-transfer-actions.ts) · 1615 lines
+[src/lib/stock-transfer-actions.ts](../../src/lib/stock-transfer-actions.ts) · 1675 lines
 
-Exports: `saveStockTransferDraftAction`, `dispatchStockTransferAction`, `receiveStockTransferAction`
+Exports: `saveStockTransferDraftAction`, `dispatchStockTransferAction`, `receiveStockTransferAction`, `sendAndReceiveStockTransferAction`, `settleTransferShortageAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/doc-numbers.ts](../../src/lib/doc-numbers.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/selling-price-data.ts](../../src/lib/selling-price-data.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/division-context.ts](../../src/lib/division-context.ts), [src/lib/doc-numbers.ts](../../src/lib/doc-numbers.ts), [src/lib/stock-damage.ts](../../src/lib/stock-damage.ts), [src/lib/transfer-receipt.ts](../../src/lib/transfer-receipt.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
-Direct table references: acct_branches, acct_document_sequences, acct_inventory_locations, acct_legal_businesses, acct_product_variants, acct_products, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfers
+Direct table references: acct_branches, acct_document_sequences, acct_inventory_locations, acct_legal_businesses, acct_product_variants, acct_products, acct_stock_movements, acct_stock_transfer_lines, acct_stock_transfer_shortages, acct_stock_transfers
 
 ## src/lib/supplier-actions.ts
 
@@ -3752,6 +4212,26 @@ Local dependencies: None
 
 Direct table references: None
 
+## src/lib/trade-types.ts
+
+[src/lib/trade-types.ts](../../src/lib/trade-types.ts) · 54 lines
+
+Exports: `TradeType`, `TradeParts`, `TRADE_LABELS`, `TRADE_HINTS`, `TRADE_TYPES`, `asTrade`, `tradeParts`
+
+Local dependencies: None
+
+Direct table references: None
+
+## src/lib/transfer-receipt.ts
+
+[src/lib/transfer-receipt.ts](../../src/lib/transfer-receipt.ts) · 30 lines
+
+Exports: `LineCount`, `toMilli`, `fromMilli`, `checkCount`, `partCost`
+
+Local dependencies: None
+
+Direct table references: None
+
 ## src/lib/two-step-actions.ts
 
 [src/lib/two-step-actions.ts](../../src/lib/two-step-actions.ts) · 63 lines
@@ -3844,11 +4324,11 @@ Direct table references: None
 
 ## src/lib/whatsapp/pdf.ts
 
-[src/lib/whatsapp/pdf.ts](../../src/lib/whatsapp/pdf.ts) · 100 lines
+[src/lib/whatsapp/pdf.ts](../../src/lib/whatsapp/pdf.ts) · 85 lines
 
 Exports: `renderPdf`
 
-Local dependencies: [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts), [src/lib/brand-core.ts](../../src/lib/brand-core.ts)
+Local dependencies: [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts), [src/lib/brand-core.ts](../../src/lib/brand-core.ts), [src/lib/pdf-assets.ts](../../src/lib/pdf-assets.ts)
 
 Direct table references: None
 
@@ -3864,13 +4344,13 @@ Direct table references: None
 
 ## src/lib/whatsapp/reports.ts
 
-[src/lib/whatsapp/reports.ts](../../src/lib/whatsapp/reports.ts) · 491 lines
+[src/lib/whatsapp/reports.ts](../../src/lib/whatsapp/reports.ts) · 514 lines
 
 Exports: `Place`, `BuildInput`, `fmtDate`, `fmtMonth`, `buildReport`
 
-Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/reports/report-data.ts](../../src/lib/reports/report-data.ts), [src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts), [src/lib/investor-shares/engine.ts](../../src/lib/investor-shares/engine.ts), [src/lib/investor-shares/data.ts](../../src/lib/investor-shares/data.ts), [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts)
+Local dependencies: [src/lib/reports/money.ts](../../src/lib/reports/money.ts), [src/lib/reports/report-data.ts](../../src/lib/reports/report-data.ts), [src/lib/ledger/sync-status.ts](../../src/lib/ledger/sync-status.ts), [src/lib/supplier-ledger.ts](../../src/lib/supplier-ledger.ts), [src/lib/ai/briefing.ts](../../src/lib/ai/briefing.ts), [src/lib/investor-shares/engine.ts](../../src/lib/investor-shares/engine.ts), [src/lib/investor-shares/data.ts](../../src/lib/investor-shares/data.ts), [src/lib/whatsapp/core.ts](../../src/lib/whatsapp/core.ts)
 
-Direct table references: acct_branches, acct_business_settings, acct_divisions, acct_inventory_locations, acct_online_orders, acct_product_variants, acct_products, acct_purchase_headers, acct_purchase_lines, acct_purchase_payments, acct_sales_headers, acct_sales_payments, acct_sales_refunds, acct_sales_returns, acct_stock_movements, acct_supplier_refunds, acct_supplier_returns, acct_suppliers
+Direct table references: acct_ai_drafts, acct_branches, acct_business_settings, acct_divisions, acct_inventory_locations, acct_online_orders, acct_product_variants, acct_products, acct_purchase_headers, acct_purchase_lines, acct_purchase_payments, acct_sales_headers, acct_sales_payments, acct_sales_refunds, acct_sales_returns, acct_stock_movements, acct_supplier_refunds, acct_supplier_returns, acct_suppliers
 
 ## src/lib/whatsapp/run.ts
 
@@ -3884,13 +4364,13 @@ Direct table references: acct_whatsapp_outbox, acct_whatsapp_recipients, acct_wh
 
 ## src/lib/write-off-cancel-actions.ts
 
-[src/lib/write-off-cancel-actions.ts](../../src/lib/write-off-cancel-actions.ts) · 80 lines
+[src/lib/write-off-cancel-actions.ts](../../src/lib/write-off-cancel-actions.ts) · 89 lines
 
 Exports: `cancelWriteOffAction`
 
-Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts)
+Local dependencies: [src/lib/db.ts](../../src/lib/db.ts), [src/lib/auth.ts](../../src/lib/auth.ts), [src/lib/ledger/reverse-in-tx.ts](../../src/lib/ledger/reverse-in-tx.ts), [src/lib/reports/money.ts](../../src/lib/reports/money.ts)
 
-Direct table references: acct_audit_events, acct_stock_count_lines, acct_stock_damages, acct_stock_movements
+Direct table references: acct_audit_events, acct_legal_businesses, acct_stock_count_lines, acct_stock_damages, acct_stock_movements
 
 ## src/lib/year-end-actions.ts
 

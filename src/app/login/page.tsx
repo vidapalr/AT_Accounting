@@ -46,7 +46,7 @@ async function LoginContent({
         <div className={styles.logo}><BrandLogo size={52} /></div>
 
         <p className={styles.brand}>{brand.groupName.toUpperCase()}</p>
-        <h1>Accounting Portal</h1>
+        <h1>{brand.appName}</h1>
         <p className={styles.subtitle}>
           Sign in to manage your business finances.
         </p>

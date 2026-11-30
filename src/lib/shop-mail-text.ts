@@ -56,9 +56,9 @@ export function orderMail(status: "REQUESTED" | "CONFIRMED" | "COMPLETED" | "CAN
   };
 }
 
-export function ownerAlert(o: { orderNo: string; name: string; country: string; items: number; lines: number }): MailText {
+export function ownerAlert(o: { orderNo: string; name: string; country: string; items: number; lines: number; appName: string }): MailText {
   return {
     subject: `New website order ${o.orderNo}`,
-    text: `${o.name} from ${o.country} placed order ${o.orderNo}: ${o.lines} item(s), ${inr(o.items)}. Open Online orders in the accounting app to reply.`,
+    text: `${o.name} from ${o.country} placed order ${o.orderNo}: ${o.lines} item(s), ${inr(o.items)}. Open Online orders in ${o.appName} to reply.`,
   };
 }

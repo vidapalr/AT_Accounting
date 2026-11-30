@@ -420,3 +420,10 @@ From AT_Accounting_Workflow_Review.md, all P1/P2 items:
 - PO-01/PO-02 `purchase_headers.purchase_order_id`, statuses PART_RECEIVED/CLOSED, status follows posted receipts; division predicate on every mutation (105).
 - BI-01 `reports/metric-defs.ts` (pure, tested) + `reports/sales-metrics.ts`: one metric set for Insights and the assistant; stock alerts per location including sold out.
 - ESLint: 0 errors; `npm run lint` in CI. Helpers: `daysAgoInIndia`, `requestTimeMs` (format.ts), `cumulative` (running-total.ts).
+
+## Product renamed to AbhiCore (30 Nov 2026; migration 107)
+
+- Owner's decision: the product is called **AbhiCore** (was AT Accounting / Abhiram Group Accounting). Web addresses, repository and folder names are unchanged for now; the owner will change URLs later.
+- `src/lib/product.ts` holds the product name. `brandFrom()` uses it when a company has not set "Name of this app", so the top bar, login screen, phone home-screen name, exports and authenticator app say AbhiCore. A company that sets its own app name (white-label) still sees its own.
+- Login heading now shows the app name instead of "Accounting Portal". The owner's new-order email says "Open Online orders in AbhiCore".
+- Migration 107 replaces the old default app-name setting with AbhiCore; a custom name is left alone. Tests: `tests/product-name.test.mjs`, updated `tests/shop-mail-text.test.mjs`.

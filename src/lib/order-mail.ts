@@ -22,10 +22,11 @@ export async function emailOrderStatus(orderId: number, status: Status): Promise
     const o = rows[0];
     if (!o) return;
     const info = { orderNo: String(o.order_no), name: String(o.customer_name), items: Number(o.items_total), shipping: Number(o.shipping_charge ?? 0), country: String(o.country), note: o.staff_note ? String(o.staff_note) : null };
-    if (o.to_email) await sendMail(String(o.to_email), orderMail(status, info, await loadBrand(Number(o.legal_business_id))));
+    const brand = await loadBrand(Number(o.legal_business_id));
+    if (o.to_email) await sendMail(String(o.to_email), orderMail(status, info, brand));
     const owner = (process.env.SHOP_NOTIFY_EMAIL ?? "").trim();
     if (status === "REQUESTED" && owner) {
-      await sendMail(owner, ownerAlert({ orderNo: info.orderNo, name: info.name, country: info.country, items: info.items, lines: Number(o.line_count) }));
+      await sendMail(owner, ownerAlert({ orderNo: info.orderNo, name: info.name, country: info.country, items: info.items, lines: Number(o.line_count), appName: brand.appName }));
     }
   } catch (error) {
     console.error("Order email failed:", (error as Error).message);

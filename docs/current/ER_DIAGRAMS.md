@@ -220,6 +220,7 @@ erDiagram
   acct_stock_finds
   acct_serials
   acct_approval_requests
+  acct_stock_transfer_shortages
   acct_branches |o..o{ acct_inventory_locations : "legal_business_id,division_id,branch_id"
   acct_legal_businesses |o..o{ acct_inventory_locations : "legal_business_id"
   acct_app_users |o..o{ acct_inventory_locations : "created_by"
@@ -330,6 +331,13 @@ erDiagram
   acct_attendance
   acct_employee_documents
   acct_attendance_unmatched
+  acct_letter_sends
+  acct_personal_loans
+  acct_personal_investments
+  acct_personal_entries
+  acct_bank_reconcile_ticks
+  acct_bank_reconcile_checks
+  acct_ai_drafts
   acct_branches |o..o{ acct_advances : "legal_business_id,division_id,branch_id"
   acct_legal_businesses |o..o{ acct_advances : "legal_business_id"
   acct_app_users |o..o{ acct_advances : "created_by"
@@ -386,6 +394,7 @@ erDiagram
   acct_legal_businesses |o..o{ acct_attendance : "legal_business_id"
   acct_legal_businesses |o..o{ acct_employee_documents : "legal_business_id"
   acct_legal_businesses |o..o{ acct_attendance_unmatched : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_letter_sends : "legal_business_id"
 ```
 
 ## Foreign-key evidence
@@ -584,6 +593,7 @@ erDiagram
 | acct_statutory_login_views | legal_business_id | acct_legal_businesses | id | [migrations/091_staff_attendance_statutory.sql](../../migrations/091_staff_attendance_statutory.sql) |
 | acct_employee_documents | legal_business_id | acct_legal_businesses | id | [migrations/093_staff_folder_and_papers.sql](../../migrations/093_staff_folder_and_papers.sql) |
 | acct_attendance_unmatched | legal_business_id | acct_legal_businesses | id | [migrations/094_attendance_unmatched.sql](../../migrations/094_attendance_unmatched.sql) |
+| acct_letter_sends | legal_business_id | acct_legal_businesses | id | [migrations/096_letter_sends.sql](../../migrations/096_letter_sends.sql) |
 
 ## Logical relationships requiring application enforcement
 
