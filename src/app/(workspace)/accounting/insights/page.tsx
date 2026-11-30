@@ -10,6 +10,9 @@ import { ACCOUNT } from "@/lib/ledger/posting-rules";
 import BarChart from "@/components/BarChart";
 import PieChart from "@/components/PieChart";
 import { salesInsights } from "@/lib/reports/breakdowns";
+import { salesMetrics, stockAlertsByPlace } from "@/lib/reports/sales-metrics";
+import { changePct, METRIC_WORDS, periodLabel, previousPeriod } from "@/lib/reports/metric-defs";
+import { Notice, StatTile } from "@/components/ui";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -24,6 +27,7 @@ const day = (v: unknown): string => {
 };
 const rs = (n: unknown) => `₹${Math.round(Number(n ?? 0)).toLocaleString("en-IN")}`;
 const q = (n: unknown) => { const v = Number(n ?? 0); return Number.isInteger(v) ? String(v) : v.toFixed(1); };
+const item2 = (name: string, reason: string) => `${reason === "OUT" ? "Sold out: " : reason === "LOW" ? "Low: " : ""}${name}`;
 const item = (r: Row) => `${r.product_name}${r.size_label || r.color_name ? ` (${[r.size_label, r.color_name].filter(Boolean).join(", ")})` : ""}`;
 
 function Table({ heads, rows, empty }: { heads: string[]; rows: React.ReactNode[][]; empty: string }) {
@@ -58,14 +62,11 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
   start.setUTCDate(start.getUTCDate() - period.days + 1);
   const si = await salesInsights(db, businessId, start.toISOString().slice(0, 10), today);
 
-  const [[wk]] = await db.execute<Row[]>(
-    `SELECT COALESCE(SUM(CASE WHEN invoice_date > ${T} - INTERVAL 7 DAY THEN grand_total END), 0) AS this_week,
-            COALESCE(SUM(CASE WHEN invoice_date <= ${T} - INTERVAL 7 DAY AND invoice_date > ${T} - INTERVAL 14 DAY THEN grand_total END), 0) AS last_week,
-            COALESCE(SUM(CASE WHEN invoice_date > ${T} - INTERVAL 7 DAY THEN 1 END), 0) AS bills_this,
-            COALESCE(SUM(CASE WHEN invoice_date <= ${T} - INTERVAL 7 DAY AND invoice_date > ${T} - INTERVAL 14 DAY THEN 1 END), 0) AS bills_last
-       FROM acct_sales_headers WHERE legal_business_id = ? AND status = 'POSTED'`,
-    [businessId]
-  );
+  const from = start.toISOString().slice(0, 10);
+  const before = previousPeriod(from, today);
+  const [m, prev] = await Promise.all([salesMetrics(db, businessId, from, today), salesMetrics(db, businessId, before.from, before.to)]);
+  const label = periodLabel(from, today);
+  const paise = (v: bigint) => rs(Number(v) / 100);
 
   const [best] = await db.execute<Row[]>(
     `SELECT p.product_name, v.size_label, v.color_name, SUM(l.quantity) AS sold, SUM(l.line_total) AS amount
@@ -73,17 +74,17 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
        JOIN acct_sales_headers h ON h.id = l.sale_id AND h.legal_business_id = l.legal_business_id
        JOIN acct_product_variants v ON v.id = l.variant_id
        JOIN acct_products p ON p.id = v.product_id
-      WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.invoice_date > ${T} - INTERVAL 7 DAY
-      GROUP BY l.variant_id, p.product_name, v.size_label, v.color_name ORDER BY sold DESC LIMIT 5`,
-    [businessId]
+      WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.invoice_date BETWEEN ? AND ?
+      GROUP BY l.variant_id, p.product_name, v.size_label, v.color_name ORDER BY sold DESC LIMIT 10`,
+    [businessId, from, today]
   );
 
   const [branches] = await db.execute<Row[]>(
     `SELECT b.branch_name, COUNT(*) AS bills, SUM(h.grand_total) AS total
        FROM acct_sales_headers h JOIN acct_branches b ON b.id = h.branch_id AND b.legal_business_id = h.legal_business_id
-      WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.invoice_date > ${T} - INTERVAL 30 DAY
+      WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.invoice_date BETWEEN ? AND ?
       GROUP BY h.branch_id, b.branch_name ORDER BY total DESC`,
-    [businessId]
+    [businessId, from, today]
   );
 
   const [owing] = await db.execute<Row[]>(
@@ -132,12 +133,7 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
       WHERE v.legal_business_id = ? AND s.onhand > 0`,
     [businessId, businessId, businessId]
   );
-  const runningOut = stock
-    .filter((r) => Number(r.sold30) > 0)
-    .map((r) => ({ r, days: Number(r.onhand) / (Number(r.sold30) / 30) }))
-    .filter((x) => x.days <= 14 || Number(x.r.onhand) <= limit)
-    .sort((a, b) => a.days - b.days)
-    .slice(0, 10);
+  const alerts = (await stockAlertsByPlace(db, businessId, from, today, period.days, limit)).slice(0, 20);
   const cutoff = new Date(`${today}T00:00:00Z`);
   cutoff.setUTCDate(cutoff.getUTCDate() - 60);
   const cutoffText = cutoff.toISOString().slice(0, 10);
@@ -151,28 +147,43 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
   const recv = byCode(ACCOUNT.RECEIVABLES) ? Number(byCode(ACCOUNT.RECEIVABLES)!.debit - byCode(ACCOUNT.RECEIVABLES)!.credit) / 100 : 0;
   const pay = byCode(ACCOUNT.PAYABLES) ? Number(byCode(ACCOUNT.PAYABLES)!.credit - byCode(ACCOUNT.PAYABLES)!.debit) / 100 : 0;
 
-  const thisWeek = Number(wk.this_week);
-  const lastWeek = Number(wk.last_week);
-  const change = lastWeek > 0 ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100) : null;
+  const change = changePct(m.netBilled, prev.netBilled);
+  const tiles: [keyof typeof METRIC_WORDS, string][] = [
+    ["billed", `${paise(m.billed)}`], ["returns", paise(m.returns)], ["netBilled", paise(m.netBilled)], ["cashCollected", paise(m.cashCollected)],
+    ["netSales", paise(m.netSales)], ["cogs", paise(m.cogs)], ["grossMargin", `${paise(m.grossMargin)}${m.marginPct === null ? "" : ` (${m.marginPct}%)`}`],
+  ];
 
   return (
     <div style={{ maxWidth: 980 }}>
       <h1>Insights</h1>
       <p style={muted}>
         Plain answers from the bills, stock and books you already keep. Nothing here can change anything.
-        Sales are the bill totals. Profit figures are on <Link href="/accounting/reports">Profit and balance sheet</Link>.
+        Every figure on this page is for the period you choose. Profit in full is on <Link href="/accounting/reports">Profit and balance sheet</Link>.
       </p>
+      <nav aria-label="Period" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+        {PERIODS.map((p) => (
+          <Link key={p.days} href={`/accounting/insights?days=${p.days}`} className={p.days === period.days ? "btn-link btn-link-primary" : "btn-link"} aria-current={p.days === period.days ? "page" : undefined}>{p.label}</Link>
+        ))}
+      </nav>
 
       <section style={box}>
-        <h2 style={{ marginTop: 0 }}>Sales and products</h2>
-        <nav aria-label="Period" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-          {PERIODS.map((p) => (
-            <Link key={p.days} href={`/accounting/insights?days=${p.days}`} className={p.days === period.days ? "btn-link btn-link-primary" : "btn-link"} aria-current={p.days === period.days ? "page" : undefined}>{p.label}</Link>
-          ))}
-        </nav>
-        <p style={{ fontSize: 18 }}>
-          {period.label}: <strong>{rs(si.amount)}</strong> from {si.bills} bills · average bill <strong>{rs(si.average)}</strong> · {si.customers} named {si.customers === 1 ? "customer" : "customers"}.
+        <h2 style={{ marginTop: 0 }}>Sales figures, {label}</h2>
+        <p style={muted}>
+          {m.bills} bills · average bill {paise(m.averageBill)}.
+          {change !== null && <> Net billed is <strong style={{ color: change >= 0 ? "#166534" : "#b91c1c" }}>{change >= 0 ? "up" : "down"} {Math.abs(change)}%</strong> on {periodLabel(before.from, before.to)} ({paise(prev.netBilled)}).</>}
         </p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+          {tiles.map(([k, v]) => <StatTile key={k} label={METRIC_WORDS[k].name} value={v} note={METRIC_WORDS[k].meaning} />)}
+        </div>
+        {m.notInBooks > 0 && (
+          <Notice tone="warn">
+            {m.notInBooks} {m.notInBooks === 1 ? "bill" : "bills"} of this period ({paise(m.notInBooksAmount)}) {m.notInBooks === 1 ? "is" : "are"} not in the books yet, so Net sales and Gross margin leave {m.notInBooks === 1 ? "it" : "them"} out. See <Link href="/accounting/health">Accounting health</Link>.
+          </Notice>
+        )}
+      </section>
+
+      <section style={box}>
+        <h2 style={{ marginTop: 0 }}>Sales and products, {label}</h2>
         <div style={{ display: "grid", gap: 24, gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", margin: "12px 0" }}>
           <PieChart title="Sales by kind of product" parts={si.byCategory} note="Without GST." />
           <PieChart title="New and returning customers" parts={si.customerMix} money={false} note="Named customers with a bill in the period. Returning = bought before this period too." />
@@ -196,17 +207,13 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
       </section>
 
       <section style={box}>
-        <h2 style={{ marginTop: 0 }}>This week</h2>
-        <p style={{ fontSize: 18 }}>
-          Last 7 days: <strong>{rs(thisWeek)}</strong> from {Number(wk.bills_this)} bills.
-          {" "}Week before: {rs(lastWeek)} from {Number(wk.bills_last)} bills.
-          {change !== null && <> That is <strong style={{ color: change >= 0 ? "#166534" : "#b91c1c" }}>{change >= 0 ? "up" : "down"} {Math.abs(change)}%</strong>.</>}
-        </p>
-        <h3>Best sellers this week</h3>
-        <Table heads={["Item", "Sold", "Amount"]} empty="No sales in the last 7 days."
+        <h2 style={{ marginTop: 0 }}>Best sellers and branches, {label}</h2>
+        <h3>Best sellers</h3>
+        <Table heads={["Item", "Sold", "Amount"]} empty="No sales in this period."
           rows={best.map((r) => [item(r), q(r.sold), rs(r.amount)])} />
-        <h3>Each branch, last 30 days</h3>
-        <Table heads={["Branch", "Bills", "Sales"]} empty="No sales in the last 30 days."
+        <h3>Each branch</h3>
+        <p style={muted}>Bill totals as printed (with GST).</p>
+        <Table heads={["Branch", "Bills", "Billed"]} empty="No sales in this period."
           rows={branches.map((r) => [String(r.branch_name), String(r.bills), rs(r.total)])} />
       </section>
 
@@ -223,11 +230,11 @@ async function Content({ searchParams }: { searchParams: Promise<{ days?: string
 
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Stock</h2>
-        <h3>About to run out</h3>
-        <p style={muted}>Items that sell and will be gone within about 2 weeks at the current pace, or are at {limit} or fewer.</p>
-        <Table heads={["Item", "In stock", "Sold in 30 days", "Lasts about"]} empty="Nothing is about to run out."
-          rows={runningOut.map(({ r, days }) => [item(r), q(r.onhand), q(r.sold30), `${Math.max(1, Math.round(days))} days`])} />
-        <h3>Slow movers (in stock, not sold for 60 days)</h3>
+        <h3>Sold out, low or about to run out, at each place</h3>
+        <p style={muted}>Each shop and store counted on its own, so stock in one place does not hide an empty shelf in another. Low means {limit} or fewer; about to run out means gone within about 2 weeks at this period&apos;s pace.</p>
+        <Table heads={["Item", "Place", "In stock", "Sold in the period", "Lasts about"]} empty="Nothing is sold out, low or about to run out."
+          rows={alerts.map((a) => [item2(a.item, a.reason), a.place, q(a.onhand), q(a.sold), a.reason === "OUT" ? "sold out" : a.lastsDays === null ? "not selling" : `${Math.max(1, Math.round(a.lastsDays))} days`])} />
+        <h3>Slow movers (in stock across all places, not sold for 60 days)</h3>
         <p style={muted}>Most money tied up first. Think of an offer, or a bundle with a fast seller.</p>
         <Table heads={["Item", "In stock", "Cost tied up", "Last sold"]} empty="Everything in stock has sold recently."
           rows={slow.map((r) => [item(r), q(r.onhand), rs(r.value), r.last_sale ? day(r.last_sale) : "never"])} />

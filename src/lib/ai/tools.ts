@@ -8,6 +8,8 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { getProfitReport } from "@/lib/reports/report-data";
 import { expensesByAccount, paymentsByMethod, salesInsights } from "@/lib/reports/breakdowns";
+import { salesMetrics } from "@/lib/reports/sales-metrics";
+import { METRIC_WORDS, periodLabel } from "@/lib/reports/metric-defs";
 import { toNumber } from "@/lib/reports/money";
 import { loadSupplierBalances } from "@/lib/supplier-ledger";
 
@@ -48,8 +50,19 @@ export async function runTool(db: Pool, businessId: number, name: string, input:
   }
   switch (name) {
     case "sales_and_products": {
-      const s = await salesInsights(db, businessId, String(input.from), String(input.to));
-      return s;
+      // The same figures Insights and the reports show, with their names and meanings, so answers match the screens.
+      const [s, m] = await Promise.all([salesInsights(db, businessId, String(input.from), String(input.to)), salesMetrics(db, businessId, String(input.from), String(input.to))]);
+      const rupees = (v: bigint) => toNumber(v);
+      return {
+        period: periodLabel(String(input.from), String(input.to)),
+        figures: {
+          billed: rupees(m.billed), bills: m.bills, returns: rupees(m.returns), netBilled: rupees(m.netBilled),
+          netSalesInBooks: rupees(m.netSales), costOfGoods: rupees(m.cogs), grossMargin: rupees(m.grossMargin), marginPct: m.marginPct,
+          cashCollected: rupees(m.cashCollected), billsNotInBooksYet: m.notInBooks,
+        },
+        meanings: Object.fromEntries(Object.entries(METRIC_WORDS).map(([k, w]) => [k, `${w.name}: ${w.meaning}`])),
+        details: s,
+      };
     }
     case "profit": {
       const scopes = await getProfitReport(db, businessId, String(input.from), String(input.to));
