@@ -12,7 +12,7 @@ import { aadhaarLast4, folderOf, isPaperKind, paperLabel } from "@/lib/staff-pap
 import { loadStaffLetter, type LetterQuery } from "@/lib/staff-letter-data";
 import { paperToPdf } from "@/lib/paper-pdf";
 import { letterPackToPdf } from "@/lib/letter-pack-pdf";
-import { sendStaffPaper } from "@/lib/letter-send";
+import { makeAcceptedCopy, sendStaffPaper } from "@/lib/letter-send";
 import { getBrand } from "@/lib/brand";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -224,4 +224,18 @@ export async function sendStaffPaperAction(form: FormData): Promise<void> {
   const words = [r.whatsapp.text, r.email?.text].filter(Boolean).join(" ");
   revalidatePath(back);
   redirect(`${back}?tab=papers&${r.whatsapp.ok ? "saved" : "error"}=${encodeURIComponent(words.slice(0, 400))}`);
+}
+
+/** Make again the accepted copy of a letter whose copy could not be made when the person accepted it. */
+export async function remakeAcceptedCopyAction(form: FormData): Promise<void> {
+  const user = await requireAccess("salary");
+  const employeeId = Number(text(form, "employee_id"));
+  const sendId = Number(text(form, "send_id"));
+  const back = `/accounting/salaries/${employeeId}`;
+  if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(sendId) || employeeId <= 0 || sendId <= 0) redirect("/accounting/salaries");
+  const [own] = await db.query<Row[]>(`SELECT id FROM acct_letter_sends WHERE legal_business_id = ? AND id = ? AND employee_id = ?`, [user.legal_business_id, sendId, employeeId]);
+  if (!own[0]) go(back, { tab: "papers", error: "That letter was not found." });
+  const r = await makeAcceptedCopy(user.legal_business_id, sendId);
+  revalidatePath(back);
+  go(back, r.ok ? { tab: "papers", saved: "The accepted copy is now in the folder." } : { tab: "papers", error: r.error ?? "The accepted copy could not be made." });
 }

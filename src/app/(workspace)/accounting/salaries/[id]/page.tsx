@@ -12,8 +12,8 @@ import { saveStaffDetailsAction } from "@/lib/salary-actions";
 import { loadComponents, loadCtcOptions, loadPayrollSettings } from "@/lib/payroll/data";
 import { ctcFromGross, grossFromCtc, monthlyGrossFor, type Ctc } from "@/lib/payroll/ctc";
 import { ctcForEmployee, defaultLetterType } from "@/lib/staff-letter-data";
-import { addStaffPaperAction, removeStaffPaperAction, saveAadhaarAction, sendStaffPaperAction } from "@/lib/staff-paper-actions";
-import { letterSendStatus } from "@/lib/letter-send";
+import { addStaffPaperAction, removeStaffPaperAction, saveAadhaarAction, sendStaffPaperAction, remakeAcceptedCopyAction } from "@/lib/staff-paper-actions";
+import { letterSendStatus, type LetterSendState } from "@/lib/letter-send";
 import { staffAdvances } from "@/lib/staff-advance-data";
 import ConfirmButton from "@/components/ConfirmButton";
 import { Badge, Notice, StatTile, Tabs } from "@/components/ui";
@@ -111,7 +111,7 @@ async function Content({ params, searchParams }: Props) {
   );
 
   // Letters sent on WhatsApp and their acceptance, for the badges in the folder.
-  const sends = papersReady ? await letterSendStatus(businessId, Number(id)) : new Map<number, { status: string; at: string; acceptedAt: string; error: string }>();
+  const sends = papersReady ? await letterSendStatus(businessId, Number(id)) : new Map<number, LetterSendState>();
   const toAccept = papers.filter((p) => ACCEPT_KINDS.has(String(p.kind)) && !String(p.label ?? "").includes("(accepted copy)"));
   const acceptedCount = toAccept.filter((p) => sends.get(Number(p.id))?.status === "ACCEPTED").length;
   const waitingCount = toAccept.filter((p) => sends.get(Number(p.id))?.status === "SENT").length;
@@ -391,17 +391,24 @@ async function Content({ params, searchParams }: Props) {
                                 <div style={{ fontWeight: 600, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                                   <a href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">{String(docu.label || paperLabel(String(docu.kind)))}</a>
                                   {isCopy ? <Badge tone="ok">Signed copy</Badge>
-                                    : sent?.status === "ACCEPTED" ? <Badge tone="ok" title={`Accepted on ${sent.acceptedAt}`}>Accepted {sent.acceptedAt.slice(0, 10)}</Badge>
+                                    : sent?.status === "ACCEPTED" ? <><Badge tone="ok" title={`Accepted on ${sent.acceptedAt}`}>Accepted {sent.acceptedAt.slice(0, 10)}</Badge>{sent.copyMissing ? <Badge tone="bad" title={sent.copyError}>Signed copy missing</Badge> : null}</>
                                     : sent?.status === "SENT" ? <Badge tone={askAccept ? "wait" : "info"} title={`Sent ${sent.at}`}>{askAccept ? "Waiting for acceptance" : "Sent"}</Badge>
                                     : sent?.status === "FAILED" ? <Badge tone="bad" title={sent.error}>Not sent</Badge>
                                     : null}
                                 </div>
                                 <div style={{ color: "#64748b", fontSize: 13 }}>
-                                  {[paperLabel(String(docu.kind)), `kept ${String(docu.on_date)}`, sent?.status === "SENT" ? `sent ${sent.at}` : "", sent?.status === "FAILED" ? sent.error : ""].filter(Boolean).join(" · ")}
+                                  {[paperLabel(String(docu.kind)), `kept ${String(docu.on_date)}`, sent?.status === "SENT" ? `sent ${sent.at}` : "", sent?.status === "FAILED" ? sent.error : "", sent?.copyMissing ? `signed copy not made${sent.copyError ? `: ${sent.copyError}` : ""}` : ""].filter(Boolean).join(" · ")}
                                 </div>
                               </div>
                               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                                 <a className="btn-link" href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">View</a>
+                                {sent?.copyMissing ? (
+                                  <form action={remakeAcceptedCopyAction}>
+                                    <input type="hidden" name="employee_id" value={String(e.id)} />
+                                    <input type="hidden" name="send_id" value={String(sent.sendId)} />
+                                    <button className="btn-link btn-link-primary" type="submit">Make the signed copy</button>
+                                  </form>
+                                ) : null}
                                 {folder === "OFFICIAL" && isPdf && !isCopy && sent?.status !== "ACCEPTED" ? (
                                   <form action={sendStaffPaperAction}>
                                     <input type="hidden" name="employee_id" value={String(e.id)} />

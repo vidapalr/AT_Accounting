@@ -3,7 +3,7 @@ import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { db } from "@/lib/db";
-import { isMissingTable } from "@/lib/db-errors";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { ageAt, computePayslip, daysIn, defaultPaidDays, DEFAULT_SETTINGS, fyStartOf, type PayComponent, type PayrollSettings, type Payslip, type PayslipInput } from "./engine";
 import { ESI_DEFAULTS, PF_DEFAULTS, PT_PRESETS, parsePtSlabs } from "./rules";
 import { openAdvances } from "@/lib/staff-advance-recovery";
@@ -249,16 +249,25 @@ export async function employeesForPay(businessId: number, month: string, conn: Q
 
 /**
  * Works out (or refreshes) draft payslips for a month from the attendance register. A payslip that is
- * already paid is never touched, and days or an advance someone corrected on a draft are kept.
+ * already paid is never touched, and days or an advance someone typed in on a draft (days_set_by_hand /
+ * advance_set_by_hand) are kept; days worked out from attendance are refreshed.
  * Used by the Payroll screen and by the monthly job that runs on its own.
  */
 export async function preparePayslips(businessId: number, month: string, userId: number, conn: Q = db): Promise<number> {
   const settings = await loadPayrollSettings(businessId, conn);
   const components = await loadComponents(businessId, conn);
+  // Only a figure someone typed in by hand is kept; everything else is worked out again from attendance.
+  // Before migration 106 there is no way to tell, so every draft figure is kept (the old behaviour).
   const [done] = await conn.query<Row[]>(
-    `SELECT employee_id, status, paid_days, advance_deducted FROM acct_payslips WHERE legal_business_id = ? AND salary_month = ?`,
+    `SELECT employee_id, status, paid_days, advance_deducted, days_set_by_hand, advance_set_by_hand FROM acct_payslips WHERE legal_business_id = ? AND salary_month = ?`,
     [businessId, month]
-  );
+  ).catch(async (e) => {
+    if (!isMissingColumn(e)) throw e;
+    return conn.query<Row[]>(
+      `SELECT employee_id, status, paid_days, advance_deducted, 1 AS days_set_by_hand, 1 AS advance_set_by_hand FROM acct_payslips WHERE legal_business_id = ? AND salary_month = ?`,
+      [businessId, month]
+    );
+  });
   const existing = new Map(done.map((d) => [Number(d.employee_id), d]));
   const [paidOld] = await conn.query<Row[]>(
     `SELECT employee_id FROM acct_salary_payments WHERE legal_business_id = ? AND salary_month = ?`,
@@ -271,7 +280,8 @@ export async function preparePayslips(businessId: number, month: string, userId:
     if (prev?.status === "PAID" || (paidBefore.has(Number(e.id)) && !prev)) continue;
     const { input, slip } = await buildPayslip(conn, businessId, e, month, {
       settings, components,
-      ...(prev ? { paidDays: Number(prev.paid_days), advance: toPaise(prev.advance_deducted) } : {}),
+      ...(prev && Number(prev.days_set_by_hand) === 1 ? { paidDays: Number(prev.paid_days) } : {}),
+      ...(prev && Number(prev.advance_set_by_hand) === 1 ? { advance: toPaise(prev.advance_deducted) } : {}),
     });
     await saveDraftPayslip(conn, businessId, Number(e.id), month, input, slip, userId);
     count++;

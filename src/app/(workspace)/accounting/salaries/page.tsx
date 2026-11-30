@@ -4,7 +4,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { prettyPhone } from "@/lib/customer-phone";
-import { isMissingColumn } from "@/lib/db-errors";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { addEmployeeAction } from "@/lib/salary-actions";
 import EmploymentPayFields from "@/components/EmploymentPayFields";
 import Link from "next/link";
@@ -87,6 +87,19 @@ async function SalariesContent({ searchParams }: Props) {
   const paid = people.reduce((s, p) => s + Number(p.paid_amount ?? 0), 0);
   const waiting = active.filter((p) => p.paid_amount === null).length;
 
+  // Letters accepted on WhatsApp whose signed copy could not be kept (review HR-04): HR makes them again.
+  let copyMissing: Row[] = [];
+  try {
+    [copyMissing] = await db.execute<Row[]>(
+      `SELECT DISTINCT s.employee_id, e.full_name FROM acct_letter_sends s
+         JOIN acct_employees e ON e.id = s.employee_id AND e.legal_business_id = s.legal_business_id
+        WHERE s.legal_business_id = ? AND s.status = 'ACCEPTED' AND s.accepted_document_id IS NULL ORDER BY e.full_name`,
+      [businessId]
+    );
+  } catch (error) {
+    if (!isMissingTable(error)) throw error;
+  }
+
   const typeWords: Record<string, string> = { FULL_TIME: "Full time", PART_TIME: "Part time", DAILY_WAGE: "Daily wage", HOURLY: "Hourly" };
 
   return (
@@ -104,6 +117,13 @@ async function SalariesContent({ searchParams }: Props) {
       />
       {query.saved && <Notice tone="ok">{query.saved.slice(0, 300)}</Notice>}
       {query.error && <Notice tone="error">{query.error.slice(0, 300)}</Notice>}
+      {copyMissing.length > 0 && (
+        <Notice tone="warn">
+          Accepted letters without a signed copy in the folder:{" "}
+          {copyMissing.map((c, i) => <span key={String(c.employee_id)}>{i ? ", " : ""}<Link href={`/accounting/salaries/${c.employee_id}?tab=papers`}>{String(c.full_name)}</Link></span>)}.
+          Open each person and press Make the signed copy.
+        </Notice>
+      )}
 
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", margin: "12px 0" }}>
         <Link className="btn-link" href={`/accounting/salaries?month=${shiftMonth(month, -1)}`}>← {monthLabel(shiftMonth(month, -1))}</Link>

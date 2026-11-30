@@ -90,6 +90,7 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "103_ai_draft_outcome", table: "acct_ai_drafts", column: "result_link" },
   { file: "104_transfer_shortages", table: "acct_stock_transfer_shortages" },
   { file: "105_purchase_order_receipts", table: "acct_purchase_headers", column: "purchase_order_id" },
+  { file: "106_payslip_overrides_and_accepted_copies", table: "acct_payslips", column: "days_set_by_hand" },
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
   { file: "084_letter_templates", table: "acct_letter_templates" },

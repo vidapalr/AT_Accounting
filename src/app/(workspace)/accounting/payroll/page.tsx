@@ -110,6 +110,7 @@ async function Content({ searchParams }: Props) {
                       <td style={cell}>
                         {draft ? <input name="paid_days" form={`upd-${s.id}`} defaultValue={String(Number(s.paid_days))} inputMode="decimal" style={{ ...field, width: 70 }} aria-label="Days paid" /> : Number(s.paid_days)}
                         <span style={muted}> / {Number(s.days_in_month)}</span>
+                        {draft && Number(s.days_set_by_hand) === 1 ? <div style={muted}>typed in, kept</div> : null}
                       </td>
                       <td style={num}>{inr(s.gross)}</td>
                       <td style={num}>{inr(s.emp_pf)}</td>

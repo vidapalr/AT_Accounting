@@ -11,7 +11,7 @@ import { QuickExpenseError, recordExpensePayment, recordQuickExpense } from "@/l
 import { takeBackAdvance } from "@/lib/staff-advance-recovery";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { todayInIndia } from "@/lib/format";
-import { advanceOwed, buildPayslip, employeesForPay, preparePayslips, loadComponents, loadPayrollSettings, payslipColumns, rupeesText, saveDraftPayslip, toPaise, type EmployeeForPay } from "@/lib/payroll/data";
+import { advanceOwed, buildPayslip, employeesForPay, preparePayslips, rupeesText, saveDraftPayslip, toPaise, type EmployeeForPay } from "@/lib/payroll/data";
 import { parsePtSlabs, PT_PRESETS } from "@/lib/payroll/rules";
 
 const RUN = "/accounting/payroll";
@@ -52,6 +52,12 @@ export async function updatePayslipAction(form: FormData): Promise<void> {
   if (!e) go(RUN, { month, error: "That person is not on the list for this month." });
   const { input, slip } = await buildPayslip(db, biz, e, month, { paidDays: days, advance: toPaise(advanceText) });
   await saveDraftPayslip(db, biz, Number(e.id), month, input, slip, user.id);
+  // A figure that differs from what attendance and the advance plan give is kept when the month is worked out again.
+  const auto = await buildPayslip(db, biz, e, month);
+  await db.query(
+    `UPDATE acct_payslips SET days_set_by_hand = ?, advance_set_by_hand = ? WHERE legal_business_id = ? AND id = ? AND status = 'DRAFT'`,
+    [auto.input.paidDays === input.paidDays ? 0 : 1, auto.slip.employee.advance === slip.employee.advance ? 0 : 1, biz, id]
+  ).catch((err) => { if (!isMissingColumn(err)) throw err; });
   revalidatePath(RUN);
   go(RUN, { month, saved: `${e.full_name}: payslip updated. Pay ₹${rupeesText(slip.net)}.` });
 }
@@ -71,6 +77,7 @@ export async function removePayslipDraftAction(form: FormData): Promise<void> {
  *    clears advances; PF, ESI, PT and TDS stay owing until they are paid to the government (Statutory dues);
  *  - an EMPLOYER_CONTRIBUTION expense for the employer's PF, pension, EDLI, admin and ESI share (owing);
  *  - the monthly salary record, so earlier pages, letters and pay slips keep working.
+ *  The amounts paid are the ones saved on the draft that was checked (review HR-02), not worked out again.
  */
 export async function payPayslipsAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
@@ -86,8 +93,6 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"];
   if (!allowed.includes(how)) go(RUN, { month, error: kind === "CASH" ? "A cash drawer pays in cash." : "A bank pays by UPI, bank transfer or cheque." });
 
-  const settings = await loadPayrollSettings(biz);
-  const components = await loadComponents(biz);
   const paidNames: string[] = [];
   const problems: string[] = [];
 
@@ -107,12 +112,16 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       const [old] = await conn.query<Row[]>(`SELECT id FROM acct_salary_payments WHERE legal_business_id = ? AND employee_id = ? AND salary_month = ?`, [biz, Number(e.id), month]);
       if (old.length) throw new QuickExpenseError(`${e.full_name} was already paid for this month`);
 
-      // Work it out again now, inside the transaction, with the days and advance on the draft.
-      const owed = await advanceOwed(conn, biz, Number(e.id));
-      const wanted = toPaise(p.advance_deducted);
-      const { input, slip } = await buildPayslip(conn, biz, e, month, {
-        settings, components, paidDays: Number(p.paid_days), advance: wanted > owed ? owed : wanted,
-      });
+      // Pay exactly what was checked on the draft (its saved amounts), never a figure worked out again now.
+      // Only the advance is checked again, because it may have been taken back elsewhere since.
+      const P = (k: string) => toPaise(p[k] ?? 0);
+      const slip = {
+        gross: P("gross"), net: P("net_pay"),
+        employee: { pf: P("emp_pf"), esi: P("emp_esi"), pt: P("emp_pt"), tds: P("emp_tds"), advance: P("advance_deducted") },
+        employerCost: P("er_epf") + P("er_eps") + P("er_edli") + P("er_pf_admin") + P("er_esi"),
+      };
+      if (slip.employee.advance > (await advanceOwed(conn, biz, Number(e.id))))
+        throw new QuickExpenseError(`${e.full_name}: the advance to take back is more than is still owed. Correct it on the draft, then pay`);
       if (slip.gross <= 0n) throw new QuickExpenseError(`${e.full_name} has no salary for this month (0 days)`);
       const division = e.division_id === null ? null : Number(e.division_id);
       const branch = e.branch_id === null ? null : Number(e.branch_id);
@@ -144,12 +153,10 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [biz, Number(e.id), month, rupeesText(slip.gross), rupeesText(slip.employee.advance), "Paid through Payroll", salary.id, today, user.id]
       );
-      const c = payslipColumns(input, slip);
       await conn.query(
-        `UPDATE acct_payslips SET ${Object.keys(c).map((k) => `${k} = ?`).join(", ")},
-                status = 'PAID', salary_expense_id = ?, employer_expense_id = ?, paid_on = ?
+        `UPDATE acct_payslips SET status = 'PAID', salary_expense_id = ?, employer_expense_id = ?, paid_on = ?
           WHERE id = ? AND status = 'DRAFT'`,
-        [...Object.values(c), salary.id, employerExpenseId, today, id]
+        [salary.id, employerExpenseId, today, id]
       );
       await conn.query(
         `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
