@@ -67,11 +67,41 @@ export const DEFAULT_LOGOS = {
   print: "/brand/logo-print.png",
 };
 
-/** Links printed as QR codes on bills: only full https addresses, in a fixed order. */
-export function billLinks(brand: Brand): Array<{ label: string; url: string }> {
+/** True for a link that opens Google Maps itself (not a search page or a business-profile share link). */
+export function isMapsLink(u: string): boolean {
+  try {
+    const { protocol, hostname, pathname } = new URL(u);
+    if (protocol !== "https:") return false;
+    if (hostname === "maps.app.goo.gl") return true;
+    if (hostname === "goo.gl" && pathname.startsWith("/maps")) return true;
+    if (/^maps\.google\.[a-z.]+$/.test(hostname)) return true;
+    return /^(www\.)?google\.[a-z.]+$/.test(hostname) && pathname.startsWith("/maps");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where "Find the shop" should open: the saved map link when it is a Google Maps link; otherwise (a Google search
+ * or business-profile link, which opens a web page) a Google Maps search for the shop's name and place, which opens
+ * the Maps app on phones. Empty when no map link is saved.
+ */
+export function mapsTarget(brand: Pick<Brand, "mapLink" | "shopName" | "place">): string {
+  const link = brand.mapLink.trim();
+  if (!link) return ""; // no map link saved: no "Find the shop" code
+  if (isMapsLink(link)) return link;
+  const query = [brand.shopName, brand.place].filter((x) => x && x.trim()).join(", ");
+  return query ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}` : "";
+}
+
+/**
+ * Links printed as QR codes on bills: only full https addresses, in a fixed order. `mapUrl` is the short
+ * address that sends the phone on to the map (a short link makes a QR code that every phone can read).
+ */
+export function billLinks(brand: Brand, mapUrl?: string): Array<{ label: string; url: string }> {
   const ok = (u: string) => /^https:\/\/[^\s"'<>]+$/.test(u);
   return [
-    { label: "Find the shop", url: brand.mapLink },
+    { label: "Find the shop", url: mapsTarget(brand) ? (mapUrl && ok(mapUrl) ? mapUrl : mapsTarget(brand)) : "" },
     { label: "Instagram", url: brand.instagram },
     { label: "Facebook", url: brand.facebook },
     { label: "YouTube", url: brand.youtube },

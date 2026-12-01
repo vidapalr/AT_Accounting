@@ -65,6 +65,7 @@ async function Content({ params }: { params: Promise<{ token: string }> }) {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={brand.logoSmall} alt={`${brand.shopName} logo`} width={64} height={64} />
         <div>
+          {brand.shopName !== brand.groupName ? <div style={{ fontWeight: 700, letterSpacing: 0.5, color: "var(--indigo)" }}>{brand.groupName.toUpperCase()}</div> : null}
           <h1 style={{ fontFamily: "var(--font-display), Georgia, serif", fontWeight: 400, color: "var(--indigo)", margin: 0 }}>{brand.shopName}</h1>
           {brand.tagline ? <div className={styles.muted}>{brand.tagline}</div> : null}
         </div>

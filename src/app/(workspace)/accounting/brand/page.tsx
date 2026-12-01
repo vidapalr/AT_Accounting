@@ -22,7 +22,7 @@ const FIELDS: Array<{ key: keyof typeof BRAND_KEYS; label: string; hint?: string
   { key: "ownerPhone", label: "Owner's phone on invoices", hint: "Printed on invoices and estimates only" },
   { key: "email", label: "Email" },
   { key: "websites", label: "Website addresses" },
-  { key: "mapLink", label: "Map link to the shop", hint: "Google Maps > Share > Copy link (starts with https://). Printed as a QR code on bills" },
+  { key: "mapLink", label: "Map link to the shop", hint: "In the Google Maps app: find your shop > Share > Copy link (starts with https://maps.app.goo.gl/). Printed as a QR code on bills. Any other kind of link opens a Maps search for the shop name and town instead" },
   { key: "instagram", label: "Instagram page", hint: "e.g. https://instagram.com/yourshop (QR code on bills)" },
   { key: "facebook", label: "Facebook page", hint: "e.g. https://facebook.com/yourshop (QR code on bills)" },
   { key: "youtube", label: "YouTube channel", hint: "e.g. https://youtube.com/@yourshop (QR code on bills)" },

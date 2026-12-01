@@ -22,12 +22,14 @@ export default async function DocumentHeader(props: {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={brand.logoPrint} alt={brand.shopName} width={64} height={64} />
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 22, fontWeight: 800, color: "#142c50", letterSpacing: 0.5 }}>{brand.shopName.toUpperCase()}</div>
+          {/* The group's name first, then the shop's (same as the letterhead on vouchers and letters). */}
+          <div style={{ fontSize: 22, fontWeight: 800, color: "#142c50", letterSpacing: 0.5 }}>{brand.groupName.toUpperCase()}</div>
+          {brand.shopName !== brand.groupName ? <div style={{ fontSize: 15, fontWeight: 700, color: "#142c50" }}>{brand.shopName}</div> : null}
           {brand.tagline ? <div style={{ fontSize: 12, fontStyle: "italic", color: "#142c50" }}>{brand.tagline}</div> : null}
           <div style={{ fontSize: 12, color: "#475569" }}>
             {props.shopAddress}{props.shopPhone ? ` · Phone ${props.shopPhone}` : ""}
           </div>
-          {brand.parentLine ? <div style={{ fontSize: 11, color: "#64748b" }}>{brand.parentLine}</div> : null}
+          {brand.parentLine && !brand.parentLine.includes(brand.groupName) ? <div style={{ fontSize: 11, color: "#64748b" }}>{brand.parentLine}</div> : null}
         </div>
         <div style={{ textAlign: "right" }}>
           <div style={{ fontSize: 16, fontWeight: 700, color: "#142c50" }}>{props.title}</div>

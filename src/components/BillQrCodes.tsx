@@ -1,12 +1,15 @@
 import QRCode from "qrcode";
 
 import { billLinks, type Brand } from "@/lib/brand-core";
+import { shopBaseUrl } from "@/lib/shop-url";
 
 /** QR codes at the foot of a bill: shop location, Instagram, Facebook, YouTube (only those set on the Brand page). */
 export default async function BillQrCodes({ brand }: { brand: Brand }) {
-  const links = billLinks(brand);
+  // The map code points at the short /shop/map address, which opens the shop's location in Google Maps.
+  const base = shopBaseUrl();
+  const links = billLinks(brand, base ? `${base}/shop/map` : undefined);
   if (links.length === 0) return null;
-  const codes = await Promise.all(links.map(async (l) => ({ ...l, src: await QRCode.toDataURL(l.url, { margin: 1, width: 160 }) })));
+  const codes = await Promise.all(links.map(async (l) => ({ ...l, src: await QRCode.toDataURL(l.url, { margin: 2, width: 200, errorCorrectionLevel: "M" }) })));
   return (
     <section style={{ marginTop: 18, display: "flex", gap: 18, flexWrap: "wrap", justifyContent: "center", breakInside: "avoid" }} aria-label="Scan to find us">
       {codes.map((c) => (
