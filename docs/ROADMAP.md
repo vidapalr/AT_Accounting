@@ -440,3 +440,13 @@ From AT_Accounting_Workflow_Review.md, all P1/P2 items:
 - `src/lib/size-grid.ts` (pure, tested): list parsing, size order (numbers, then XS..XXL, then the rest), one grid per product, cells to buy (max 60).
 - Purchases: `SizeGridEntry` (shown when the division's trade has `sizeColourGrid`, today footwear) → `gridItemsAction` finds or adds the product and each size/colour in one transaction, then fills one purchase line per box (same cost and selling price). Line quantity and cost are now controlled fields.
 - Stock count: places in a footwear division show one grid per item (sizes across, colours down, books figure under each box); same `counted_<variant>` fields, so saving is unchanged.
+
+## Agent-ready public site (1 Dec 2026; no migration)
+
+Owner asked to make the public front (accounting.abhiraminc.com home, and the shop address) agent-ready. Pure text in `src/lib/agent-ready.ts` (tested), request helpers in `agent-site.ts`:
+- `/robots.txt` (private areas disallowed: staff app, login, API, bills, cart, checkout, accounts; `Content-Signal: search=yes, ai-input=yes, ai-train=no`; Sitemap line), `/sitemap.xml` (public pages + shop products), `/llms.txt`.
+- `/about`, `/contact`, `/terms` (terms = bill terms) with tel:/mailto: links; footer on the home page links them.
+- Home page: canonical, JSON-LD @graph (Organization, Store, WebSite, ItemList of products; sameAs from brand social links and map).
+- Markdown: proxy rewrites `Accept: text/markdown` on `/`, `/about`, `/contact`, `/terms` to `/api/agent-md`.
+- MCP: `/api/mcp` (Streamable HTTP, JSON, stateless, read-only tools get_business_info / search_products / get_product, public shop data only) and `/.well-known/mcp/server-card.json`; WebMCP registers the same tools via `navigator.modelContext.registerTool` on the home page.
+- The shop address allows these paths too (proxy SHOP_ALLOWED).

@@ -6,14 +6,22 @@ import { Suspense } from "react";
 import { getBrand } from "@/lib/brand";
 import { getShopProducts } from "@/lib/shop";
 import styles from "./page.module.css";
+import { homeJsonLd } from "@/lib/agent-ready";
+import { publicSite } from "@/lib/agent-site";
+import { publicMetadata } from "@/lib/public-meta";
+import PublicFooter from "@/components/public/PublicFooter";
+import WebMcpTools from "@/components/public/WebMcpTools";
 
 /** The public front page. Every word and picture comes from the company's brand settings and its shop. */
 export async function generateMetadata(): Promise<Metadata> {
-  const brand = await getBrand();
-  return {
-    title: brand.shopName === brand.groupName ? brand.shopName : `${brand.shopName} | ${brand.groupName}`,
-    description: brand.description || brand.shopName,
-  };
+  return publicMetadata("/");
+}
+
+/** JSON-LD for agents and search engines: the group, the shop, the website and its newest products. */
+async function StructuredData() {
+  const { base, brand, products } = await publicSite();
+  const json = JSON.stringify(homeJsonLd(base, brand, products)).replace(/</g, "\\u003c");
+  return <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: json }} />;
 }
 
 async function Intro() {
@@ -53,13 +61,7 @@ async function Gallery() {
 }
 
 async function Footer() {
-  const brand = await getBrand();
-  return (
-    <footer className={styles.footer}>
-      <p>{brand.shopName}{brand.place ? <> <span>·</span> {brand.place}</> : null}</p>
-      {brand.websites ? <p>{brand.websites}</p> : null}
-    </footer>
-  );
+  return <PublicFooter brand={await getBrand()} />;
 }
 
 export default function Home() {
@@ -68,6 +70,8 @@ export default function Home() {
       <Suspense fallback={null}><Intro /></Suspense>
       <Suspense fallback={null}><Gallery /></Suspense>
       <Suspense fallback={null}><Footer /></Suspense>
+      <Suspense fallback={null}><StructuredData /></Suspense>
+      <WebMcpTools />
     </main>
   );
 }

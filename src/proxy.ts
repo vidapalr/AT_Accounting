@@ -10,11 +10,22 @@ import { appHosts, shopHosts } from "./lib/app-config.ts";
  * Any other address (localhost, preview) is left exactly as it was.
  */
 
-const SHOP_ALLOWED = [/^\/shop(\/|$)/, /^\/api\/shop(\/|$)/, /^\/brand(\/|$)/, /^\/images(\/|$)/, /^\/favicon\.ico$/, /^\/robots\.txt$/, /^\/manifest\.webmanifest$/];
+const SHOP_ALLOWED = [/^\/shop(\/|$)/, /^\/api\/shop(\/|$)/, /^\/brand(\/|$)/, /^\/images(\/|$)/, /^\/favicon\.ico$/, /^\/robots\.txt$/, /^\/manifest\.webmanifest$/,
+  // Public pages and files for search engines and AI agents (agent-ready.ts).
+  /^\/(about|contact|terms)$/, /^\/(sitemap\.xml|llms\.txt)$/, /^\/\.well-known\/mcp\//, /^\/api\/(mcp|agent-md)$/];
+
+/** Public pages that also come as Markdown when an agent asks for Accept: text/markdown. */
+const MARKDOWN_PAGES = new Set(["/", "/about", "/contact", "/terms"]);
 
 export function proxy(request: NextRequest) {
   const host = (request.headers.get("host") ?? "").split(":")[0].toLowerCase();
   const { pathname, search } = request.nextUrl;
+  if (MARKDOWN_PAGES.has(pathname) && (request.headers.get("accept") ?? "").includes("text/markdown")) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/api/agent-md";
+    url.search = `?path=${encodeURIComponent(pathname)}`;
+    return NextResponse.rewrite(url);
+  }
   const shops = shopHosts();
   const apps = appHosts();
 
