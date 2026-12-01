@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import {
   updateProductAction,
+  updateProductVariantAction,
   createProductAction,
   createProductVariantAction,
 } from "@/lib/product-master-actions";
@@ -55,6 +56,10 @@ const messages: Record<string, string> = {
   "product-created": "Product created successfully.",
   "product-edited": "Product details saved. Bills already made keep the old name.",
   "invalid-edit": "Check the name (2 to 180 letters) and try again.",
+  "sku-edited": "SKU saved. Its code and barcode stay the same.",
+  "invalid-sku-edit": "Check the size, colour and unit, then try again.",
+  "duplicate-size-colour": "This product already has that size and colour. Use the existing one.",
+  "unit-locked": "The unit cannot change: this item already has stock movements. Add a new size or colour with the right unit instead.",
   "variant-created": "Product SKU created successfully.",
   "invalid-product": "Check the selected product or product details.",
   "invalid-category": "Select an active product category.",
@@ -487,6 +492,7 @@ async function ProductMasterContent({
                   "Barcode",
                   "Unit",
                   "Status",
+                  "",
                 ].map((heading) => (
                   <th key={heading} style={cellStyle}>
                     {heading}
@@ -522,12 +528,35 @@ async function ProductMasterContent({
                   <td style={cellStyle}>
                     {v.status}
                   </td>
+                  <td style={cellStyle}>
+                    <details>
+                      <summary style={{ cursor: "pointer", color: "#1d4ed8" }}>Edit</summary>
+                      <form action={updateProductVariantAction} style={{ display: "grid", gap: 6, minWidth: 220, marginTop: 8 }}>
+                        <input type="hidden" name="variant_id" value={v.id} />
+                        <label>{trade.sizeWord}<input name="size_label" defaultValue={v.size_label ?? ""} maxLength={40} style={fieldStyle} /></label>
+                        {trade.colourWord ? <label>{trade.colourWord}<input name="color_name" defaultValue={v.color_name ?? ""} maxLength={80} style={fieldStyle} /></label> : <input type="hidden" name="color_name" value={v.color_name ?? ""} />}
+                        <label>Design code<input name="design_code" defaultValue={v.design_code ?? ""} maxLength={80} style={fieldStyle} /></label>
+                        <label>Unit
+                          <select name="unit_of_measure" defaultValue={v.unit_of_measure} style={fieldStyle}>
+                            <option value="PCS">Pieces</option><option value="SET">Sets</option><option value="METER">Metres</option>
+                          </select>
+                        </label>
+                        <label>Status
+                          <select name="status" defaultValue={v.status} style={fieldStyle}>
+                            <option value="ACTIVE">Selling</option><option value="INACTIVE">Not selling any more</option>
+                          </select>
+                        </label>
+                        <small style={{ color: "#64748b" }}>SKU {v.sku} and its barcode stay the same.</small>
+                        <button type="submit">Save</button>
+                      </form>
+                    </details>
+                  </td>
                 </tr>
               ))}
 
               {variants.length === 0 && (
                 <tr>
-                  <td colSpan={8} style={cellStyle}>
+                  <td colSpan={9} style={cellStyle}>
                     No SKUs registered yet.
                   </td>
                 </tr>

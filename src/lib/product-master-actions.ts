@@ -253,3 +253,64 @@ export async function updateProductAction(form: FormData): Promise<void> {
   }
   go(outcome);
 }
+
+/**
+ * Correct one size / colour (SKU) of a product: its size, colour, design code, unit or whether it is still sold.
+ * The SKU code and barcode stay (they are on labels and bills). The unit can only change while the item has
+ * never moved in stock, and a size / colour the product already has cannot be made twice.
+ */
+export async function updateProductVariantAction(form: FormData): Promise<void> {
+  const user = await requireAccess("products");
+  const divisionId = await getActiveDivisionId(user);
+  const businessId = user.legal_business_id;
+  const variantId = id(field(form, "variant_id"));
+  const size = field(form, "size_label").replace(/\s+/g, " ");
+  const color = field(form, "color_name").replace(/\s+/g, " ");
+  const design = field(form, "design_code");
+  const unit = field(form, "unit_of_measure");
+  const status = field(form, "status") === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+  if (variantId === null || size.length > 40 || color.length > 80 || design.length > 80 || !["PCS", "SET", "METER"].includes(unit)) go("invalid-sku-edit");
+
+  let outcome = "failed";
+  try {
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, product_id, size_label, color_name, design_code, unit_of_measure, status FROM acct_product_variants
+        WHERE id = ? AND legal_business_id = ? AND division_id = ?`,
+      [variantId, businessId, divisionId]
+    );
+    const before = rows[0];
+    if (!before) {
+      outcome = "invalid-sku-edit";
+    } else {
+      const [same] = await db.execute<RowDataPacket[]>(
+        `SELECT id FROM acct_product_variants WHERE legal_business_id = ? AND product_id = ? AND id <> ?
+           AND COALESCE(LOWER(size_label), '') = LOWER(?) AND COALESCE(LOWER(color_name), '') = LOWER(?) LIMIT 1`,
+        [businessId, before.product_id, variantId, size, color]
+      );
+      const [moved] = unit !== before.unit_of_measure
+        ? await db.execute<RowDataPacket[]>(`SELECT id FROM acct_stock_movements WHERE legal_business_id = ? AND variant_id = ? LIMIT 1`, [businessId, variantId])
+        : [[]];
+      if (same.length) outcome = "duplicate-size-colour";
+      else if ((moved as RowDataPacket[]).length) outcome = "unit-locked";
+      else {
+        await db.execute(
+          `UPDATE acct_product_variants SET size_label = ?, color_name = ?, design_code = ?, unit_of_measure = ?, status = ?
+            WHERE id = ? AND legal_business_id = ? AND division_id = ?`,
+          [size || null, color || null, design || null, unit, status, variantId, businessId, divisionId]
+        );
+        await db.execute(
+          `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'SKU_EDITED', 'VARIANT', ?, ?)`,
+          [businessId, user.id, variantId, JSON.stringify({ before, after: { size_label: size || null, color_name: color || null, design_code: design || null, unit_of_measure: unit, status } })]
+        );
+        outcome = "sku-edited";
+      }
+    }
+  } catch (error) {
+    console.error("Edit SKU failed", error);
+  }
+  if (outcome === "sku-edited") {
+    revalidatePath(PAGE);
+    revalidatePath("/shop");
+  }
+  go(outcome);
+}
