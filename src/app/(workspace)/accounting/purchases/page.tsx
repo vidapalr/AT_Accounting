@@ -396,6 +396,7 @@ async function PurchaseContent({ searchParams }: Props) {
         <PurchaseDraftForm
           key={editDraft?.id ?? "new-purchase"}
           words={tradeType === "CLOTHING" ? undefined : { sizeWord: trade.sizeWord, sizeHint: trade.sizeHint, colourWord: trade.colourWord, colourHint: trade.colourHint }}
+          grid={trade.sizeColourGrid}
           suppliers={suppliers.map((supplier) => ({
             id: Number(supplier.id),
             supplier_code: supplier.supplier_code,

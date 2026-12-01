@@ -26,7 +26,7 @@ export const TRADE_LABELS: Record<TradeType, string> = {
 
 export const TRADE_HINTS: Record<TradeType, string> = {
   CLOTHING: "Sizes and colours, lots, barcodes. How the app works today.",
-  FOOTWEAR: "Sizes and colours, with a size-colour grid for buying (coming).",
+  FOOTWEAR: "Sizes and colours, with a size-colour grid for buying and for counting stock.",
   ELECTRONICS: "Models, IMEI or serial number on the bill, warranty (coming).",
   COSMETICS_GROCERY: "Batch, expiry date and MRP on the items that need it (coming).",
   MEDICINE: "Batch, expiry, MRP, strips and tablets, prescription drugs (coming). Retail and wholesale.",

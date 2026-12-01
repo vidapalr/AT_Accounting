@@ -9,7 +9,8 @@ import {
   updatePurchaseDraftAction,
   editReceivedPurchaseAction,
 } from "@/lib/purchase-actions";
-import { quickCreateItemAction } from "@/lib/quick-item-actions";
+import { quickCreateItemAction, type GridResult } from "@/lib/quick-item-actions";
+import SizeGridEntry from "./SizeGridEntry";
 
 import styles from "./purchases.module.css";
 
@@ -74,6 +75,8 @@ type Props = {
   gstOn?: boolean;
   /** Words for New item that follow what the division sells (clothing: Size and Colour). */
   words?: { sizeWord: string; sizeHint: string; colourWord: string | null; colourHint: string };
+  /** The division buys by size and colour (footwear): show the size-colour grid. */
+  grid?: boolean;
 };
 
 const MAX_LINE_COUNT = 100;
@@ -88,6 +91,7 @@ export default function PurchaseDraftForm({
   prefill,
   gstOn = false,
   words = { sizeWord: "Size", sizeHint: "Free / L / 42", colourWord: "Colour", colourHint: "Maroon" },
+  grid = false,
 }: Props) {
   const [lineCount, setLineCount] = useState(
     Math.max(draft?.lines.length ?? prefill?.lines.length ?? 0, 1)
@@ -97,6 +101,9 @@ export default function PurchaseDraftForm({
   const startLine = (i: number) => String(draft?.lines[i]?.variant_id ?? prefill?.lines[i]?.variant_id ?? "");
   const [chosen, setChosen] = useState<string[]>(() => Array.from({ length: MAX_LINE_COUNT }, (_, i) => startLine(i)));
   const [priceText, setPriceText] = useState<string[]>(() => Array.from({ length: MAX_LINE_COUNT }, (_, i) => prices[Number(startLine(i))] ?? ""));
+  // Quantity and cost are kept here so the size-colour grid can fill lines in.
+  const [qtyText, setQtyText] = useState<string[]>(() => Array.from({ length: MAX_LINE_COUNT }, (_, i) => draft?.lines[i]?.quantity ?? prefill?.lines[i]?.quantity ?? ""));
+  const [costText, setCostText] = useState<string[]>(() => Array.from({ length: MAX_LINE_COUNT }, (_, i) => draft?.lines[i]?.unit_cost ?? ""));
   const [newFor, setNewFor] = useState<number | null>(null);
   const [newItem, setNewItem] = useState({ productName: "", categoryId: categories[0]?.id ?? 0, size: "", color: "", unit: "PCS" as "PCS" | "SET" | "METER" });
   const [newError, setNewError] = useState("");
@@ -115,6 +122,20 @@ export default function PurchaseDraftForm({
       setNewFor(null);
       setNewItem((n) => ({ ...n, productName: "", size: "", color: "" }));
     });
+  };
+
+  /** Lines from the size-colour grid go into the empty lines first, then new lines below. */
+  const addGridLines = (lines: Extract<GridResult, { ok: true }>["lines"], cost: string, price: string) => {
+    setSkus((list) => [...list, ...lines.map((l) => l.item).filter((it) => !list.some((x) => x.id === it.id))]);
+    const free: number[] = [];
+    for (let i = 0; i < MAX_LINE_COUNT && free.length < lines.length; i++) if (!chosen[i] && (i >= lineCount || !qtyText[i])) free.push(i);
+    const take = free.slice(0, lines.length);
+    const set = (arr: string[], vals: string[]) => arr.map((v, i) => { const k = take.indexOf(i); return k >= 0 ? vals[k] : v; });
+    setChosen((c) => set(c, lines.map((l) => String(l.item.id))));
+    setQtyText((c) => set(c, lines.map((l) => String(l.qty))));
+    setCostText((c) => set(c, lines.map(() => cost)));
+    setPriceText((c) => set(c, lines.map((l) => price || prices[l.item.id] || "")));
+    setLineCount((n) => Math.min(MAX_LINE_COUNT, Math.max(n, (take[take.length - 1] ?? -1) + 1)));
   };
 
   return (
@@ -250,6 +271,7 @@ export default function PurchaseDraftForm({
         stock moves and the website use it, with the lowest and highest price worked out from the cost (change them any time on Selling prices).
         Leave it empty to keep the item&apos;s current price.
       </p>
+      {grid && categories.length > 0 && <SizeGridEntry categories={categories} words={words} onAdd={addGridLines} />}
       <div className={styles.tableWrap}>
         <table className={styles.itemsTable}>
           <thead>
@@ -267,7 +289,6 @@ export default function PurchaseDraftForm({
           <tbody>
             {Array.from({ length: lineCount }, (_, index) => {
               const saved = draft?.lines[index];
-              const pre = prefill?.lines[index];
 
               return (
                 <tr key={index}>
@@ -337,7 +358,8 @@ export default function PurchaseDraftForm({
                       type="text"
                       inputMode="decimal"
                       placeholder="10"
-                      defaultValue={saved?.quantity ?? pre?.quantity ?? ""}
+                      value={qtyText[index]}
+                      onChange={(e) => setQtyText((c) => c.map((v, i) => (i === index ? e.target.value : v)))}
                       className={styles.control}
                     />
                   </td>
@@ -348,7 +370,8 @@ export default function PurchaseDraftForm({
                       type="text"
                       inputMode="decimal"
                       placeholder="650.00"
-                      defaultValue={saved?.unit_cost ?? ""}
+                      value={costText[index]}
+                      onChange={(e) => setCostText((c) => c.map((v, i) => (i === index ? e.target.value : v)))}
                       className={styles.control}
                     />
                   </td>
@@ -381,11 +404,12 @@ export default function PurchaseDraftForm({
                       <button
                         type="button"
                         className={styles.removeButton}
-                        onClick={() =>
-                          setLineCount((count) =>
-                            Math.max(count - 1, 1)
-                          )
-                        }
+                        onClick={() => {
+                          // Clear the removed line so it comes back empty if added again.
+                          const clear = (c: string[]) => c.map((v, i) => (i === index ? "" : v));
+                          setChosen(clear); setQtyText(clear); setCostText(clear); setPriceText(clear);
+                          setLineCount((count) => Math.max(count - 1, 1));
+                        }}
                         aria-label={`Remove item ${index + 1}`}
                       >
                         Remove

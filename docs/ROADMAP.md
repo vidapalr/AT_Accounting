@@ -434,3 +434,9 @@ From AT_Accounting_Workflow_Review.md, all P1/P2 items:
 - 1.22 Users > Access (`/users/[id]/access`): per feature Hidden / See only / See and change (`acct_user_permissions`, `acct_user_access.custom_access`). `canAccess(who, feature, level)` accepts a role or a user; `requireAccess` needs VIEW for pages and EDIT inside server actions (`next-action` header), refusing with a message back on the page. `SeeOnlyNote` shows on see-only pages. The auditor's role defaults are now VIEW (no changes through actions).
 - 1.23 New customers with a mobile are WhatsApp-agreed; migration backfills customers who never sent STOP.
 - 3.2 Bills are sent on WhatsApp automatically right after a confirmed bill is saved (`after()`, `bill-send.ts`), when the chatbot switch is on and the customer agreed; result shown on the bill screen.
+
+## 3.15 Footwear size-colour grid (1 Dec 2026; no migration)
+
+- `src/lib/size-grid.ts` (pure, tested): list parsing, size order (numbers, then XS..XXL, then the rest), one grid per product, cells to buy (max 60).
+- Purchases: `SizeGridEntry` (shown when the division's trade has `sizeColourGrid`, today footwear) → `gridItemsAction` finds or adds the product and each size/colour in one transaction, then fills one purchase line per box (same cost and selling price). Line quantity and cost are now controlled fields.
+- Stock count: places in a footwear division show one grid per item (sizes across, colours down, books figure under each box); same `counted_<variant>` fields, so saving is unchanged.

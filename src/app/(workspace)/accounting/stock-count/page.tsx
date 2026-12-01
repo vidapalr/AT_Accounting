@@ -1,4 +1,7 @@
 import { Suspense } from "react";
+import { gridsOf } from "@/lib/size-grid";
+import { tradeParts } from "@/lib/trade-types";
+import { divisionTrade } from "@/lib/division-context";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -28,11 +31,13 @@ async function StockCountContent({ searchParams }: Props) {
   const search = (query.q ?? "").trim().slice(0, 60);
 
   const [locations] = await db.execute<Row[]>(
-    `SELECT id, location_name FROM acct_inventory_locations
+    `SELECT id, location_name, division_id FROM acct_inventory_locations
      WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY location_name`,
     [businessId]
   );
   const place = Number.isInteger(locationId) ? locations.find((l) => Number(l.id) === locationId) : undefined;
+  // Footwear and other trades counted by size and colour get one grid per item (tracker 3.15).
+  const asGrid = place?.division_id ? tradeParts(await divisionTrade(businessId, Number(place.division_id))).sizeColourGrid : false;
 
   // A saved count being looked at.
   let count: Row | undefined;
@@ -199,6 +204,40 @@ async function StockCountContent({ searchParams }: Props) {
           <p style={{ color: "#64748b" }}>
             Type the number you counted. Leave an item blank if you did not count it. {items.length === 200 ? "Showing the first 200: search to narrow the list." : ""}
           </p>
+          {asGrid ? (
+            <>
+              <p style={{ color: "#64748b" }}>Each item is one grid: sizes across, colours down. The small number is what the books say.</p>
+              {gridsOf(items.map((i) => ({ qty: i.qty, id: Number(i.id), product: String(i.product_name), size: i.size_label ? String(i.size_label) : null, colour: i.color_name ? String(i.color_name) : null }))).map((g) => (
+                <div key={g.product} style={{ margin: "14px 0", overflowX: "auto" }}>
+                  <h3 style={{ margin: "0 0 6px" }}>{g.product}</h3>
+                  <table style={{ borderCollapse: "collapse" }}>
+                    <thead><tr><th style={cell}></th>{g.sizes.map((sz) => <th key={sz} style={cell}>{sz === "-" ? "" : sz}</th>)}</tr></thead>
+                    <tbody>
+                      {g.colours.map((c) => (
+                        <tr key={c}>
+                          <th style={{ ...cell, textAlign: "left" }}>{c === "-" ? "" : c}</th>
+                          {g.sizes.map((sz) => {
+                            const it = g.cell(c, sz);
+                            return (
+                              <td key={sz} style={{ ...cell, textAlign: "center" }}>
+                                {it ? (
+                                  <>
+                                    <input name={`counted_${it.id}`} inputMode="decimal" style={{ ...field, width: 60, textAlign: "center" }} aria-label={`Counted ${g.product} ${c} ${sz}`} />
+                                    <div style={{ color: "#64748b", fontSize: 12 }}>books {qty(it.qty)}</div>
+                                  </>
+                                ) : <span style={{ color: "#cbd5e1" }}>–</span>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {items.length === 0 && <p>No items have ever been stocked here.</p>}
+            </>
+          ) : (
           <table style={{ borderCollapse: "collapse", width: "100%" }}>
             <thead><tr><th style={cell}>Item</th><th style={cell}>Books say</th><th style={cell}>You counted</th></tr></thead>
             <tbody>
@@ -214,6 +253,7 @@ async function StockCountContent({ searchParams }: Props) {
               {items.length === 0 && <tr><td style={cell} colSpan={3}>No items have ever been stocked here.</td></tr>}
             </tbody>
           </table>
+          )}
           {items.length > 0 && (
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
               <input name="note" maxLength={300} placeholder="Note (optional)" style={{ ...field, width: 260 }} />
