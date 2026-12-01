@@ -1,5 +1,5 @@
 import { businessInfo, MCP_TOOLS, searchProducts } from "@/lib/agent-ready";
-import { publicBase, publicProducts } from "@/lib/agent-site";
+import { publicBase, publicProducts, shopAddress } from "@/lib/agent-site";
 import { getBrand } from "@/lib/brand";
 import { getShopProduct } from "@/lib/shop";
 import pkg from "../../../../package.json";
@@ -19,7 +19,7 @@ const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringi
 
 async function call(name: string, args: Record<string, unknown>) {
   const base = await publicBase();
-  if (name === "get_business_info") return text(businessInfo(base, await getBrand()));
+  if (name === "get_business_info") return text(businessInfo(base, await getBrand(), await shopAddress()));
   if (name === "search_products") {
     const found = searchProducts(await publicProducts(), String(args.query ?? "").slice(0, 100));
     return text({ products: found.map((p) => ({ id: p.id, name: p.name, from_price_inr: p.fromPrice, in_stock: p.available, url: `${base}/shop/${p.id}` })) });

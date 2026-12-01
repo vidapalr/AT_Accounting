@@ -7,6 +7,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import {
+  updateProductAction,
   createProductAction,
   createProductVariantAction,
 } from "@/lib/product-master-actions";
@@ -52,6 +53,8 @@ interface Variant extends RowDataPacket {
 
 const messages: Record<string, string> = {
   "product-created": "Product created successfully.",
+  "product-edited": "Product details saved. Bills already made keep the old name.",
+  "invalid-edit": "Check the name (2 to 180 letters) and try again.",
   "variant-created": "Product SKU created successfully.",
   "invalid-product": "Check the selected product or product details.",
   "invalid-category": "Select an active product category.",
@@ -405,6 +408,7 @@ async function ProductMasterContent({
                   "Design",
                   "SKUs",
                   "Status",
+                  "",
                 ].map((heading) => (
                   <th key={heading} style={cellStyle}>
                     {heading}
@@ -436,12 +440,25 @@ async function ProductMasterContent({
                   <td style={cellStyle}>
                     {p.status}
                   </td>
+                  <td style={cellStyle}>
+                    <details>
+                      <summary style={{ cursor: "pointer", color: "#1d4ed8" }}>Edit</summary>
+                      <form action={updateProductAction} style={{ display: "grid", gap: 6, minWidth: 240, marginTop: 8 }}>
+                        <input type="hidden" name="product_id" value={p.id} />
+                        <label>Name<input name="product_name" defaultValue={p.product_name} required minLength={2} maxLength={180} style={fieldStyle} /></label>
+                        <label>Fabric<input name="fabric" defaultValue={p.fabric ?? ""} maxLength={100} style={fieldStyle} /></label>
+                        <label>Design<input name="design_name" defaultValue={p.design_name ?? ""} maxLength={120} style={fieldStyle} /></label>
+                        <label>Brand<input name="brand_name" defaultValue={p.brand_name ?? ""} maxLength={120} style={fieldStyle} /></label>
+                        <button type="submit">Save</button>
+                      </form>
+                    </details>
+                  </td>
                 </tr>
               ))}
 
               {products.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={cellStyle}>
+                  <td colSpan={8} style={cellStyle}>
                     No products created yet.
                   </td>
                 </tr>

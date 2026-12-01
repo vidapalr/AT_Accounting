@@ -209,3 +209,47 @@ export async function createProductVariantAction(
 
   go(outcome);
 }
+
+/**
+ * Correct a product's details (a spelling mistake in the name, the fabric, the design or the brand). The code and
+ * every size / colour, barcode and stock stay the same; bills already made keep the name they were printed with.
+ */
+export async function updateProductAction(form: FormData): Promise<void> {
+  const user = await requireAccess("products");
+  const divisionId = await getActiveDivisionId(user);
+  const businessId = user.legal_business_id;
+  const productId = id(field(form, "product_id"));
+  const name = field(form, "product_name").replace(/\s+/g, " ");
+  const brand = field(form, "brand_name");
+  const fabric = field(form, "fabric");
+  const design = field(form, "design_name");
+  if (productId === null || name.length < 2 || name.length > 180 || brand.length > 120 || fabric.length > 100 || design.length > 120) go("invalid-edit");
+
+  let outcome = "failed";
+  try {
+    const [before] = await db.execute<RowDataPacket[]>(
+      `SELECT product_name, brand_name, fabric, design_name FROM acct_products WHERE id = ? AND legal_business_id = ? AND division_id = ?`,
+      [productId, businessId, divisionId]
+    );
+    if (!before[0]) {
+      outcome = "invalid-edit";
+    } else {
+      await db.execute(
+        `UPDATE acct_products SET product_name = ?, brand_name = ?, fabric = ?, design_name = ? WHERE id = ? AND legal_business_id = ? AND division_id = ?`,
+        [name, brand || null, fabric || null, design || null, productId, businessId, divisionId]
+      );
+      await db.execute(
+        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'PRODUCT_EDITED', 'PRODUCT', ?, ?)`,
+        [businessId, user.id, productId, JSON.stringify({ before: before[0], after: { product_name: name, brand_name: brand || null, fabric: fabric || null, design_name: design || null } })]
+      );
+      outcome = "product-edited";
+    }
+  } catch (error) {
+    console.error("Edit product failed", error);
+  }
+  if (outcome === "product-edited") {
+    revalidatePath(PAGE);
+    revalidatePath("/shop");
+  }
+  go(outcome);
+}

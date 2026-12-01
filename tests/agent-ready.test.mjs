@@ -60,3 +60,19 @@ test("server card, search and business info", () => {
   assert.equal(businessInfo(base, brand).phone, "9640000000");
   assert.doesNotMatch(JSON.stringify(businessInfo(base, brand)), /9000000001/);
 });
+
+test("address on both business nodes, prices in an offer catalog", async () => {
+  const { homeJsonLd, addressLine, llmsTxt } = await import("../src/lib/agent-ready.ts");
+  const addr = { street: "12 Main Road", city: "Hyderabad", state: "Telangana", postalCode: "500062" };
+  const j = homeJsonLd(base, brand, products, addr);
+  const [org, store] = j["@graph"];
+  assert.deepEqual(org.address, { "@type": "PostalAddress", streetAddress: "12 Main Road", addressLocality: "Hyderabad", addressRegion: "Telangana", postalCode: "500062", addressCountry: "IN" });
+  assert.deepEqual(store.address, org.address);
+  assert.equal(store.hasOfferCatalog.itemListElement.length, 1); // only priced products
+  assert.equal(store.hasOfferCatalog.itemListElement[0].price, 1299);
+  assert.equal(store.hasOfferCatalog.itemListElement[0].itemOffered.name, "Cotton saree");
+  // no branch address yet: the town from the brand settings
+  assert.deepEqual(homeJsonLd(base, brand, products)["@graph"][0].address, { "@type": "PostalAddress", addressLocality: "Kapra, Hyderabad", addressCountry: "IN" });
+  assert.equal(addressLine(addr, "x"), "12 Main Road, Hyderabad, Telangana 500062");
+  assert.match(llmsTxt(base, brand, products, addr), /Address: 12 Main Road/);
+});

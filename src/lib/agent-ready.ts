@@ -7,6 +7,28 @@
 
 import type { Brand } from "./brand-core";
 
+/** The shop's street address (from its first branch with an address), for agents and the contact page. */
+export type ShopAddress = { street: string; city: string; state: string; postalCode: string };
+
+/** The address as one line, e.g. "12 Main Road, Kapra, Hyderabad, Telangana 500062". */
+export function addressLine(a: ShopAddress | null, place: string): string {
+  if (!a) return place;
+  const line = [a.street, a.city, [a.state, a.postalCode].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  return line || place;
+}
+
+function postalAddress(a: ShopAddress | null, place: string): Record<string, unknown> | null {
+  if (!a && !place) return null;
+  return {
+    "@type": "PostalAddress",
+    ...(a?.street ? { streetAddress: a.street } : {}),
+    addressLocality: a?.city || place,
+    ...(a?.state ? { addressRegion: a.state } : {}),
+    ...(a?.postalCode ? { postalCode: a.postalCode } : {}),
+    addressCountry: "IN",
+  };
+}
+
 export type PublicProduct = { id: number; name: string; description: string | null; fromPrice: number | null; available: boolean; coverId: number | null };
 
 /** The pages agents may read. Everything else (staff app, bills, accounts, checkout) stays out. */
@@ -55,7 +77,7 @@ export function sitemapXml(base: string, products: PublicProduct[], today: strin
 const rupees = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const sameAs = (b: Brand) => [b.instagram, b.facebook, b.youtube, b.mapLink].filter((u) => /^https:\/\/[^\s"'<>]+$/.test(u));
 
-export function llmsTxt(base: string, b: Brand, products: PublicProduct[]): string {
+export function llmsTxt(base: string, b: Brand, products: PublicProduct[], address: ShopAddress | null = null): string {
   const lines = [
     `# ${b.shopName}`,
     "",
@@ -67,7 +89,7 @@ export function llmsTxt(base: string, b: Brand, products: PublicProduct[]): stri
     "## Contact",
     ...(b.shopPhone ? [`- Phone: ${b.shopPhone}`] : []),
     ...(b.email ? [`- Email: ${b.email}`] : []),
-    ...(b.place ? [`- Place: ${b.place}`] : []),
+    ...(addressLine(address, b.place) ? [`- Address: ${addressLine(address, b.place)}`] : []),
     ...(b.mapLink ? [`- Map: ${b.mapLink}`] : []),
     "",
   ];
@@ -79,13 +101,14 @@ export function llmsTxt(base: string, b: Brand, products: PublicProduct[]): stri
 }
 
 /** A Markdown copy of one public page, for agents that ask for text/markdown. Null for other pages. */
-export function pageMarkdown(path: string, base: string, b: Brand, products: PublicProduct[], terms: string): string | null {
-  const contact = [b.shopPhone && `Phone: ${b.shopPhone}`, b.email && `Email: ${b.email}`, b.place && `Place: ${b.place}`, b.mapLink && `Map: ${b.mapLink}`].filter(Boolean).join("\n\n");
+export function pageMarkdown(path: string, base: string, b: Brand, products: PublicProduct[], terms: string, address: ShopAddress | null = null): string | null {
+  const where = addressLine(address, b.place);
+  const contact = [b.shopPhone && `Phone: ${b.shopPhone}`, b.email && `Email: ${b.email}`, where && `Address: ${where}`, b.mapLink && `Map: ${b.mapLink}`].filter(Boolean).join("\n\n");
   switch (path) {
     case "/":
       return [
         `# ${b.shopName}`, "", b.tagline ? `*${b.tagline}*\n` : "", b.description, "",
-        products.length ? "## New in the shop\n\n" + products.slice(0, 12).map((p) => `- [${p.name}](${base}/shop/${p.id})${p.fromPrice ? ` from ${rupees(p.fromPrice)}` : ""}`).join("\n") + "\n" : "",
+        products.length ? "## Prices\n\n" + products.slice(0, 12).map((p) => `- [${p.name}](${base}/shop/${p.id})${p.fromPrice ? ` from ${rupees(p.fromPrice)}` : ""}`).join("\n") + "\n" : "",
         `[Shop online](${base}/shop) · [About us](${base}/about) · [Contact](${base}/contact) · [Terms](${base}/terms)`, "",
       ].join("\n");
     case "/about":
@@ -101,12 +124,25 @@ export function pageMarkdown(path: string, base: string, b: Brand, products: Pub
 
 type Json = Record<string, unknown>;
 
+const priced = (products: PublicProduct[]) => products.filter((p) => p.fromPrice !== null && p.fromPrice > 0);
+
+/** One price as schema.org Offer (with the product inside when listed on its own). */
+function offerOf(base: string, p: PublicProduct, withItem = true): Json {
+  return {
+    "@type": "Offer", priceCurrency: "INR", price: p.fromPrice, url: `${base}/shop/${p.id}`,
+    availability: p.available ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+    ...(withItem ? { itemOffered: { "@type": "Product", name: p.name, url: `${base}/shop/${p.id}` } } : {}),
+  };
+}
+
 /** JSON-LD for the front page: the group, the shop, the website and its newest products. */
-export function homeJsonLd(base: string, b: Brand, products: PublicProduct[]): Json {
+export function homeJsonLd(base: string, b: Brand, products: PublicProduct[], address: ShopAddress | null = null): Json {
+  const postal = postalAddress(address, b.place);
   const org: Json = {
     "@type": "Organization", "@id": `${base}/#organization`, name: b.groupName, url: `${base}/`,
     ...(b.logoLarge ? { logo: base + b.logoLarge } : {}),
     ...(b.email ? { email: b.email } : {}), ...(b.shopPhone ? { telephone: b.shopPhone } : {}),
+    ...(postal ? { address: postal } : {}),
     ...(sameAs(b).length ? { sameAs: sameAs(b) } : {}),
   };
   const store: Json = {
@@ -114,11 +150,12 @@ export function homeJsonLd(base: string, b: Brand, products: PublicProduct[]): J
     ...(b.description ? { description: b.description } : {}),
     ...(b.logoLarge ? { image: base + b.logoLarge } : {}),
     ...(b.shopPhone ? { telephone: b.shopPhone } : {}), ...(b.email ? { email: b.email } : {}),
-    ...(b.place ? { address: { "@type": "PostalAddress", addressLocality: b.place, addressCountry: "IN" } } : {}),
+    ...(postal ? { address: postal } : {}),
     ...(b.mapLink ? { hasMap: b.mapLink } : {}),
     ...(sameAs(b).length ? { sameAs: sameAs(b) } : {}),
     parentOrganization: { "@id": `${base}/#organization` },
     currenciesAccepted: "INR",
+    ...(priced(products).length ? { hasOfferCatalog: { "@type": "OfferCatalog", name: `${b.shopName} prices`, url: `${base}/shop`, itemListElement: priced(products).slice(0, 20).map((p) => offerOf(base, p)) } } : {}),
   };
   const site: Json = { "@type": "WebSite", "@id": `${base}/#website`, name: b.shopName, url: `${base}/`, publisher: { "@id": `${base}/#organization` } };
   const graph: Json[] = [org, store, site];
@@ -131,7 +168,7 @@ export function homeJsonLd(base: string, b: Brand, products: PublicProduct[]): J
           "@type": "Product", name: p.name, url: `${base}/shop/${p.id}`,
           ...(p.description ? { description: p.description.slice(0, 300) } : {}),
           ...(p.coverId ? { image: `${base}/api/shop/media/${p.coverId}` } : {}),
-          ...(p.fromPrice ? { offers: { "@type": "Offer", priceCurrency: "INR", price: p.fromPrice, availability: p.available ? "https://schema.org/InStock" : "https://schema.org/OutOfStock", url: `${base}/shop/${p.id}` } } : {}),
+          ...(p.fromPrice ? { offers: offerOf(base, p, false) } : {}),
         },
       })),
     });
@@ -169,9 +206,9 @@ export function searchProducts<T extends { name: string; description: string | n
 }
 
 /** The business details given to agents (no owner phone: that one is for invoices only). */
-export function businessInfo(base: string, b: Brand): Json {
+export function businessInfo(base: string, b: Brand, address: ShopAddress | null = null): Json {
   return {
-    name: b.shopName, group: b.groupName, description: b.description, tagline: b.tagline, place: b.place,
+    name: b.shopName, group: b.groupName, description: b.description, tagline: b.tagline, place: b.place, address: addressLine(address, b.place) || null,
     phone: b.shopPhone || null, email: b.email || null, map: b.mapLink || null, website: `${base}/`, shop: `${base}/shop`, profiles: sameAs(b),
   };
 }

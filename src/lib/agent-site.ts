@@ -6,7 +6,8 @@ import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { getShopProducts, shopBusinessId } from "@/lib/shop";
 import { currentTerms } from "@/lib/bill-terms";
-import type { PublicProduct } from "@/lib/agent-ready";
+import type { PublicProduct, ShopAddress } from "@/lib/agent-ready";
+import type { RowDataPacket } from "mysql2";
 
 /** The address this request came to (https in production), so every link points at the same site. */
 export async function publicBase(): Promise<string> {
@@ -26,9 +27,29 @@ export async function publicProducts(): Promise<PublicProduct[]> {
   }
 }
 
+/** The shop's street address: its first open branch that has one (Set-up > Branches). */
+export async function shopAddress(businessId?: number): Promise<ShopAddress | null> {
+  try {
+    const id = businessId ?? (await shopBusinessId());
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT address_line1, address_line2, city, state, postal_code FROM acct_branches
+        WHERE legal_business_id = ? AND status = 'ACTIVE' AND COALESCE(address_line1, '') <> '' ORDER BY id LIMIT 1`,
+      [id]
+    );
+    const b = rows[0];
+    if (!b) return null;
+    return {
+      street: [b.address_line1, b.address_line2].filter(Boolean).join(", "),
+      city: String(b.city ?? ""), state: String(b.state ?? ""), postalCode: String(b.postal_code ?? ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Everything the public agent files need, read once. */
 export async function publicSite() {
   const [base, brand, products, businessId] = await Promise.all([publicBase(), getBrand(), publicProducts(), shopBusinessId()]);
-  const terms = await currentTerms(db, businessId);
-  return { base, brand, products, terms };
+  const [terms, address] = await Promise.all([currentTerms(db, businessId), shopAddress(businessId)]);
+  return { base, brand, products, terms, address };
 }
