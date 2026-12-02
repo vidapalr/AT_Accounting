@@ -2,7 +2,7 @@
 
 import QRCode from "qrcode";
 
-import { encode, toText, type QrMatrix, type Step } from "@/lib/escpos";
+import { ean13Bars, encode, isEan13, toText, type QrMatrix, type Step } from "@/lib/escpos";
 
 /**
  * Printing to a small Bluetooth / USB thermal printer from Chrome or Edge on a computer, through its COM port
@@ -71,6 +71,12 @@ export async function printInWindow(pages: Step[][], title: string): Promise<voi
     const flush = () => { if (pre.length) parts.push(`<pre>${esc(toText(pre))}</pre>`); pre = []; };
     for (const s of steps) {
       if (s.t === "qr") { flush(); parts.push(`<div class="qr"><img src="${await QRCode.toDataURL(s.data, { margin: 1, width: 160 })}" alt=""></div>`); }
+      else if (s.t === "ean13" && isEan13(s.code)) {
+        flush();
+        const bars = ean13Bars(s.code);
+        const rects = [...bars].map((b, i) => (b === "1" ? `<rect x="${i}" y="0" width="1" height="40"/>` : "")).join("");
+        parts.push(`<div class="qr"><svg viewBox="-6 0 107 40" width="46mm" height="16mm" preserveAspectRatio="none">${rects}</svg></div>`);
+      }
       else pre.push(s);
     }
     flush();

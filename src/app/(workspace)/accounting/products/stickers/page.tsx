@@ -5,7 +5,6 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
-import { publicBase } from "@/lib/agent-site";
 import { MAX_STICKERS, stickersFor } from "@/lib/sticker-data";
 import { stickerSteps, toText } from "@/lib/escpos";
 import { PageHeader } from "@/components/ui";
@@ -47,7 +46,7 @@ async function Content({ searchParams }: Props) {
     if (m && wanted.has(Number(m[1]))) wanted.set(Number(m[1]), Math.max(0, Math.min(MAX_STICKERS, Math.floor(Number(v) || 0))));
   }
 
-  const { stickers, items } = await stickersFor(businessId, divisionId, wanted, await publicBase());
+  const { stickers, items } = await stickersFor(businessId, divisionId, wanted);
   const pages = stickers.map(stickerSteps);
 
   return (
@@ -55,7 +54,7 @@ async function Content({ searchParams }: Props) {
       <PageHeader
         title="Price stickers"
         back={{ href: purchaseId > 0 ? `/accounting/purchases/${purchaseId}` : "/accounting/products", label: "Back" }}
-        intro={<>One sticker per piece{from ? ` from ${from}` : ""}. Each has the price and a QR code: scan it on the billing screen to add the item, or with a phone camera to see the item.</>}
+        intro={<>One sticker per piece{from ? ` from ${from}` : ""}. Each has a barcode and the price: scan it on the billing screen to add the item, or on the stock count screen to count it.</>}
       />
       {items.length === 0 ? (
         <p>No items to print. Open this page from a purchase (Print price stickers) or from a SKU on the Products page.</p>

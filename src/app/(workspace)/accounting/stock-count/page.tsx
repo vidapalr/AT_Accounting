@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import CountScanBox from "@/components/stock/CountScanBox";
 import { gridsOf } from "@/lib/size-grid";
 import { tradeParts } from "@/lib/trade-types";
 import { divisionTrade } from "@/lib/division-context";
@@ -70,7 +71,7 @@ async function StockCountContent({ searchParams }: Props) {
   if (place && !count) {
     const like = `%${search}%`;
     const [rows] = await db.execute<Row[]>(
-      `SELECT v.id, v.sku, v.size_label, v.color_name, p.product_name, s.qty
+      `SELECT v.id, v.sku, v.barcode, v.size_label, v.color_name, p.product_name, s.qty
          FROM (SELECT variant_id, SUM(quantity_change) AS qty
                  FROM acct_stock_movements
                 WHERE legal_business_id = ? AND location_id = ?
@@ -202,8 +203,12 @@ async function StockCountContent({ searchParams }: Props) {
           <input type="hidden" name="location_id" value={String(place.id)} />
           <h2>{place.location_name}</h2>
           <p style={{ color: "#64748b" }}>
-            Type the number you counted. Leave an item blank if you did not count it. {items.length === 200 ? "Showing the first 200: search to narrow the list." : ""}
+            Type the number you counted, or scan each piece. Leave an item blank if you did not count it. {items.length === 200 ? "Showing the first 200: search to narrow the list." : ""}
           </p>
+          <CountScanBox codes={Object.fromEntries(items.flatMap((i) => {
+            const v = { id: Number(i.id), name: [i.product_name, i.size_label, i.color_name].filter(Boolean).join(" / ") };
+            return [[String(i.sku).toLowerCase(), v], ...(i.barcode ? [[String(i.barcode).toLowerCase(), v]] : [])];
+          }))} />
           {asGrid ? (
             <>
               <p style={{ color: "#64748b" }}>Each item is one grid: sizes across, colours down. The small number is what the books say.</p>

@@ -14,7 +14,50 @@ export type Step =
   | { t: "pair"; left: string; right: string; bold?: boolean }
   | { t: "rule" }
   | { t: "qr"; data: string; dots?: number }
+  | { t: "ean13"; code: string; height?: number }
   | { t: "feed"; n: number };
+
+const L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"];
+const G = ["0100111", "0110011", "0011011", "0100001", "0011101", "0111001", "0000101", "0010001", "0001001", "0010111"];
+const R = ["1110010", "1100110", "1101100", "1000010", "1011100", "1001110", "1010000", "1000100", "1001000", "1110100"];
+const PARITY = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"];
+
+/** True for a 13-digit EAN barcode with the right check digit (the kind every shop scanner reads). */
+export function isEan13(code: string): boolean {
+  if (!/^\d{13}$/.test(code)) return false;
+  const d = code.split("").map(Number);
+  const sum = d.slice(0, 12).reduce((t, n, i) => t + n * (i % 2 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === d[12];
+}
+
+/** The 95 bars of an EAN-13 barcode as "1" (black) and "0" (white). */
+export function ean13Bars(code: string): string {
+  if (!isEan13(code)) throw new Error(`Not an EAN-13 barcode: ${code}`);
+  const d = code.split("").map(Number);
+  const parity = PARITY[d[0]];
+  let bars = "101";
+  for (let i = 1; i <= 6; i++) bars += (parity[i - 1] === "L" ? L : G)[d[i]];
+  bars += "01010";
+  for (let i = 7; i <= 12; i++) bars += R[d[i]];
+  return bars + "101";
+}
+
+/** A barcode as an ESC/POS raster picture, as wide as the paper allows (bars at least 2 dots wide). */
+export function barsRaster(bars: string, height = 80): number[] {
+  const quiet = 11;
+  const unit = Math.max(2, Math.floor(DOTS / (bars.length + quiet * 2)));
+  const width = bars.length * unit;
+  const left = Math.floor((DOTS - width) / 2);
+  const bytesPerRow = DOTS / 8;
+  const row = new Array(bytesPerRow).fill(0);
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i] !== "1") continue;
+    for (let k = 0; k < unit; k++) { const px = left + i * unit + k; if (px >= 0 && px < DOTS) row[px >> 3] |= 0x80 >> (px & 7); }
+  }
+  const out: number[] = [0x1d, 0x76, 0x30, 0x00, bytesPerRow & 0xff, bytesPerRow >> 8, height & 0xff, height >> 8];
+  for (let y = 0; y < height; y++) out.push(...row);
+  return out;
+}
 
 /** The square of dark / light boxes of a QR code (from the qrcode package in the browser). */
 export type QrMatrix = { size: number; dark: (x: number, y: number) => boolean };
@@ -72,6 +115,7 @@ export function toText(steps: Step[]): string {
     } else if (s.t === "pair") lines.push(pair(s.left, s.right));
     else if (s.t === "rule") lines.push("-".repeat(LINE));
     else if (s.t === "qr") lines.push(`[QR ${s.data}]`);
+    else if (s.t === "ean13") lines.push(`[BARCODE ${s.code}]`);
     else for (let i = 0; i < s.n; i++) lines.push("");
   }
   return lines.join("\n");
@@ -118,6 +162,10 @@ export function encode(steps: Step[], qr?: (data: string) => QrMatrix): Uint8Arr
       text(pair(s.left, s.right)); b.push(0x0a, 0x1b, 0x45, 0);
     } else if (s.t === "rule") {
       align("left"); text("-".repeat(LINE)); b.push(0x0a);
+    } else if (s.t === "ean13") {
+      if (isEan13(s.code)) { align("left"); b.push(...barsRaster(ean13Bars(s.code), s.height)); b.push(0x0a); }
+      else if (qr) { align("left"); b.push(...qrRaster(qr(s.code), 140)); b.push(0x0a); }
+      else { align("center"); text(s.code); b.push(0x0a); }
     } else if (s.t === "qr") {
       if (qr) { align("left"); b.push(...qrRaster(qr(s.data), s.dots)); b.push(0x0a); }
       else { align("center"); text(s.data); b.push(0x0a); }
@@ -171,20 +219,21 @@ export function receiptSteps(r: ReceiptData): Step[] {
   return steps;
 }
 
-export type StickerData = { shop: string; name: string; detail: string; price: number | null; sku: string; code: string; link: string };
+export type StickerData = { shop: string; name: string; detail: string; price: number | null; sku: string; code: string };
 
 /**
- * A price sticker: shop, item, size / colour, price in big letters, a QR code and the SKU. The QR code holds a web
- * address ending in the item's code: phones open the item's page, and the billing screen's scan box adds the item.
+ * A price tag like the ones on branded goods: shop, item, size / colour, a barcode every shop scanner reads
+ * (EAN-13: the item's barcode number), the number and SKU under it, and the price. Scanning it on the billing
+ * or stock count screen finds the item. (A code that is not EAN-13 prints as a small QR code instead.)
  */
 export function stickerSteps(s: StickerData): Step[] {
   return [
     { t: "text", s: s.shop.toUpperCase(), align: "center" },
     { t: "text", s: s.name, align: "center", bold: true },
     ...(s.detail ? [{ t: "text", s: s.detail, align: "center" } as Step] : []),
-    ...(s.price !== null ? [{ t: "text", s: `Rs.${money(s.price)}`, align: "center", bold: true, big: true } as Step] : []),
-    { t: "qr", data: s.link, dots: 160 },
-    { t: "text", s: s.sku, align: "center" },
+    { t: "ean13", code: s.code, height: 72 },
+    { t: "text", s: isEan13(s.code) ? `${s.code}  ${s.sku}` : s.sku, align: "center" },
+    ...(s.price !== null ? [{ t: "text", s: `MRP: Rs.${money(s.price)}`, align: "center", bold: true, big: true } as Step] : []),
     { t: "feed", n: 3 },
   ];
 }

@@ -48,14 +48,30 @@ test("printer bytes: starts fresh, plain letters only, QR as a picture", () => {
   assert.equal(raster.length, 8 + 48 * height);
 });
 
-test("price sticker and scanning it", () => {
-  const st = { shop: "Abhiram Textiles", name: "Cotton saree", detail: "Free / Red", price: 799, sku: "SKU-00012", code: "2000000000123", link: "https://shop.example.in/i/2000000000123" };
+test("EAN-13 barcodes match a reference encoder", async () => {
+  const { ean13Bars, isEan13, barsRaster } = await import("../src/lib/escpos.ts");
+  // From JsBarcode (EAN13, flat) for the same numbers.
+  assert.equal(ean13Bars("2000000000152"), "10100011010001101010011101001110001101010011101010111001011100101110010110011010011101101100101");
+  assert.equal(ean13Bars("4006381333931"), "10100011010100111010111101111010001001011001101010100001010000101000010111010010000101100110101");
+  assert.equal(isEan13("2000000000152"), true);
+  assert.equal(isEan13("2000000000153"), false);
+  assert.equal(isEan13("SKU-00012"), false);
+  const r = barsRaster(ean13Bars("2000000000152"), 72);
+  assert.equal(r[4], 48);
+  assert.equal(r.length, 8 + 48 * 72);
+});
+
+test("price tag like branded goods: barcode, number, SKU, MRP", () => {
+  const st = { shop: "Abhiram Textiles", name: "Leggings", detail: "Free / Black", price: 161.6, sku: "ATX_CS_LG_1021_01", code: "2000000000152" };
   const t = toText(stickerSteps(st));
-  assert.match(t, /ABHIRAM TEXTILES/); assert.match(t, /Rs\.799\.00/); assert.match(t, /SKU-00012/); assert.match(t, /\[QR https:\/\/shop\.example\.in\/i\/2000000000123\]/);
-  assert.doesNotMatch(toText(stickerSteps({ ...st, price: null })), /Rs\./);
-  assert.equal(scannedCode("https://shop.example.in/i/2000000000123"), "2000000000123");
-  assert.equal(scannedCode(" SKU-00012 "), "SKU-00012");
-  assert.equal(scannedCode("2000000000123"), "2000000000123");
+  assert.match(t, /ABHIRAM TEXTILES/); assert.match(t, /Leggings/); assert.match(t, /\[BARCODE 2000000000152\]/);
+  assert.match(t, /2000000000152 ATX_CS_LG_1021_01/); assert.match(t, /MRP: Rs\.161\.60/);
+  assert.doesNotMatch(t, /\[QR/);
+  assert.doesNotMatch(toText(stickerSteps({ ...st, price: null })), /MRP/);
+  const bytes = Buffer.from(encode(stickerSteps(st), qr)).toString("latin1");
+  assert.ok(bytes.includes("\x1dv0\x00"), "barcode drawn as a picture");
+  assert.equal(scannedCode("2000000000152"), "2000000000152");
+  assert.equal(scannedCode(" ATX_CS_LG_1021_01 "), "ATX_CS_LG_1021_01");
   assert.equal(scannedCode("https://a.in/i/SKU-00012?x=1"), "SKU-00012");
 });
 
