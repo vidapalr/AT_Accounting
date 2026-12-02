@@ -179,7 +179,7 @@ export function encode(steps: Step[], qr?: (data: string) => QrMatrix): Uint8Arr
 
 export type ReceiptData = {
   group: string; shop: string; address: string; phone: string; gstin: string | null;
-  title: string; billNo: string; date: string; customer: string | null; customerPhone: string | null;
+  title: string; billNo: string; date: string; customer: string | null; customerPhone: string | null; soldBy?: string | null;
   lines: Array<{ name: string; qty: number; unit: string; rate: number; discount: number; amount: number }>;
   subtotal: number; discount: number; delivery: number; tax: number; total: number;
   payments: Array<{ how: string; amount: number }>; paid: number; due: number;
@@ -199,6 +199,7 @@ export function receiptSteps(r: ReceiptData): Step[] {
   if (`No: ${r.billNo}`.length + r.date.length + 1 <= LINE) steps.push({ t: "pair", left: `No: ${r.billNo}`, right: r.date });
   else steps.push({ t: "text", s: `No: ${r.billNo}` }, { t: "text", s: `Date: ${r.date}` });
   if (r.customer || r.customerPhone) steps.push({ t: "text", s: [r.customer, r.customerPhone].filter(Boolean).join("  ") });
+  if (r.soldBy) steps.push({ t: "text", s: `Sold by: ${r.soldBy}` });
   steps.push({ t: "rule" }, { t: "pair", left: "Item", right: "Amount", bold: true }, { t: "rule" });
   for (const l of r.lines) {
     steps.push({ t: "text", s: l.name });

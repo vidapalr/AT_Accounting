@@ -1,4 +1,6 @@
 
+import { salesStaff } from "@/lib/sold-by";
+import { defaultSoldBy } from "@/lib/sold-by-rules";
 import ThermalPrintButton from "@/components/print/ThermalPrintButton";
 import { receiptFor } from "@/lib/receipt-data";
 import { receiptSteps } from "@/lib/escpos";
@@ -83,6 +85,7 @@ const messages: Record<string, string> = {
     "The bill must include every item the customer is keeping. Nothing was saved.",
   "exchange-gone": "The exchange credit could not be found. Nothing was saved.",
   "serial-invalid": "A piece code was wrong or that piece is already sold. Pick a code from the list of pieces in stock and save again.",
+  "sold-by-missing": "Choose who sold it (Sold by: the owner or a staff member) and save again.",
   "rewards-invalid": "The points or coupon could not be used any more (already used, not enough points, or the discount was removed). Check them and save again.",
   "invalid-payment": "A payment on the screen was not filled in properly (method, account and amount). Nothing was changed.",
   "payment-invalid": "A payment could not be found any more (someone may have changed it). Nothing was changed.",
@@ -558,6 +561,16 @@ async function SalesContent({ searchParams }: Props) {
       )
     : [[] as RowDataPacket[]];
   const selectedInvoice = selectedInvoices[0];
+  // Who sold the bill being changed, and who can be chosen ("Sold by").
+  let selectedSoldBy = "OWNER";
+  if (selectedInvoice) {
+    const [sb] = await db.execute<RowDataPacket[]>(`SELECT sold_by_kind, sold_by_employee_id FROM acct_sales_headers WHERE legal_business_id = ? AND id = ?`, [businessId, selectedInvoiceId]).catch(() => [[] as RowDataPacket[]]);
+    if (sb[0]?.sold_by_kind === "STAFF" && sb[0].sold_by_employee_id) selectedSoldBy = `E:${sb[0].sold_by_employee_id}`;
+  }
+  const staffForBills = await salesStaff(businessId);
+  const ownStaff = staffForBills.find((st) => st.userId === user.id) ?? null;
+  const soldByStart = defaultSoldBy(user.role, ownStaff?.id ?? null, staffForBills.map((st) => st.id));
+  const staffOptions = staffForBills.map(({ id, name, branchId }) => ({ id, name, branchId }));
   let selectedGst: { buyerGstin: string; placeOfSupply: string } = { buyerGstin: "", placeOfSupply: "" };
   if (selectedInvoice) {
     try {
@@ -782,8 +795,11 @@ async function SalesContent({ searchParams }: Props) {
             paymentAccounts={paymentAccounts}
             today={today}
             gst={gstForm}
+            salesStaff={staffOptions}
+            soldByDefault={soldByStart}
             initialInvoice={{
               id: Number(selectedInvoice.id),
+              soldBy: selectedSoldBy,
               status: selectedInvoice.status,
               date: String(selectedInvoice.invoice_date),
               branchId: Number(selectedInvoice.branch_id),
@@ -862,6 +878,8 @@ async function SalesContent({ searchParams }: Props) {
             paymentAccounts={paymentAccounts}
             today={today}
             gst={gstForm}
+            salesStaff={staffOptions}
+            soldByDefault={soldByStart}
             prefill={prefill}
             estimateMode={estimate === "1"}
           />

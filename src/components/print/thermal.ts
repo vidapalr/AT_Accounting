@@ -10,8 +10,20 @@ import { ean13Bars, encode, isEan13, toText, type QrMatrix, type Step } from "@/
  * prints straight away. Without Web Serial (phones, Firefox) a 58 mm page opens for the normal print window.
  */
 
-type SerialPortLike = { open: (o: { baudRate: number }) => Promise<void>; close: () => Promise<void>; writable: WritableStream<Uint8Array> | null; readable: unknown };
-type SerialLike = { getPorts: () => Promise<SerialPortLike[]>; requestPort: () => Promise<SerialPortLike> };
+type SerialPortLike = {
+  open: (o: { baudRate: number }) => Promise<void>; close: () => Promise<void>; writable: WritableStream<Uint8Array> | null; readable: unknown;
+  getInfo?: () => { bluetoothServiceClassId?: string | number; usbVendorId?: number };
+};
+type RequestOptions = { filters?: Array<{ bluetoothServiceClassId?: string }>; allowedBluetoothServiceClassIds?: string[] };
+type SerialLike = { getPorts: () => Promise<SerialPortLike[]>; requestPort: (o?: RequestOptions) => Promise<SerialPortLike> };
+
+/** Bluetooth printers talk "serial port profile" (SPP). Choosing the printer by this shows only Bluetooth printers,
+ * and Chrome remembers a Bluetooth printer chosen this way, so it is not asked again on the next bill or day. */
+const SPP = "00001101-0000-1000-8000-00805f9b34fb";
+const isBluetooth = (p: SerialPortLike) => {
+  const id = p.getInfo?.().bluetoothServiceClassId;
+  return id !== undefined && String(id).toLowerCase().includes("1101");
+};
 
 const serial = (): SerialLike | null => (typeof navigator !== "undefined" && "serial" in navigator ? (navigator as unknown as { serial: SerialLike }).serial : null);
 
@@ -25,15 +37,19 @@ export async function knownPrinter(): Promise<SerialPortLike | null> {
   if (!s) return null;
   if (port) return port;
   const ports = await s.getPorts();
-  port = ports[0] ?? null;
+  // A Bluetooth printer allowed before comes first (the one Chrome remembers between days).
+  port = ports.find(isBluetooth) ?? ports[0] ?? null;
   return port;
 }
 
-/** Ask the person to choose the printer's port (needs a button press). */
-export async function choosePrinter(): Promise<SerialPortLike | null> {
+/**
+ * Ask the person to choose the printer (needs a button press). First only Bluetooth printers are listed (for the
+ * J58BT: "CIE-DYNO-211123 - Paired"); `showAll` lists every port, for a printer on a cable or a COM port.
+ */
+export async function choosePrinter(showAll = false): Promise<SerialPortLike | null> {
   const s = serial();
   if (!s) return null;
-  port = await s.requestPort();
+  port = await s.requestPort(showAll ? { allowedBluetoothServiceClassIds: [SPP] } : { filters: [{ bluetoothServiceClassId: SPP }], allowedBluetoothServiceClassIds: [SPP] });
   return port;
 }
 

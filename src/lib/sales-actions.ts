@@ -1,5 +1,7 @@
 
 "use server";
+import { parseSoldBy } from "@/lib/sold-by-rules";
+import { saveSoldBy, soldByIsValid } from "@/lib/sold-by";
 import { after } from "next/server";
 import { sendBillOnWhatsApp } from "@/lib/bill-send";
 import { cleanNotes, notesValue } from "@/lib/cash-notes";
@@ -320,6 +322,10 @@ export async function createSaleAction(
   } catch {
     errorRedirect("invalid-amount");
   }
+
+  // Who sold it (the owner or a staff member). A confirmed bill must say; an estimate may leave it.
+  const soldBy = parseSoldBy(form.get("sold_by"));
+  if (mode === "POSTED" && (soldBy === "empty" || soldBy === "invalid")) errorRedirect("sold-by-missing");
 
   const conn = await db.getConnection();
   let result = "failed";
@@ -724,6 +730,11 @@ export async function createSaleAction(
               [await currentTerms(conn, businessId), businessId, createdId]);
           } catch { /* migration 066 not run yet */ }
 
+          if (typeof soldBy === "object") {
+            if (!(await soldByIsValid(conn, businessId, soldBy))) throw new Error("SOLD_BY_INVALID");
+            await saveSoldBy(conn, businessId, createdId, soldBy);
+          }
+
           if (mode === "POSTED" && pointsUsedInput > 0 && couponInput !== "") throw new Error("REWARDS_INVALID");
           if (mode === "POSTED" && (pointsUsedInput > 0 || couponInput !== "")) {
             const rc = await checkRewards(conn, {
@@ -958,6 +969,8 @@ export async function createSaleAction(
       result = "exchange-gone";
     } else if (error instanceof Error && error.message === "CREDIT_LIMIT") {
       result = "credit-limit";
+    } else if (error instanceof Error && error.message === "SOLD_BY_INVALID") {
+      result = "sold-by-missing";
     } else if (error instanceof Error && error.message === "REWARDS_INVALID") {
       result = "rewards-invalid";
     } else if (error instanceof Error && error.message === "SERIAL_INVALID") {
@@ -1029,6 +1042,7 @@ export async function updateSaleAction(
   const user = await requireAccess("sales");
   const businessId = user.legal_business_id;
   const saleId = Number(form.get("sale_id"));
+  const editSoldBy = parseSoldBy(form.get("sold_by"));
   const branchId = Number(form.get("branch_id"));
   const saleDate = String(form.get("invoice_date") ?? "");
   const customerName = String(form.get("customer_name") ?? "").trim();
@@ -1250,7 +1264,10 @@ export async function updateSaleAction(
         String(header.invoice_date) !== saleDate)
     ) {
       result = "invalid-edit";
+    } else if (header.status === "POSTED" && (editSoldBy === "empty" || editSoldBy === "invalid" || (typeof editSoldBy === "object" && !(await soldByIsValid(conn, businessId, editSoldBy))))) {
+      result = "sold-by-missing";
     } else {
+      if (typeof editSoldBy === "object") await saveSoldBy(conn, businessId, saleId, editSoldBy);
       const [oldLines] = await conn.execute<RowDataPacket[]>(
         `SELECT
            id,

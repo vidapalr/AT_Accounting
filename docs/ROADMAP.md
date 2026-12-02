@@ -457,3 +457,8 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Printing from the browser: `components/print/thermal.ts` uses Web Serial (Chrome/Edge on the computer; the paired printer's COM port, e.g. COM8), remembered after the first choice; phones and other browsers get a 58 mm print page. `ThermalPrintButton` on the bill page and on the "bill saved" screen; "Print every bill as soon as it is saved (this computer)" is a per-browser choice (localStorage).
 - Bill data: `receipt-data.ts`. Stickers: Products > SKU > Stickers and Purchase > Print price stickers (one per piece received) at `/accounting/products/stickers`; data in `sticker-data.ts` (price = usual selling price).
 - Stickers (changed 2 Dec): a shop price tag with an EAN-13 barcode of the item's barcode number (assigned now if missing), number + SKU under it, MRP; scanning it on billing adds the item and on Stock count adds 1 to "You counted" (`CountScanBox`). `/i/[code]` still opens an item from a typed link.
+
+## Sold by on bills; printer remembered (2 Dec 2026; migration 109)
+
+- `acct_sales_headers.sold_by_kind` (OWNER/STAFF, default OWNER = every past bill) and `sold_by_employee_id`. Billing and edit screens ask "Sold by" (required on confirmed bills; starts with the person billing if on the staff list, Owner for the owner). Shown on the bill page and the printed bill. Rules `sold-by-rules.ts` (tested), data `sold-by.ts`. First piece of tracker 1.25 phase D.
+- Printer: `choosePrinter` asks with the Bluetooth SPP filter (lists "CIE-DYNO-211123 - Paired"), which Chrome remembers between bills and days; `knownPrinter` prefers a remembered Bluetooth port; Change printer lists every port.

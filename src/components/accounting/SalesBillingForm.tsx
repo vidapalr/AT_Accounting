@@ -79,6 +79,8 @@ type PaymentAccountOption = {
 
 type InitialInvoice = {
   id: number;
+  /** "OWNER" or "E:<staff id>" (who sold it). */
+  soldBy?: string;
   status: "DRAFT" | "POSTED";
   date: string;
   branchId: number;
@@ -146,6 +148,9 @@ type Props = {
   estimateMode?: boolean;
   /** Set when the business charges GST: asks for a business buyer's GSTIN and the state goods go to. */
   gst?: { homeState: string; states: Array<{ code: string; name: string }> };
+  /** Who can be chosen as "Sold by" (staff working now), and what the box starts with. */
+  salesStaff?: Array<{ id: number; name: string; branchId: number | null }>;
+  soldByDefault?: string;
 };
 
 const inputStyle: React.CSSProperties = {
@@ -194,6 +199,8 @@ export default function SalesBillingForm({
   prefill,
   estimateMode = false,
   gst,
+  salesStaff = [],
+  soldByDefault = "",
 }: Props) {
   const [custPhone, setCustPhone] = useState(initialInvoice?.customerPhone ?? prefill?.customerPhone ?? "");
   const [custName, setCustName] = useState(initialInvoice?.customerName ?? prefill?.customerName ?? "");
@@ -743,6 +750,16 @@ export default function SalesBillingForm({
                   ))}
                 </select>
               )}
+            </label>
+            <label className={styles.field}>
+              Sold by
+              <select name="sold_by" defaultValue={initialInvoice?.soldBy ?? soldByDefault} required={!estimateMode && !(initialInvoice?.isEstimate)}>
+                <option value="">Choose who sold it</option>
+                <option value="OWNER">Owner</option>
+                {[...salesStaff].sort((a, b) => Number(b.branchId === branchId) - Number(a.branchId === branchId) || a.name.localeCompare(b.name)).map(st => (
+                  <option key={st.id} value={`E:${st.id}`}>{st.name}{st.branchId !== null && st.branchId !== branchId ? " (other branch)" : ""}</option>
+                ))}
+              </select>
             </label>
             <label className={styles.field}>
               Bill date

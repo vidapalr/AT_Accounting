@@ -435,6 +435,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
             )}
           </p>
           <p>{invoice.customer_phone || "No mobile"}</p>
+          {receipt?.soldBy ? <p>Sold by: <strong>{receipt.soldBy}</strong></p> : null}
           {["DRAFT", "POSTED"].includes(String(invoice.status)) && (
             <form action={setInvoiceMobileAction} className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <input type="hidden" name="sale_id" value={invoice.id} />
