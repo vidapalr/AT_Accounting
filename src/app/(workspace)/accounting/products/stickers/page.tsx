@@ -8,7 +8,7 @@ import { getActiveDivisionId } from "@/lib/division-context";
 import { MAX_STICKERS, stickersFor } from "@/lib/sticker-data";
 import { stickerSteps, toText } from "@/lib/escpos";
 import { PageHeader } from "@/components/ui";
-import ThermalPrintButton from "@/components/print/ThermalPrintButton";
+import StickerPrintPanel from "@/components/print/StickerPrintPanel";
 
 type Props = { searchParams: Promise<Record<string, string | undefined>> };
 
@@ -46,8 +46,7 @@ async function Content({ searchParams }: Props) {
     if (m && wanted.has(Number(m[1]))) wanted.set(Number(m[1]), Math.max(0, Math.min(MAX_STICKERS, Math.floor(Number(v) || 0))));
   }
 
-  const { stickers, items } = await stickersFor(businessId, divisionId, wanted);
-  const pages = stickers.map(stickerSteps);
+  const { items } = await stickersFor(businessId, divisionId, wanted);
 
   return (
     <main style={{ padding: 24, maxWidth: 900 }}>
@@ -60,28 +59,10 @@ async function Content({ searchParams }: Props) {
         <p>No items to print. Open this page from a purchase (Print price stickers) or from a SKU on the Products page.</p>
       ) : (
         <>
-          <form method="get" style={{ marginBottom: 16 }}>
-            {purchaseId > 0 && <input type="hidden" name="purchase" value={purchaseId} />}
-            {variant > 0 && <input type="hidden" name="variant" value={variant} />}
-            <table style={{ borderCollapse: "collapse", width: "100%" }}>
-              <thead><tr>{["Item", "SKU", "Price", "Stickers"].map((h) => <th key={h} style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #e2e8f0" }}>{h}</th>)}</tr></thead>
-              <tbody>
-                {items.map((it) => (
-                  <tr key={it.variantId}>
-                    <td style={{ padding: 8 }}>{it.name}{it.detail ? ` · ${it.detail}` : ""}</td>
-                    <td style={{ padding: 8 }}>{it.sku}</td>
-                    <td style={{ padding: 8 }}>{it.price !== null ? `₹${it.price.toLocaleString("en-IN")}` : <span style={{ color: "#b91c1c" }}>No price yet</span>}</td>
-                    <td style={{ padding: 8 }}><input name={`c_${it.variantId}`} defaultValue={it.count} inputMode="numeric" style={{ width: 70, padding: 6 }} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <button type="submit" className="btn-link" style={{ marginTop: 8 }}>Use these numbers</button>
-          </form>
-          <ThermalPrintButton pages={pages} label={`Print ${stickers.length} sticker${stickers.length === 1 ? "" : "s"} on the small printer`} title="Price stickers" />
+          <StickerPrintPanel items={items} />
           {items.some((i) => i.price === null) && <p style={{ color: "#b91c1c" }}>Some items have no selling price: set it on <Link href="/accounting/products/selling-prices">Selling prices</Link> first, or the sticker prints without a price.</p>}
           <h2 style={{ marginTop: 24 }}>How one sticker looks</h2>
-          <pre style={{ background: "#f8fafc", padding: 12, width: "max-content", border: "1px solid #e2e8f0" }}>{toText(stickerSteps(stickers[0] ?? items[0]))}</pre>
+          <pre style={{ background: "#f8fafc", padding: 12, width: "max-content", border: "1px solid #e2e8f0" }}>{toText(stickerSteps(items[0]))}</pre>
         </>
       )}
     </main>

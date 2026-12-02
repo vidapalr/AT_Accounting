@@ -20,6 +20,7 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
   const [paired, setPaired] = useState(false);
   const [autoOn, setAutoOn] = useState(false);
   const done = useRef(false);
+  const stop = useRef(false);
 
   const run = async (ask: boolean) => {
     setBusy(true);
@@ -32,8 +33,14 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
       const p = ask ? await choosePrinter() : await knownPrinter();
       if (!p) { setStatus("Choose the printer's port (for example COM8)."); return; }
       setPaired(true);
-      for (const page of pages) await printSteps(page, p);
-      setStatus(pages.length > 1 ? `${pages.length} printed.` : "Printed.");
+      stop.current = false;
+      let printed = 0;
+      for (const page of pages) {
+        if (stop.current) break;
+        await printSteps(page, p);
+        printed += 1;
+      }
+      setStatus(stop.current ? `Stopped after ${printed}.` : pages.length > 1 ? `${printed} printed.` : "Printed.");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
       setStatus(/No port selected|cancel/i.test(msg) ? "No printer chosen." : msg || "Could not print.");
@@ -68,8 +75,11 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
         <button type="button" className="btn-link btn-link-primary" style={big} disabled={busy} onClick={() => run(direct && !paired)}>
           {busy ? "Printing…" : label}
         </button>
-        {direct && paired && (
-          <button type="button" className="btn-link" onClick={() => run(true)} disabled={busy}>Change printer</button>
+        {busy && pages.length > 1 && (
+          <button type="button" className="btn-link" onClick={() => { stop.current = true; }}>Stop</button>
+        )}
+        {direct && paired && !busy && (
+          <button type="button" className="btn-link" onClick={() => run(true)}>Change printer</button>
         )}
         {showAutoChoice && (
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -78,7 +88,7 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
           </label>
         )}
       </div>
-      {status && <span role="status" style={{ color: /Printed|printed/.test(status) ? "#166534" : "#b91c1c" }}>{status}</span>}
+      {status && <span role="status" style={{ color: /Printed|printed|Stopped/.test(status) ? "#166534" : "#b91c1c" }}>{status}</span>}
       {direct && !paired && <small style={{ color: "#64748b" }}>First time: press the button and choose the printer&apos;s port (for example COM8).</small>}
     </div>
   );
