@@ -1,6 +1,8 @@
 
 import ThermalPrintButton from "@/components/print/ThermalPrintButton";
 import { receiptFor } from "@/lib/receipt-data";
+import { billSavedInfo } from "@/lib/bill-saved";
+import { Notice } from "@/components/ui";
 import { receiptSteps } from "@/lib/escpos";
 import { Suspense } from "react";
 import DocumentHeader from "@/components/DocumentHeader";
@@ -42,7 +44,7 @@ import { explainWhatsAppError } from "@/lib/bot/wa-errors";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams?: Promise<{ pay?: string; mobile?: string; share?: string; moved?: string }>;
+  searchParams?: Promise<{ saved?: string; pay?: string; mobile?: string; share?: string; moved?: string }>;
 };
 
 const PAY_MESSAGES: Record<string, { ok: boolean; text: string }> = {
@@ -157,6 +159,9 @@ async function InvoiceDetails({ params, searchParams }: Props) {
   const shop = await getShopSettings(businessId);
   const printedBefore = await printCount(businessId, isEstimate ? "ESTIMATE" : "INVOICE", Number(invoice.id));
   const autoSend = (await autoSendSettings(businessId)).on;
+  // Just confirmed at the counter: show "saved", print the bill by itself and say how WhatsApp went.
+  const justSaved = query?.saved === "1" && invoice.status === "POSTED";
+  const saved = justSaved ? await billSavedInfo(businessId, saleId) : null;
   const shopAddress = [invoice.address_line1, invoice.address_line2, invoice.city, invoice.state, invoice.postal_code].filter(Boolean).join(", ") || brand.place;
 
   const [items] = await db.execute<RowDataPacket[]>(
@@ -404,6 +409,27 @@ async function InvoiceDetails({ params, searchParams }: Props) {
       </nav>
 
       <h1>{docWord}: {docNo}</h1>
+      {justSaved && (
+        <section className="no-print" style={{ display: "grid", gap: 10, padding: 16, margin: "0 0 20px", border: "1px solid #bbf7d0", background: "#f0fdf4", borderRadius: 10 }}>
+          <strong style={{ fontSize: 18, color: "#166534" }}>Bill {docNo} saved.</strong>
+          {receipt && <ThermalPrintButton pages={[receiptSteps(receipt)]} label={`Print bill ${docNo}`} title={receipt.billNo} auto showAutoChoice />}
+          {saved?.autoStatus?.ok ? <Notice tone="ok">Sent to the customer on WhatsApp.</Notice>
+            : saved?.autoStatus ? <Notice tone="warn">WhatsApp did not send the bill by itself ({saved.autoStatus.reason || "no reason given"}). Use Send bill on WhatsApp below.</Notice>
+            : saved?.autoSend && saved.customerAgreed ? <Notice tone="info">The bill is being sent to the customer on WhatsApp by itself.</Notice>
+            : null}
+          {saved?.owed && (
+            <Notice tone="warn">
+              The customer is still owed <strong>₹{saved.owed.amount.toFixed(2)}</strong> from the returned items ({saved.owed.returnNo}).{" "}
+              <a href="/accounting/returns">Pay it back now, or leave it as credit</a>
+            </Notice>
+          )}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {/* A full page load on purpose: it starts a clean billing form. */}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+            <a className="btn-link" href="/accounting/sales" style={{ fontSize: 16, padding: "10px 18px" }}>Next bill</a>
+          </div>
+        </section>
+      )}
       {Number(invoice.is_estimate) === 1 && invoice.status === "POSTED" && (
         <p className="no-print" style={{ color: "#475569" }}>Converted from estimate {String(invoice.estimate_no)}.</p>
       )}
@@ -463,7 +489,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
               </button>
             </form>
           )}
-          {receipt && (
+          {receipt && !justSaved && (
             <div className="no-print" style={{ marginTop: 8 }}>
               <ThermalPrintButton pages={[receiptSteps(receipt)]} label="Print on the small printer" title={receipt.billNo} />
             </div>

@@ -1,9 +1,6 @@
 
 import { salesStaff } from "@/lib/sold-by";
 import { defaultSoldBy } from "@/lib/sold-by-rules";
-import ThermalPrintButton from "@/components/print/ThermalPrintButton";
-import { receiptFor } from "@/lib/receipt-data";
-import { receiptSteps } from "@/lib/escpos";
 import Link from "next/link";
 import { canAccess, canGiveBillDiscount } from "@/lib/access";
 import { customerBalances } from "@/lib/customer-balance";
@@ -18,11 +15,6 @@ import { requireAccess } from "@/lib/auth";
 import { normalizePhone as normalizeIndianPhone } from "@/lib/customer-phone";
 import { bestOffer } from "@/lib/offer-math";
 import { loadOffers } from "@/lib/shop";
-import ShareBillButton from "@/components/ShareBillButton";
-import { autoSendSettings } from "@/lib/wa-auto";
-import { lastAutoSend } from "@/lib/bill-send";
-import { Notice } from "@/components/ui";
-import { normalizePhone as normalizeWaPhone } from "@/lib/whatsapp/core";
 import { GST_STATES } from "@/lib/gst";
 import { loadGstConfig, schemeOn } from "@/lib/gst/data";
 import SalesBillingForm from
@@ -490,32 +482,6 @@ async function SalesContent({ searchParams }: Props) {
       )
     : [[] as RowDataPacket[]];
   const createdSale = createdRows[0];
-  const createdReceipt = createdSale ? await receiptFor(businessId, Number(createdSale.id), user.id).catch(() => null) : null;
-  const autoSend = (await autoSendSettings(businessId)).on;
-  // Bills go out on WhatsApp by themselves when saved (customers who agreed); show how that went.
-  let autoStatus: { ok: boolean; reason: string } | null = null;
-  let customerAgreed = false;
-  if (result === "created" && createdSale?.status === "POSTED" && autoSend) {
-    autoStatus = await lastAutoSend(businessId, Number(createdSale.id));
-    const [agreed] = await db.execute<RowDataPacket[]>(
-      `SELECT c.whatsapp_opt_in FROM acct_sales_headers s JOIN acct_customers c ON c.id = s.customer_id AND c.legal_business_id = s.legal_business_id WHERE s.legal_business_id = ? AND s.id = ?`,
-      [businessId, Number(createdSale.id)]
-    );
-    customerAgreed = Number(agreed[0]?.whatsapp_opt_in ?? 0) === 1;
-  }
-  // Exchange bill: is the customer still owed something from the returned items?
-  const [owedRows] = createdSale
-    ? await db.execute<RowDataPacket[]>(
-        `SELECT r.id, r.return_no,
-                r.refund_value - COALESCE((SELECT SUM(f.amount) FROM acct_sales_refunds f WHERE f.return_id = r.id AND f.status = 'RECORDED'), 0)
-                               - COALESCE((SELECT SUM(p.amount) FROM acct_sales_payments p WHERE p.exchange_return_id = r.id AND p.status = 'RECORDED'), 0) AS owed
-           FROM acct_sales_returns r
-          WHERE r.legal_business_id = ? AND r.id IN (SELECT exchange_return_id FROM acct_sales_payments WHERE sale_id = ? AND exchange_return_id IS NOT NULL)`,
-        [businessId, createdId]
-      )
-    : [[] as RowDataPacket[]];
-  const stillOwed = owedRows[0] && Number(owedRows[0].owed) > 0.004 ? owedRows[0] : null;
-
   const selectedInvoiceId = Number(edit ?? view);
   // A bill with returns on it cannot have its items changed (the return lines point at them).
   const [returnsOnSelected] = edit && Number.isSafeInteger(Number(edit)) && Number(edit) > 0
@@ -726,24 +692,6 @@ async function SalesContent({ searchParams }: Props) {
           Customer returns
         </a>
       </nav>
-
-      {result === "created" && createdSale?.status === "POSTED" && normalizeWaPhone(String(createdSale.customer_phone ?? "")) ? (
-        <div style={{ margin: "0 0 12px", display: "grid", gap: 8 }}>
-          {autoStatus?.ok ? <Notice tone="ok">Bill {String(createdSale.invoice_no)} was sent to the customer on WhatsApp.</Notice>
-            : autoStatus ? <Notice tone="warn">WhatsApp did not send the bill by itself ({autoStatus.reason || "no reason given"}). Use the button to send it.</Notice>
-            : autoSend && customerAgreed ? <Notice tone="info">The bill is being sent to the customer on WhatsApp by itself. Refresh to see that it went.</Notice>
-            : null}
-          {createdReceipt && <ThermalPrintButton pages={[receiptSteps(createdReceipt)]} label={`Print bill ${String(createdSale.invoice_no)} on the small printer`} title={String(createdSale.invoice_no)} auto showAutoChoice />}
-          <ShareBillButton auto={autoSend} saleId={Number(createdSale.id)} label={autoStatus?.ok || (autoSend && customerAgreed) ? `Send bill ${String(createdSale.invoice_no)} again` : `Send bill ${String(createdSale.invoice_no)} on WhatsApp`} style={{ fontSize: 18, padding: "14px 22px" }} />
-        </div>
-      ) : null}
-
-      {result === "created" && stillOwed ? (
-        <p role="status" style={{ background: "#fffbeb", border: "1px solid #fde68a", padding: 12, borderRadius: 8 }}>
-          The customer is still owed <strong>₹{Number(stillOwed.owed).toFixed(2)}</strong> from the returned items ({String(stillOwed.return_no)}).{" "}
-          <a className="btn-link btn-link-primary" href="/accounting/returns">Pay it back now, or leave it as credit</a>
-        </p>
-      ) : null}
 
       {result && (
         <p role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 }}>

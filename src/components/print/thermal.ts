@@ -107,10 +107,10 @@ export async function printInWindow(pages: Step[][], title: string): Promise<voi
   w.document.close();
 }
 
-/** This computer prints every bill as soon as it is saved (a choice kept in this browser only). */
+/** This computer prints every bill as soon as it is saved (a choice kept in this browser only; on unless switched off). */
 export const AUTO_PRINT_KEY = "abhicore.autoPrintBills";
 export function autoPrintOn(): boolean {
-  try { return localStorage.getItem(AUTO_PRINT_KEY) === "1"; } catch { return false; }
+  try { return localStorage.getItem(AUTO_PRINT_KEY) !== "0"; } catch { return true; }
 }
 export function setAutoPrint(on: boolean) {
   try { localStorage.setItem(AUTO_PRINT_KEY, on ? "1" : "0"); } catch { /* storage blocked */ }

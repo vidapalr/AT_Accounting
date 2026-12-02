@@ -469,3 +469,9 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - `acct_staff_shift_moves`: Staff > Shift roster marks days at another branch (one row per person per day, up to 31 days at a time). A day cannot be removed once that month is paid.
 - Pay: `monthCostShares` (staff-posting-data.ts) splits the slip's gross and employer cost by days worked (attendance PRESENT/IN = 1, HALF_DAY = 0.5) at each place: shift move, else posting on that day. Largest-remainder split in paise (`staff-postings.ts`, tested). More than one place → `acct_expense_shares` rows; the ledger posts one debit per share (`expenseEntry` shares) and the expense header carries the biggest share's branch. No days → the month-end posting. Old expenses unchanged.
 - Staff records list shows each person's branch and warns about people counted at the group office.
+
+## Confirmed bill opens and prints by itself (2 Dec 2026; no migration)
+
+- Confirm sale now lands on the bill page (`/accounting/sales/[id]?saved=1`): a green "Bill saved" panel with Print bill (prints by itself when this browser already has the printer allowed), WhatsApp status, money still owed on an exchange, and Next bill. Drafts and estimates stay on the billing page. A double press opens the same bill without printing again.
+- Printing every bill by itself is now on unless switched off on that computer (`abhicore.autoPrintBills` = "0"). The `saved` mark is taken off the address once the page opens, so a refresh does not print again. Before: the print button only showed when the customer had a mobile number, and auto-print was off by default.
+- Shared `billSavedInfo` (`src/lib/bill-saved.ts`) replaces the old block on the billing page.

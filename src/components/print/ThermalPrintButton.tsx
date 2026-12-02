@@ -59,9 +59,15 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
       setDirect(d);
       setPaired(Boolean(p));
       setAutoOn(autoPrintOn());
-      if (auto && !done.current && autoPrintOn() && p) {
+      if (auto && !done.current && autoPrintOn()) {
         done.current = true;
-        await run(false);
+        // Printed once: a refresh of this page must not print the bill again.
+        try {
+          const u = new URL(window.location.href);
+          if (u.searchParams.has("saved")) { u.searchParams.delete("saved"); window.history.replaceState(window.history.state, "", u.toString()); }
+        } catch { /* leave the address as it is */ }
+        if (p) await run(false);
+        else setStatus(d ? "Press the button to print. First time only: choose the printer marked \"Paired\"; after that bills print by themselves." : "This browser cannot print by itself. Press the button to print (Chrome on a computer prints straight to the small printer).");
       }
     })();
     return () => { alive = false; };
@@ -88,8 +94,8 @@ export default function ThermalPrintButton({ pages, label, title, auto = false, 
           </label>
         )}
       </div>
-      {status && <span role="status" style={{ color: /Printed|printed|Stopped/.test(status) ? "#166534" : "#b91c1c" }}>{status}</span>}
-      {direct && !paired && <small style={{ color: "#64748b" }}>First time only: press the button and choose your printer marked &quot;Paired&quot; (for example CIE-DYNO-211123 - Paired). Chrome then remembers it.</small>}
+      {status && <span role="status" style={{ color: /Printed|printed|Stopped/.test(status) ? "#166534" : /^(Press|This browser)/.test(status) ? "#92400e" : "#b91c1c" }}>{status}</span>}
+      {direct && !paired && !status && <small style={{ color: "#64748b" }}>First time only: press the button and choose your printer marked &quot;Paired&quot; (for example CIE-DYNO-211123 - Paired). Chrome then remembers it.</small>}
     </div>
   );
 }

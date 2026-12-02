@@ -175,10 +175,11 @@ export async function createSaleAction(
   if (!submitToken && confirmDraftId === 0) errorRedirect("reload-form");
   if (submitToken && confirmDraftId === 0) {
     const [dup] = await db.execute<RowDataPacket[]>(
-      "SELECT id FROM acct_sales_headers WHERE legal_business_id = ? AND submit_token = ? LIMIT 1",
+      "SELECT id, status FROM acct_sales_headers WHERE legal_business_id = ? AND submit_token = ? LIMIT 1",
       [businessId, submitToken]
     );
-    if (dup[0]) redirect(`${PAGE}?result=created&id=${dup[0].id}`);
+    // Pressed twice: show the bill already made (no second print).
+    if (dup[0]) redirect(dup[0].status === "POSTED" ? `/accounting/sales/${dup[0].id}` : `${PAGE}?result=created&id=${dup[0].id}`);
   }
 
   const phone10 = normalizePhone(customerPhone);
@@ -1030,7 +1031,8 @@ export async function createSaleAction(
     }
     revalidatePath(PAGE);
     revalidatePath("/accounting/stock");
-    redirect(`${PAGE}?result=created&id=${createdId}`);
+    // A confirmed bill opens straight away, and prints there by itself (owner, 2 Dec 2026). Drafts and estimates stay here.
+    redirect(mode === "POSTED" ? `/accounting/sales/${createdId}?saved=1` : `${PAGE}?result=created&id=${createdId}`);
   }
 
   errorRedirect(result);
