@@ -1,4 +1,7 @@
 
+import ThermalPrintButton from "@/components/print/ThermalPrintButton";
+import { receiptFor } from "@/lib/receipt-data";
+import { receiptSteps } from "@/lib/escpos";
 import { Suspense } from "react";
 import DocumentHeader from "@/components/DocumentHeader";
 import BillTerms from "@/components/BillTerms";
@@ -107,6 +110,8 @@ async function InvoiceDetails({ params, searchParams }: Props) {
   const businessId = user.legal_business_id;
   const brand = await getBrand(businessId);
   const mine = divisionSql(user, "s.division_id");
+  // The bill for the 58 mm Bluetooth printer (only for confirmed bills and estimates).
+  const receipt = /^[1-9]\d{0,9}$/.test(String(id)) ? await receiptFor(user.legal_business_id, Number(id), user.id, mine).catch(() => null) : null;
   const query = await searchParams;
   const payResult = query?.pay;
   const mobileResult = query?.mobile;
@@ -456,6 +461,11 @@ async function InvoiceDetails({ params, searchParams }: Props) {
                 {invoice.customer_address ? "Change address" : "Add address"}
               </button>
             </form>
+          )}
+          {receipt && (
+            <div className="no-print" style={{ marginTop: 8 }}>
+              <ThermalPrintButton pages={[receiptSteps(receipt)]} label="Print on the small printer" title={receipt.billNo} />
+            </div>
           )}
           {(invoice.status === "POSTED" || (Number(invoice.is_estimate) === 1 && invoice.status === "DRAFT")) && (
             <div className="no-print" style={{ marginTop: 8 }}>

@@ -450,3 +450,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Markdown: proxy rewrites `Accept: text/markdown` on `/`, `/about`, `/contact`, `/terms` to `/api/agent-md`.
 - MCP: `/api/mcp` (Streamable HTTP, JSON, stateless, read-only tools get_business_info / search_products / get_product, public shop data only) and `/.well-known/mcp/server-card.json`; WebMCP registers the same tools via `navigator.modelContext.registerTool` on the home page.
 - The shop address allows these paths too (proxy SHOP_ALLOWED).
+
+## 58 mm Bluetooth printer: bills and price stickers (2 Dec 2026; no migration)
+
+- `src/lib/escpos.ts` (pure, tested): ESC/POS steps → bytes (QR as raster picture, works on any ESC/POS printer), plain-text preview, 32-character layout; `receiptSteps`, `stickerSteps`, `scannedCode`.
+- Printing from the browser: `components/print/thermal.ts` uses Web Serial (Chrome/Edge on the computer; the paired printer's COM port, e.g. COM8), remembered after the first choice; phones and other browsers get a 58 mm print page. `ThermalPrintButton` on the bill page and on the "bill saved" screen; "Print every bill as soon as it is saved (this computer)" is a per-browser choice (localStorage).
+- Bill data: `receipt-data.ts`. Stickers: Products > SKU > Stickers and Purchase > Print price stickers (one per piece received) at `/accounting/products/stickers`; data in `sticker-data.ts` (price = usual selling price).
+- Sticker QR = `<shop address>/i/<barcode or SKU>`: `/i/[code]` opens the item in the online shop (or shows name, size, price); the billing screen has a scan box that reads the same code (or a barcode / SKU) and adds the item or one more of it.

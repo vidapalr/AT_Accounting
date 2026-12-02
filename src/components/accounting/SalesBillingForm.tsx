@@ -10,6 +10,7 @@ import { useFormStatus } from "react-dom";
 import { previewRewardsAction, type RewardPreview } from "@/lib/rewards-actions";
 import { useSearchParams } from "next/navigation";
 import styles from "./SalesBillingForm.module.css";
+import { scannedCode } from "@/lib/escpos";
 import {
   createSaleAction,
   updateSaleAction,
@@ -35,6 +36,8 @@ type ProductOption = {
   branchId: number;
   name: string;
   sku: string;
+  /** The barcode printed on its sticker (scanned into the scan box). */
+  barcode?: string | null;
   unit: string;
   available: number;
   active: boolean;
@@ -300,6 +303,33 @@ export default function SalesBillingForm({
       ...product,
       available: product.available + restoredQuantity,
     };
+  }
+
+  /** The selling price a newly chosen item starts with (its usual price, else the lowest allowed). */
+  function startPrice(selected: ProductOption | undefined) {
+    return selected?.suggestedPrice != null ? String(selected.suggestedPrice)
+      : selected?.minPrice != null ? String(selected.minPrice) : "";
+  }
+
+  const [scan, setScan] = useState("");
+  const [scanNote, setScanNote] = useState("");
+  /** A sticker's QR code (or a typed barcode / SKU): add the item, or one more of it if it is already on the bill. */
+  function addScanned(text: string) {
+    const code = scannedCode(text).toLowerCase();
+    if (!code) return;
+    const hit = products.find(p => p.branchId === branchId && (p.barcode?.toLowerCase() === code || p.sku.toLowerCase() === code));
+    if (!hit) { setScanNote(`No item with code ${scannedCode(text)} at this branch.`); return; }
+    setScanNote(`${hit.name} (${hit.sku}) added.`);
+    setRows(current => {
+      const same = current.find(r => r.variantId === hit.id);
+      if (same) return current.map(r => r.key === same.key ? { ...r, quantity: String(Number(r.quantity || 0) + 1) } : r);
+      const row = {
+        variantId: hit.id, quantity: "1", price: startPrice(hit),
+        discount: hit.offer ? hit.offer.offPerUnit.toFixed(2) : "0", reason: "",
+      };
+      const empty = current.find(r => !r.variantId);
+      return empty ? current.map(r => r.key === empty.key ? { ...r, ...row } : r) : [...current, { ...newSaleRow(), ...row }];
+    });
   }
 
   function updateRow(
@@ -737,6 +767,23 @@ export default function SalesBillingForm({
           <span className={styles.step}>2</span> What are they buying?
         </h2>
 
+        <label className={styles.field} style={{ marginBottom: 10 }}>
+          Scan a sticker or type a code
+          <input
+            value={scan}
+            onChange={e => setScan(e.target.value)}
+            onKeyDown={e => {
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              addScanned(scan);
+              setScan("");
+            }}
+            placeholder="Scan the QR code or barcode, or type the SKU, then Enter"
+            autoComplete="off"
+            inputMode="text"
+          />
+          {scanNote && <span role="status" className={styles.stock}>{scanNote}</span>}
+        </label>
         <div className={styles.items}>
           {rows.map((row, index) => {
             const product = findProduct(row.variantId);

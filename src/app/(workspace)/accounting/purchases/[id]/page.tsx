@@ -388,6 +388,7 @@ async function PurchaseDetailContent({
               <Link className="btn-link" href="/accounting/purchase-management">Pay the supplier</Link>
               <Link className="btn-link" href="/accounting/catalogue">Add photos / put on website</Link>
               <Link className="btn-link" href="/accounting/catalogue/new-stock">Tell customers</Link>
+              <Link className="btn-link" href={`/accounting/products/stickers?purchase=${purchase.id}`}>Print price stickers</Link>
             </p>
           </>
         ) : purchase.status !== "DRAFT" ? (

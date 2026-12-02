@@ -550,6 +550,7 @@ async function ProductMasterContent({
                         <button type="submit">Save</button>
                       </form>
                     </details>
+                    <Link href={`/accounting/products/stickers?variant=${v.id}&count=1`} style={{ display: "inline-block", marginTop: 4 }}>Stickers</Link>
                   </td>
                 </tr>
               ))}

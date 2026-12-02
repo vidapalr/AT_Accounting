@@ -17,7 +17,7 @@ type Row = RowDataPacket & Record<string, string | number | null>;
 export type BillSendResult = { url?: string; sent?: boolean; note?: string; error?: string };
 
 /** The private link token of a bill, made once. */
-async function shareToken(businessId: number, saleId: number, userId: number | null): Promise<string> {
+export async function shareToken(businessId: number, saleId: number, userId: number | null): Promise<string> {
   const read = async () =>
     (await db.execute<Row[]>(`SELECT token FROM acct_invoice_shares WHERE legal_business_id = ? AND sale_id = ?`, [businessId, saleId]))[0][0];
   const existing = await read();

@@ -1,0 +1,85 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import type { Step } from "@/lib/escpos";
+import { autoPrintOn, canPrintDirect, choosePrinter, knownPrinter, printInWindow, printSteps, setAutoPrint } from "./thermal";
+
+const big = { fontSize: 16, padding: "10px 18px", minHeight: 44 } as const;
+
+/**
+ * "Print on the small printer": prints one or more pages (a bill, or stickers) on the 58 mm Bluetooth printer.
+ * With `auto`, the page prints by itself as soon as it opens, when this computer is set to print every bill.
+ */
+export default function ThermalPrintButton({ pages, label, title, auto = false, showAutoChoice = false }: {
+  pages: Step[][]; label: string; title: string; auto?: boolean; showAutoChoice?: boolean;
+}) {
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [direct, setDirect] = useState(false);
+  const [paired, setPaired] = useState(false);
+  const [autoOn, setAutoOn] = useState(false);
+  const done = useRef(false);
+
+  const run = async (ask: boolean) => {
+    setBusy(true);
+    setStatus("");
+    try {
+      if (!canPrintDirect()) {
+        await printInWindow(pages, title);
+        return;
+      }
+      const p = ask ? await choosePrinter() : await knownPrinter();
+      if (!p) { setStatus("Choose the printer's port (for example COM8)."); return; }
+      setPaired(true);
+      for (const page of pages) await printSteps(page, p);
+      setStatus(pages.length > 1 ? `${pages.length} printed.` : "Printed.");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      setStatus(/No port selected|cancel/i.test(msg) ? "No printer chosen." : msg || "Could not print.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    // What this browser can do, read once after the page opens (it is not known on the server).
+    let alive = true;
+    (async () => {
+      const d = canPrintDirect();
+      const p = d ? await knownPrinter() : null;
+      if (!alive) return;
+      setDirect(d);
+      setPaired(Boolean(p));
+      setAutoOn(autoPrintOn());
+      if (auto && !done.current && autoPrintOn() && p) {
+        done.current = true;
+        await run(false);
+      }
+    })();
+    return () => { alive = false; };
+    // run only once when the page opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div style={{ display: "grid", gap: 6 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <button type="button" className="btn-link btn-link-primary" style={big} disabled={busy} onClick={() => run(direct && !paired)}>
+          {busy ? "Printing…" : label}
+        </button>
+        {direct && paired && (
+          <button type="button" className="btn-link" onClick={() => run(true)} disabled={busy}>Change printer</button>
+        )}
+        {showAutoChoice && (
+          <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <input type="checkbox" checked={autoOn} onChange={(e) => { setAutoOn(e.target.checked); setAutoPrint(e.target.checked); }} />
+            Print every bill as soon as it is saved (this computer)
+          </label>
+        )}
+      </div>
+      {status && <span role="status" style={{ color: /Printed|printed/.test(status) ? "#166534" : "#b91c1c" }}>{status}</span>}
+      {direct && !paired && <small style={{ color: "#64748b" }}>First time: press the button and choose the printer&apos;s port (for example COM8).</small>}
+    </div>
+  );
+}

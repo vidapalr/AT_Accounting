@@ -1,4 +1,7 @@
 
+import ThermalPrintButton from "@/components/print/ThermalPrintButton";
+import { receiptFor } from "@/lib/receipt-data";
+import { receiptSteps } from "@/lib/escpos";
 import Link from "next/link";
 import { canAccess, canGiveBillDiscount } from "@/lib/access";
 import { customerBalances } from "@/lib/customer-balance";
@@ -129,6 +132,7 @@ async function SalesContent({ searchParams }: Props) {
        l.branch_id AS branchId,
        p.product_name AS name,
        v.sku,
+       v.barcode,
        v.unit_of_measure AS unit,
        v.status AS variant_status,
        p.status AS product_status,
@@ -152,7 +156,7 @@ async function SalesContent({ searchParams }: Props) {
        AND l.status = 'ACTIVE'${scopeL.sql}
      GROUP BY
        l.id, l.branch_id, v.id, p.id, p.fabric,
-       p.product_name, v.sku, v.unit_of_measure,
+       p.product_name, v.sku, v.barcode, v.unit_of_measure,
        v.status, p.status
      ORDER BY p.product_name, v.sku`,
     [businessId, ...scopeL.params]
@@ -317,6 +321,7 @@ async function SalesContent({ searchParams }: Props) {
       branchId: Number(p.branchId),
       name: String(p.name),
       sku: String(p.sku),
+      barcode: p.barcode ? String(p.barcode) : null,
       unit: String(p.unit),
       available: Number(p.available),
       active:
@@ -482,6 +487,7 @@ async function SalesContent({ searchParams }: Props) {
       )
     : [[] as RowDataPacket[]];
   const createdSale = createdRows[0];
+  const createdReceipt = createdSale ? await receiptFor(businessId, Number(createdSale.id), user.id).catch(() => null) : null;
   const autoSend = (await autoSendSettings(businessId)).on;
   // Bills go out on WhatsApp by themselves when saved (customers who agreed); show how that went.
   let autoStatus: { ok: boolean; reason: string } | null = null;
@@ -714,6 +720,7 @@ async function SalesContent({ searchParams }: Props) {
             : autoStatus ? <Notice tone="warn">WhatsApp did not send the bill by itself ({autoStatus.reason || "no reason given"}). Use the button to send it.</Notice>
             : autoSend && customerAgreed ? <Notice tone="info">The bill is being sent to the customer on WhatsApp by itself. Refresh to see that it went.</Notice>
             : null}
+          {createdReceipt && <ThermalPrintButton pages={[receiptSteps(createdReceipt)]} label={`Print bill ${String(createdSale.invoice_no)} on the small printer`} title={String(createdSale.invoice_no)} auto showAutoChoice />}
           <ShareBillButton auto={autoSend} saleId={Number(createdSale.id)} label={autoStatus?.ok || (autoSend && customerAgreed) ? `Send bill ${String(createdSale.invoice_no)} again` : `Send bill ${String(createdSale.invoice_no)} on WhatsApp`} style={{ fontSize: 18, padding: "14px 22px" }} />
         </div>
       ) : null}
