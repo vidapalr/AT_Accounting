@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { StaffPlaceSection } from "@/components/staff/StaffPlaceSection";
 import { StaffLoginPanel } from "@/components/staff/StaffLoginPanel";
 import { setStaffLoginStatusAction } from "@/lib/staff-login-actions";
 import { ROLE_LABELS } from "@/lib/access";
@@ -212,6 +213,7 @@ async function Content({ params, searchParams }: Props) {
 
       {tab === "details" && (
         <>
+      <StaffPlaceSection businessId={businessId} employee={{ id: Number(e.id), branchId: e.branch_id === null ? null : Number(e.branch_id), active: e.status !== "LEFT" }} />
       <section style={box} id="details">
         <h2>Contact and job details (for letters)</h2>
         {"employee_code" in e ? (

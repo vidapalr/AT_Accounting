@@ -865,6 +865,13 @@ export async function buildLedgerDrafts(
     (await selectOptional(conn, `SELECT id, gst_mode, cgst_amount AS cgst, sgst_amount AS sgst, igst_amount AS igst FROM acct_expenses WHERE legal_business_id = ? AND status = 'CONFIRMED' AND gst_mode <> 'NONE'`, [businessId]))
       .map((r) => [Number(r.id), r])
   );
+  // Salaries split across branches by days worked (migration 110).
+  const expenseShares = new Map<number, Array<{ dims: ReturnType<typeof dims>; amount: string }>>();
+  for (const sh of await selectOptional(conn, `SELECT expense_id, division_id, branch_id, amount FROM acct_expense_shares WHERE legal_business_id = ? ORDER BY id`, [businessId])) {
+    const list = expenseShares.get(Number(sh.expense_id)) ?? [];
+    list.push({ dims: dims(sh.division_id, sh.branch_id), amount: str(sh.amount) });
+    expenseShares.set(Number(sh.expense_id), list);
+  }
   const expenseById = new Map<number, Row>();
   for (const e of expenses) {
     const eg = expenseGst.get(Number(e.id));
@@ -883,6 +890,7 @@ export async function buildLedgerDrafts(
         dims: dims(e.division_id, e.branch_id),
         isSetupCost: Number(e.is_setup_cost) === 1,
         gst,
+        shares: expenseShares.get(Number(e.id)),
       })
     );
     if (Number(e.is_setup_cost) === 1) {

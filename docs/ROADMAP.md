@@ -462,3 +462,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 
 - `acct_sales_headers.sold_by_kind` (OWNER/STAFF, default OWNER = every past bill) and `sold_by_employee_id`. Billing and edit screens ask "Sold by" (required on confirmed bills; starts with the person billing if on the staff list, Owner for the owner). Shown on the bill page and the printed bill. Rules `sold-by-rules.ts` (tested), data `sold-by.ts`. First piece of tracker 1.25 phase D.
 - Printer: `choosePrinter` asks with the Bluetooth SPP filter (lists "CIE-DYNO-211123 - Paired"), which Chrome remembers between bills and days; `knownPrinter` prefers a remembered Bluetooth port; Change printer lists every port.
+
+## Staff postings, transfers and shift roster (2 Dec 2026; migration 110) – tracker 1.25 phases A and B
+
+- `acct_staff_postings` keeps where each person works (division, branch, or NULL = group office) from/to a date; migration backfills one open posting per person from the staff record. Add person requires a choice ("Group office (not a shop)" or a branch) and opens the first posting. Staff record > Details > "Where they work": Move (from a date, not in the future, not before the current posting; same-day = change), with history. `acct_employees.division_id/branch_id` follow the open posting.
+- `acct_staff_shift_moves`: Staff > Shift roster marks days at another branch (one row per person per day, up to 31 days at a time). A day cannot be removed once that month is paid.
+- Pay: `monthCostShares` (staff-posting-data.ts) splits the slip's gross and employer cost by days worked (attendance PRESENT/IN = 1, HALF_DAY = 0.5) at each place: shift move, else posting on that day. Largest-remainder split in paise (`staff-postings.ts`, tested). More than one place → `acct_expense_shares` rows; the ledger posts one debit per share (`expenseEntry` shares) and the expense header carries the biggest share's branch. No days → the month-end posting. Old expenses unchanged.
+- Staff records list shows each person's branch and warns about people counted at the group office.

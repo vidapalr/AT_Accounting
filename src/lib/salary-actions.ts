@@ -1,5 +1,6 @@
 "use server";
 
+import { placeFromChoice, startPosting } from "@/lib/staff-posting-data";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -35,7 +36,7 @@ export async function addEmployeeAction(formData: FormData) {
   const wa = text("whatsapp_number").replace(/\D/g, "").slice(-10);
   const phoneRaw = text("phone");
   const phone = phoneRaw ? normalizePhone(phoneRaw) : null;
-  const branchId = Number(text("branch_id")) || null;
+  const placeChoice = text("branch_id");
   const joined = /^\d{4}-\d{2}-\d{2}$/.test(text("joined_on")) ? text("joined_on") : null;
   if (name.length < 2 || name.length > 150) go(month, "error", "Write the person's name.");
   if (monthly && (!money.test(salary) || Number(salary) <= 0)) go(month, "error", "Type the monthly salary in rupees.");
@@ -44,15 +45,10 @@ export async function addEmployeeAction(formData: FormData) {
   if (wa && wa.length !== 10) go(month, "error", "The WhatsApp number must be 10 digits.");
   if (phoneRaw && phone === null) go(month, "error", "That mobile number does not look right (10 digits).");
 
-  let divisionId: number | null = null;
-  if (branchId) {
-    const [b] = await db.execute<RowDataPacket[]>(
-      `SELECT division_id FROM acct_branches WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`,
-      [user.legal_business_id, branchId]
-    );
-    if (b.length !== 1) go(month, "error", "Choose a branch from the list.");
-    divisionId = Number(b[0].division_id);
-  }
+  // Every person belongs to the group; where they work decides which branch's profit carries their cost.
+  const place = await placeFromChoice(db, user.legal_business_id, placeChoice);
+  if (!place) go(month, "error", "Choose where the person works: a branch, or the group office.");
+  const { divisionId, branchId } = place;
   if (wa) {
     const [clash] = await db.query<RowDataPacket[]>(
       `SELECT full_name FROM acct_employees WHERE legal_business_id = ? AND whatsapp_number = ? AND status = 'ACTIVE' LIMIT 1`,
@@ -88,6 +84,7 @@ export async function addEmployeeAction(formData: FormData) {
     } catch { /* migration 062 not run yet */ }
   }
   await ensureEmployeeCode(db, user.legal_business_id, saved.insertId);
+  await startPosting(db, user.legal_business_id, saved.insertId, place, joined ?? todayIso(), user.id);
   await db.execute(
     `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
      VALUES (?, ?, 'EMPLOYEE_ADDED', 'EMPLOYEE', ?, ?)`,

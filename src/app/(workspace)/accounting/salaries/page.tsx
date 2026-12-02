@@ -37,7 +37,8 @@ async function SalariesContent({ searchParams }: Props) {
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(query.month ?? "") ? String(query.month) : nowMonth;
 
   const listSql = (extra: string) =>
-    `SELECT e.id, e.full_name, e.phone, e.job_title, e.monthly_salary, e.status,${extra}
+    `SELECT e.id, e.full_name, e.phone, e.job_title, e.monthly_salary, e.status, e.branch_id,
+            (SELECT b.branch_name FROM acct_branches b WHERE b.id = e.branch_id AND b.legal_business_id = e.legal_business_id) AS branch_name,${extra}
             s.amount AS paid_amount, s.advance_deducted, DATE_FORMAT(s.paid_on, '%d %b') AS paid_on,
             COALESCE((SELECT SUM(a.amount) FROM acct_staff_advances a WHERE a.employee_id = e.id AND a.legal_business_id = e.legal_business_id), 0)
               - COALESCE((SELECT SUM(r.amount) FROM acct_staff_advance_recoveries r WHERE r.employee_id = e.id), 0) AS advance_left,
@@ -111,12 +112,20 @@ async function SalariesContent({ searchParams }: Props) {
           <a className="btn-link btn-link-primary" style={bigButton} href="#add">Add a person</a>
           <Link className="btn-link" href={`/accounting/payroll?month=${month}`}>Payroll</Link>
           <Link className="btn-link" href="/accounting/attendance">Attendance</Link>
+          <Link className="btn-link" href="/accounting/salaries/roster">Shift roster</Link>
           <Link className="btn-link" href="/accounting/staff-advances">Advances</Link>
           <Link className="btn-link" href="/accounting/letter-templates">Letter templates</Link>
         </>}
       />
       {query.saved && <Notice tone="ok">{query.saved.slice(0, 300)}</Notice>}
       {query.error && <Notice tone="error">{query.error.slice(0, 300)}</Notice>}
+      {active.some((p) => p.branch_id === null) && (
+        <Notice tone="warn">
+          Counted at the group office, not a shop:{" "}
+          {active.filter((p) => p.branch_id === null).map((p, i) => <span key={String(p.id)}>{i ? ", " : ""}<Link href={`/accounting/salaries/${p.id}?tab=details#place`}>{String(p.full_name)}</Link></span>)}.
+          If they work at a shop, open them and press Move, so their salary counts in that shop&apos;s profit.
+        </Notice>
+      )}
       {copyMissing.length > 0 && (
         <Notice tone="warn">
           Accepted letters without a signed copy in the folder:{" "}
@@ -153,7 +162,7 @@ async function SalariesContent({ searchParams }: Props) {
                   <tr key={String(p.id)} style={{ opacity: left ? 0.65 : 1 }}>
                     <td style={cell}>
                       <Link href={`/accounting/salaries/${p.id}`} style={{ fontWeight: 700, fontSize: 16 }}>{p.full_name}</Link>{left ? <> <Badge>Left</Badge></> : null}
-                      <div style={{ color: "#64748b", fontSize: 13 }}>{[p.employee_code, p.job_title, p.phone ? prettyPhone(String(p.phone)) : null].filter(Boolean).join(" · ")}</div>
+                      <div style={{ color: "#64748b", fontSize: 13 }}>{[p.employee_code, p.branch_name ?? "Group office", p.job_title, p.phone ? prettyPhone(String(p.phone)) : null].filter(Boolean).join(" · ")}</div>
                     </td>
                     <td style={cell}>{typeWords[String(p.employment_type ?? "FULL_TIME")] ?? "Full time"}</td>
                     <td style={{ ...cell, whiteSpace: "nowrap" }}>{payLabel(p).replace(/^Salary /, "")}</td>
@@ -183,9 +192,10 @@ async function SalariesContent({ searchParams }: Props) {
           <label>Mobile (for pay slips)<input name="phone" inputMode="tel" style={field} /></label>
           <label>WhatsApp number for attendance and letters (optional)<input name="whatsapp_number" inputMode="numeric" maxLength={14} style={field} /></label>
           <label>Job (optional)<input name="job_title" maxLength={100} style={field} /></label>
-          <label>Branch
-            <select name="branch_id" defaultValue={branches.length === 1 ? String(branches[0].id) : ""} style={field}>
-              <option value="">Whole business</option>
+          <label>Works at
+            <select name="branch_id" required defaultValue={branches.length === 1 ? String(branches[0].id) : ""} style={field}>
+              <option value="" disabled>Choose where they work</option>
+              <option value="GROUP">Group office (not a shop)</option>
               {branches.map((b) => <option key={String(b.id)} value={String(b.id)}>{b.branch_name}</option>)}
             </select>
           </label>

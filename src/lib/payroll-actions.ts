@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { isMissingColumn } from "@/lib/db-errors";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { QuickExpenseError, recordExpensePayment, recordQuickExpense } from "@/lib/expense-quick";
+import { monthCostShares, saveExpenseShares } from "@/lib/staff-posting-data";
 import { takeBackAdvance } from "@/lib/staff-advance-recovery";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { todayInIndia } from "@/lib/format";
@@ -135,8 +136,11 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       if (slip.employee.advance > (await advanceOwed(conn, biz, Number(e.id))))
         throw new QuickExpenseError(`${e.full_name}: the advance to take back is more than is still owed. Correct it on the draft, then pay`);
       if (slip.gross <= 0n) throw new QuickExpenseError(`${e.full_name} has no salary for this month (0 days)`);
-      const division = e.division_id === null ? null : Number(e.division_id);
-      const branch = e.branch_id === null ? null : Number(e.branch_id);
+      // Owner decision D1: the month's cost is split by the days worked at each branch (postings and shift moves).
+      const who = { id: Number(e.id), divisionId: e.division_id === null ? null : Number(e.division_id), branchId: e.branch_id === null ? null : Number(e.branch_id) };
+      const salaryParts = await monthCostShares(conn, biz, who, month, slip.gross);
+      const division = salaryParts[0].divisionId;
+      const branch = salaryParts[0].branchId;
       const today = todayInIndia();
       const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE" };
 
@@ -147,6 +151,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
         remarks: `Net ${rupeesText(slip.net)}; PF ${rupeesText(slip.employee.pf)}, ESI ${rupeesText(slip.employee.esi)}, PT ${rupeesText(slip.employee.pt)}, TDS ${rupeesText(slip.employee.tds)} owing to government`,
         divisionId: division, branchId: branch, pay,
       });
+      await saveExpenseShares(conn, biz, salary.id, salaryParts);
       await takeBackAdvance(conn, { businessId: biz, employeeId: Number(e.id), expenseId: salary.id, divisionId: division, amount: slip.employee.advance, date: today, userId: user.id });
 
       let employerExpenseId: number | null = null;
@@ -158,6 +163,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
           divisionId: division, branchId: branch, pay,
         });
         employerExpenseId = er.id;
+        await saveExpenseShares(conn, biz, er.id, await monthCostShares(conn, biz, who, month, slip.employerCost));
       }
 
       await conn.query(

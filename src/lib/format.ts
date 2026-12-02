@@ -16,3 +16,6 @@ export const daysAgoInIndia = (n: number): string => new Date(Date.now() + 5.5 *
 
 /** Milliseconds now. Screens use this instead of Date.now() so rendering stays a plain read of the request time. */
 export const requestTimeMs = (): number => Date.now();
+
+/** 2026-12-02 → 02-12-2026 (the way dates are shown on screens and slips). */
+export const dmy = (iso: string): string => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : iso);

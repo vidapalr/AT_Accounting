@@ -590,8 +590,12 @@ export function expenseEntry(expense: {
   isSetupCost?: boolean;
   /** ITC: GST inside the bill comes back as input credit. RCM: the business owes the GST itself and claims it back. */
   gst?: { mode: "ITC" | "RCM"; amounts: GstAmounts };
+  /** The cost split across branches (a salary by days worked at each). Used only when they add up to the amount. */
+  shares?: Array<{ dims: Dimensions; amount: string }>;
 }): JournalDraft {
   const amount = parseMoney(expense.amount);
+  const shares = expense.shares && !expense.gst && !expense.isSetupCost && expense.shares.length > 1
+    && expense.shares.reduce((t, x) => t + parseMoney(x.amount), 0n) === amount ? expense.shares : null;
   const g = gstPaise(expense.gst?.amounts);
   const itc = expense.gst?.mode === "ITC";
   const rcm = expense.gst?.mode === "RCM";
@@ -603,7 +607,9 @@ export function expenseEntry(expense: {
     : expenseAccountForCategory(expense.category);
 
   return makeDraft("EXPENSE", expense.id, expense.date, memo, [
-    debit(expenseAccount, itc ? amount - g.total : amount, expense.dims, memo),
+    ...(shares
+      ? shares.map((x) => debit(expenseAccount, parseMoney(x.amount), x.dims, memo))
+      : [debit(expenseAccount, itc ? amount - g.total : amount, expense.dims, memo)]),
     debit(ACCOUNT.GST_INPUT_CGST, g.cgst, expense.dims, `${memo} GST input credit`),
     debit(ACCOUNT.GST_INPUT_SGST, g.sgst, expense.dims, `${memo} GST input credit`),
     debit(ACCOUNT.GST_INPUT_IGST, g.igst, expense.dims, `${memo} GST input credit`),

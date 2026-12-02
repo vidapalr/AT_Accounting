@@ -186,6 +186,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Statutory dues and returns", href: "/accounting/payroll/dues", hint: "PF, ESI, professional tax and TDS owed to the government; files to upload; tax certificates" },
       { label: "Staff records", href: "/accounting/salaries", hint: "People, salaries, joining and leaving, letters" },
       { label: "Attendance register", href: "/accounting/attendance", hint: "IN and OUT from WhatsApp, days present, leave and weekly off" },
+      { label: "Shift roster", href: "/accounting/salaries/roster", hint: "Days someone worked at another branch, so the salary counts there" },
       { label: "Staff advances", href: "/accounting/staff-advances", hint: "Money given to staff before payday, taken off their salary" },
       { label: "Letter templates", href: "/accounting/letter-templates", hint: "Wording of offer, joining, salary and leaving letters" },
       { label: "Payroll settings", href: "/accounting/payroll/settings", hint: "Switch PF, ESI, professional tax and TDS on; how a salary is split" },
