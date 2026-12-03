@@ -475,3 +475,11 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Confirm sale now lands on the bill page (`/accounting/sales/[id]?saved=1`): a green "Bill saved" panel with Print bill (prints by itself when this browser already has the printer allowed), WhatsApp status, money still owed on an exchange, and Next bill. Drafts and estimates stay on the billing page. A double press opens the same bill without printing again.
 - Printing every bill by itself is now on unless switched off on that computer (`abhicore.autoPrintBills` = "0"). The `saved` mark is taken off the address once the page opens, so a refresh does not print again. Before: the print button only showed when the customer had a mobile number, and auto-print was off by default.
 - Shared `billSavedInfo` (`src/lib/bill-saved.ts`) replaces the old block on the billing page.
+
+## Staff requests and approvals through the reporting line (3 Dec 2026; migration 111) – tracker 1.25 phase C
+
+- Staff record > Details: "Manager (answers their requests)" chosen from the staff list (`reports_to_employee_id`); the letters keep the manager's name in the old Reports to words. A loop (A reports to B who reports to A) is refused.
+- Staff > Requests and approvals (`/accounting/requests`, open to every staff login except investors; each person sees only their own, managers their team): Leave, Correct my attendance, Work at another branch, Salary advance. The owner and salary staff can also ask for someone without a login.
+- Rules (`src/lib/staff-requests.ts`, tested; owner decision D3): the manager answers first; an advance above Rs 5,000 then goes to the owner; no manager with an active login → straight to the owner; the owner may answer a manager's request after 2 days (counted by the database clock). Nobody answers their own request.
+- Approved: leave is written into attendance (never over a day the person came in), a correction sets the day, a branch day goes on the shift roster. Refused when that month's salary is already paid. An approved advance shows "Give the advance", which opens Staff advances filled in and marks the request given (no double giving).
+- Waiting for me (manager: their team; owner: everything open, answer buttons where allowed), Answered recently, My team (today's attendance and open requests).

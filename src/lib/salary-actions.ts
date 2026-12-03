@@ -1,5 +1,6 @@
 "use server";
 
+import { managerLoop } from "@/lib/staff-requests";
 import { placeFromChoice, startPosting } from "@/lib/staff-posting-data";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -146,12 +147,27 @@ export async function saveStaffDetailsAction(formData: FormData) {
   if (!Number.isInteger(id) || id <= 0) redirect(PAGE);
   const email = text("email").toLowerCase().slice(0, 150);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) say("error", "That email address does not look right.");
+  // The manager is chosen from the staff list (migration 111); the letters keep showing the manager's name.
+  let reportsTo = text("reports_to").slice(0, 150) || null;
+  const managerField = formData.has("manager_id");
+  const managerId = Number(text("manager_id")) || null;
+  if (managerField && managerId) {
+    const [all] = await db.execute<RowDataPacket[]>(
+      `SELECT id, full_name, job_title, reports_to_employee_id FROM acct_employees WHERE legal_business_id = ? AND status <> 'LEFT'`, [user.legal_business_id]);
+    const m = all.find((x) => Number(x.id) === managerId);
+    if (!m) say("error", "Choose the manager from the list.");
+    const managerOfMap = new Map(all.map((x) => [Number(x.id), x.reports_to_employee_id === null ? null : Number(x.reports_to_employee_id)]));
+    if (managerLoop(id, managerId, managerOfMap)) say("error", "That person reports to this person, so they cannot be the manager.");
+    reportsTo = [String(m!.full_name), m!.job_title ? String(m!.job_title) : ""].filter(Boolean).join(", ").slice(0, 150);
+  } else if (managerField) {
+    reportsTo = null;
+  }
   try {
     const [r] = await db.execute<ResultSetHeader>(
-      `UPDATE acct_employees SET email = ?, home_address = ?, department = ?, reports_to = ?
+      `UPDATE acct_employees SET email = ?, home_address = ?, department = ?, reports_to = ?${managerField ? ", reports_to_employee_id = ?" : ""}
         WHERE legal_business_id = ? AND id = ?`,
       [email || null, text("home_address").slice(0, 300) || null, text("department").slice(0, 100) || null,
-       text("reports_to").slice(0, 150) || null, user.legal_business_id, id]
+       reportsTo, ...(managerField ? [managerId] : []), user.legal_business_id, id]
     );
     if (r.affectedRows !== 1) redirect(PAGE);
   } catch (error) {
@@ -160,5 +176,5 @@ export async function saveStaffDetailsAction(formData: FormData) {
   }
   await ensureEmployeeCode(db, user.legal_business_id, id);
   revalidatePath(back);
-  say("saved", "Details saved. They appear on the offer and joining letters.");
+  say("saved", managerField ? "Details saved. Their requests now go to the manager chosen; the letters show the manager's name." : "Details saved. They appear on the offer and joining letters.");
 }

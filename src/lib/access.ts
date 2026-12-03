@@ -266,8 +266,13 @@ export function featureForPath(path: string): Feature | null {
   return null;
 }
 
+/** Pages for every staff login, about their own work (each page shows only the person's own things). */
+const SELF_SERVICE_PATHS = ["/accounting/requests"];
+
 export function canOpenPath(who: Who, path: string): boolean {
   const role = roleOf(who);
+  const clean = path.split("?")[0].replace(/\/+$/, "");
+  if (SELF_SERVICE_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return role !== "INVESTOR";
   // "My investment" is only for investor logins; for everyone else it just bounced to the dashboard.
   if (featureForPath(path) === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;

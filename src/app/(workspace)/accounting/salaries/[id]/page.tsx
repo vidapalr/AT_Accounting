@@ -45,6 +45,8 @@ async function Content({ params, searchParams }: Props) {
     `SELECT * FROM acct_employees WHERE legal_business_id = ? AND id = ?`, [businessId, Number(id)]);
   const e = emp[0];
   if (!e) notFound();
+  const [colleagues] = await db.execute<RowDataPacket[]>(
+    `SELECT id, full_name, job_title FROM acct_employees WHERE legal_business_id = ? AND status <> 'LEFT' ORDER BY full_name`, [businessId]);
   const d = (v: unknown) => (v ? new Date(v as string).toLocaleDateString("en-CA") : "");
 
   let ready = true;
@@ -221,7 +223,16 @@ async function Content({ params, searchParams }: Props) {
             <input type="hidden" name="employee_id" value={String(e.id)} />
             <label>Email (letters are emailed too when this is filled)<input name="email" type="email" defaultValue={String(e.email ?? "")} maxLength={150} style={field} /></label>
             <label>Department<input name="department" defaultValue={String(e.department ?? "")} maxLength={100} placeholder="e.g. Sales" style={field} /></label>
-            <label>Reports to<input name="reports_to" defaultValue={String(e.reports_to ?? "")} maxLength={150} placeholder="e.g. Shop manager" style={field} /></label>
+            {"reports_to_employee_id" in e ? (
+              <label>Manager (answers their requests)
+                <select name="manager_id" defaultValue={e.reports_to_employee_id === null ? "" : String(e.reports_to_employee_id)} style={field}>
+                  <option value="">Nobody: the owner decides</option>
+                  {colleagues.filter((c) => Number(c.id) !== Number(e.id)).map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.full_name)}{c.job_title ? `, ${String(c.job_title)}` : ""}</option>)}
+                </select>
+              </label>
+            ) : (
+              <label>Reports to<input name="reports_to" defaultValue={String(e.reports_to ?? "")} maxLength={150} placeholder="e.g. Shop manager" style={field} /></label>
+            )}
             <label style={{ gridColumn: "1 / -1" }}>Home address<textarea name="home_address" defaultValue={String(e.home_address ?? "")} maxLength={300} rows={2} style={field} /></label>
             <div><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer" }}>Save details</button></div>
           </form>

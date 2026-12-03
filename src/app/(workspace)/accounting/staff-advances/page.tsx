@@ -9,7 +9,7 @@ import { giveStaffAdvanceAction } from "@/lib/staff-advance-actions";
 import SubmitButton from "@/components/SubmitButton";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
-type Props = { searchParams: Promise<{ saved?: string; error?: string; employee?: string }> };
+type Props = { searchParams: Promise<{ saved?: string; error?: string; employee?: string; amount?: string; request?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const paise = (v: unknown) => BigInt(Math.round(Number(v ?? 0) * 100));
@@ -74,7 +74,8 @@ async function Content({ searchParams }: Props) {
               {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
             </select>
           </label>
-          <label>Amount (₹)<input name="amount" inputMode="decimal" required style={field} /></label>
+          <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
+          {/^\d{1,10}$/.test(query.request ?? "") && <input type="hidden" name="request_id" value={String(query.request)} />}
           <label>Date<input type="date" name="given_on" defaultValue={today} max={today} required style={field} /></label>
           <label>Paid from
             <select name="account" required defaultValue="" style={field}>

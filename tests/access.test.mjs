@@ -113,3 +113,11 @@ test("own access part by part: hidden, see only, see and change (tracker 1.22)",
   assert.equal(roleDefaults("CASHIER").sales, "EDIT");
   assert.deepEqual(cleanAccess({ sales: "VIEW", stock: "EDIT", junk: "EDIT", returns: "ALL" }), { sales: "VIEW", stock: "EDIT" });
 });
+
+test("Requests page: every staff login (their own requests), never investors", async () => {
+  const { canOpenPath } = await import("../src/lib/access.ts");
+  assert.equal(canOpenPath({ role: "CASHIER", access: null }, "/accounting/requests"), true);
+  assert.equal(canOpenPath({ role: "CASHIER", access: { sales: "EDIT" } }, "/accounting/requests?tab=team"), true);
+  assert.equal(canOpenPath({ role: "INVESTOR", access: null }, "/accounting/requests"), false);
+  assert.equal(canOpenPath({ role: "CASHIER", access: null }, "/accounting/requestsx"), false);
+});

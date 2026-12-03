@@ -78,6 +78,14 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'STAFF_ADVANCE_GIVEN', 'EMPLOYEE', ?, ?)`,
       [businessId, user.id, employeeId, JSON.stringify({ advanceNo: no, advanceId: ins.insertId, amount: rupees(amount) })]
     );
+    // Given for an approved request (Requests and approvals): mark it given, so it is not given twice.
+    const requestId = Number(text("request_id")) || 0;
+    if (requestId > 0) {
+      await conn.execute(
+        `UPDATE acct_staff_requests SET advance_id = ? WHERE legal_business_id = ? AND id = ? AND employee_id = ? AND kind = 'ADVANCE' AND status = 'APPROVED' AND advance_id IS NULL`,
+        [ins.insertId, businessId, requestId, employeeId]
+      ).catch(() => undefined);
+    }
     await conn.commit();
     target = `${PAGE}?saved=${encodeURIComponent(`${no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} given to ${emps[0].full_name}.`)}`;
   } catch (error) {
