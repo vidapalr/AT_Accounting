@@ -185,7 +185,7 @@ async function TransferContent({ searchParams }: Props) {
   );
 
   const itemPrices = await loadPriceOverrides(businessId);
-  const { roundStep } = await priceSettings(businessId);
+  const { roundStep, markups } = await priceSettings(businessId);
   // Source-location balances and calculated selling prices; no costs exposed.
   const [sourceBalances] = await db.execute<RowDataPacket[]>(
     `SELECT location_id, variant_id,
@@ -503,7 +503,7 @@ async function TransferContent({ searchParams }: Props) {
             // Prices set at buying (Selling prices) are shown first; otherwise worked out from the cost.
             const own = itemPrices.get(Number(r.variant_id));
             const cost = Number(r.available_qty) > 0 ? averageCostPaise(String(r.stock_value), String(r.available_qty)) : null;
-            const band = cost ? autoBand(cost, roundStep) : null;
+            const band = cost ? autoBand(cost, roundStep, markups) : null;
             return {
               location_id: Number(r.location_id),
               variant_id: Number(r.variant_id),

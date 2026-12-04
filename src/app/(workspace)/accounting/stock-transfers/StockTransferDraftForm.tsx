@@ -185,7 +185,7 @@ export default function StockTransferDraftForm({
           <p className={styles.muted}>
             Add up to {MAX_ITEM_COUNT} products. Enter a quantity and
             selling prices are calculated from source stock cost + 1% allowance:
-            minimum +30%, maximum +100%. You can change the minimum and maximum before saving. Purchase costs are not shown.
+            plus the minimum and maximum markups set on Products &gt; Selling prices, rounded up. You can change the minimum and maximum before saving. Purchase costs are not shown.
           </p>
         </div>
         <button
@@ -332,7 +332,7 @@ export default function StockTransferDraftForm({
                       value={minShown}
                       onChange={(event) => updateLine(index, "min_selling_price", event.target.value)}
                       className={styles.control}
-                      title="Starts as source stock average cost × 1.01 × 1.30, rounded up (Selling prices page). You can change it."
+                      title="Starts as source stock average cost + 1%, plus the minimum markup, rounded up (set on Selling prices). You can change it."
                     />
                   </td>
                   <td>
@@ -344,7 +344,7 @@ export default function StockTransferDraftForm({
                       value={maxShown}
                       onChange={(event) => updateLine(index, "max_selling_price", event.target.value)}
                       className={styles.control}
-                      title="Starts as source stock average cost × 1.01 × 2.00, rounded up (Selling prices page). You can change it."
+                      title="Starts as source stock average cost + 1%, plus the maximum markup, rounded up (set on Selling prices). You can change it."
                     />
                     {selectedVariant && (!minAuto || !maxAuto) && (
                       <small style={{ color: "#b91c1c", display: "block" }}>

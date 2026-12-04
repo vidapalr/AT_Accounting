@@ -647,15 +647,15 @@ export async function saveStockTransferDraftAction(
         }
 
         const itemPrices = await loadPriceOverrides(businessId);
-        const { roundStep } = await priceSettings(businessId);
+        const { roundStep, markups } = await priceSettings(businessId);
         for (const item of items) {
           const stock = variants.find(v => Number(v.id) === item.variantId);
           if (!stock || Number(stock.available_quantity) <= 0 ||
               Number(stock.available_value) <= 0) {
             throw new Error("Unable to calculate selling prices: missing valid stock cost");
           }
-          // Cost + 1% handling, then +30% minimum and +100% maximum, rounded up to the company's step (pricing-rules).
-          const band = autoBand(averageCostPaise(String(stock.available_value), String(stock.available_quantity)) ?? 0n, roundStep);
+          // Cost + 1% handling, then the company's minimum and maximum markups, rounded up to the company's step (pricing-rules).
+          const band = autoBand(averageCostPaise(String(stock.available_value), String(stock.available_quantity)) ?? 0n, roundStep, markups);
           const autoPrices = [{ minimum: rupeesText(band.min), maximum: rupeesText(band.max) }];
           // The owner may type his own minimum and maximum; otherwise they come from the stock cost.
           const typedOk = (v: string | null) => v !== null && v !== "" && /^\d{1,9}(\.\d{1,2})?$/.test(v) && Number(v) > 0;

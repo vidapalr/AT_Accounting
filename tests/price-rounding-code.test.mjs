@@ -32,3 +32,16 @@ test("secret price code: letters stand for 1..9, 0", () => {
   assert.equal(C.cleanCodeWord("SHORT"), null);
   assert.equal(C.priceToCode(165, "SHORT"), null);
 });
+
+test("company markups change the worked-out band", () => {
+  // cost 100.00 +1% = 101; +40% = 141.40 -> 145; +150% = 252.50 -> 255
+  assert.deepEqual(P.autoBand(10000n, 5, { minPct: 40, maxPct: 150 }), { min: 14500n, max: 25500n });
+  assert.deepEqual(P.autoBand(10000n, 0), { min: 13130n, max: 20200n }, "default 30% / 100%");
+  assert.deepEqual(P.markupsFrom("", ""), { minPct: 30, maxPct: 100 });
+  assert.deepEqual(P.markupsFrom("25", "80"), { minPct: 25, maxPct: 80 });
+  assert.deepEqual(P.markupsFrom("90", "50"), { minPct: 30, maxPct: 100 }, "min above max falls back");
+  assert.equal(P.markupProblem("30", "100"), null);
+  assert.ok(P.markupProblem("30.5", "100"));
+  assert.ok(P.markupProblem("120", "100"));
+  assert.ok(P.markupProblem("30", "5000"));
+});

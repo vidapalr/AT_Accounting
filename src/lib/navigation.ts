@@ -125,6 +125,7 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "Stock on hand", href: "/accounting/stock", hint: "What is in every warehouse and shop right now" },
       { label: "Move stock", href: "/accounting/stock-transfers", hint: "Send stock between warehouse and shops" },
+      { label: "Print price stickers", href: "/accounting/products/stickers", hint: "Barcode stickers with price or secret code for items in stock" },
       { label: "Count stock", href: "/accounting/stock-count", hint: "Count what is on the shelf and compare with the books" },
       { label: "Running low", href: "/accounting/low-stock", hint: "Items below the minimum you set, ready to reorder" },
       { label: "Give stock free", href: "/accounting/free-stock", hint: "Gifts, samples and promotions (a business expense)" },

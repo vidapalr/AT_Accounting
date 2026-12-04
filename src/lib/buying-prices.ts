@@ -16,10 +16,10 @@ const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`
 export async function saveBuyingPrices(conn: PoolConnection, businessId: number, userId: number,
   lines: Array<{ variantId: number; unitCost: string; pricePaise: bigint | null }>): Promise<void> {
   if (!lines.some((l) => l.pricePaise !== null && l.pricePaise > 0n)) return;
-  const { roundStep } = await priceSettings(businessId);
+  const { roundStep, markups } = await priceSettings(businessId);
   for (const l of lines) {
     if (l.pricePaise === null || l.pricePaise <= 0n) continue;
-    const band = priceBand(cost4ToPaise(l.unitCost), l.pricePaise, roundStep);
+    const band = priceBand(cost4ToPaise(l.unitCost), l.pricePaise, roundStep, markups);
     try {
       await conn.execute(
         `INSERT INTO acct_selling_prices (legal_business_id, variant_id, min_price, max_price, suggested_price, updated_by)

@@ -9,16 +9,16 @@ import { saveSellingPricesAction } from "@/lib/selling-price-actions";
 import { loadPriceOverrides } from "@/lib/selling-price-data";
 import { cell } from "@/lib/ui/styles";
 import { priceSettings } from "@/lib/price-settings";
-import { savePriceRoundingAction } from "@/lib/price-settings-actions";
+import { savePriceRulesAction } from "@/lib/price-settings-actions";
 
-type Props = { searchParams: Promise<{ result?: string }> };
+type Props = { searchParams: Promise<{ result?: string; why?: string }> };
 
 const MESSAGES: Record<string, { ok: boolean; text: string }> = {
   saved: { ok: true, text: "Prices saved." },
   invalid: { ok: false, text: "A price was not a valid amount. Use numbers like 1499 or 1499.50. Nothing was saved." },
   order: { ok: false, text: "A minimum price is higher than its maximum price. Nothing was saved." },
   failed: { ok: false, text: "Could not save. Nothing was changed." },
-  "rounding-saved": { ok: true, text: "Rounding saved. New worked-out prices will be rounded up." },
+  "rules-saved": { ok: true, text: "Saved. Stock bought or moved from now on gets prices from these percentages." },
   "not-ready": { ok: false, text: "Not set up yet. Ask Claude for the database file named 060_selling_prices." },
 };
 
@@ -27,11 +27,11 @@ const inr = (n: number | null) => (n === null ? "—" : `₹${n.toLocaleString("
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("products");
-  const { result } = await searchParams;
+  const { result, why } = await searchParams;
   const rounded = /^rounded-(\d+)$/.exec(result ?? "");
-  const msg = rounded ? { ok: true, text: `Rounding saved. ${rounded[1]} item prices were rounded up; bills and stickers use the new prices.` } : result ? MESSAGES[result] : undefined;
+  const msg = rounded ? { ok: true, text: `Saved. ${rounded[1]} items got new prices from their cost; bills, stickers and stock moves use them now.` } : result === "markup" ? { ok: false, text: (why ?? "Check the percentages.").slice(0, 200) } : result ? MESSAGES[result] : undefined;
   const businessId = user.legal_business_id;
-  const { roundStep } = await priceSettings(businessId);
+  const { roundStep, markups } = await priceSettings(businessId);
 
   let ready = true;
   let rows: RowDataPacket[] = [];
@@ -63,23 +63,36 @@ async function Content({ searchParams }: Props) {
       <h1>Selling prices</h1>
       <TableSearch includeInputs />
       <p style={{ color: "#475569" }}>
-        When stock is moved to a shop, the minimum price is worked out as cost + 30% and the maximum as cost + 100%, rounded up as chosen below.
+        When stock is moved to a shop, the minimum and maximum prices are worked out from the cost with the percentages below, rounded up.
         Here you can set your own prices for any product size/colour at any time. The usual price is what the bill starts with,
         the minimum is the warning level on a bill, and the maximum is the price shown in the online shop.
         Leave a box empty to keep the price that came with the stock. Clear all three to go back to the automatic prices.
         Quantity prices (4 or more, 10 or more) are on their own page.
       </p>
-      <form action={savePriceRoundingAction} style={{ display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap", padding: 12, border: "1px solid #e2e8f0", borderRadius: 8, margin: "12px 0" }}>
-        <label>Round worked-out prices up to
-          <select name="round_step" defaultValue={String(roundStep)} style={{ display: "block", padding: 8, marginTop: 4 }}>
-            <option value="5">Next ₹5 (162 becomes 165)</option>
-            <option value="10">Next ₹10 (162 becomes 170)</option>
-            <option value="1">Next whole rupee (161.70 becomes 162)</option>
-            <option value="0">No rounding</option>
-          </select>
+      <form action={savePriceRulesAction} style={{ display: "grid", gap: 12, padding: 16, border: "1px solid #e2e8f0", borderRadius: 8, margin: "12px 0" }}>
+        <strong>How prices are worked out from cost</strong>
+        <div style={{ display: "flex", gap: 16, alignItems: "end", flexWrap: "wrap" }}>
+          <label>Minimum price: cost +
+            <span style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 4 }}><input name="min_pct" inputMode="numeric" required defaultValue={String(markups.minPct)} style={{ ...box, width: 80 }} />%</span>
+          </label>
+          <label>Maximum price: cost +
+            <span style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 4 }}><input name="max_pct" inputMode="numeric" required defaultValue={String(markups.maxPct)} style={{ ...box, width: 80 }} />%</span>
+          </label>
+          <label>Round up to
+            <select name="round_step" defaultValue={String(roundStep)} style={{ display: "block", padding: 8, marginTop: 4 }}>
+              <option value="5">Next ₹5 (162 becomes 165)</option>
+              <option value="10">Next ₹10 (162 becomes 170)</option>
+              <option value="1">Next whole rupee (161.70 becomes 162)</option>
+              <option value="0">No rounding</option>
+            </select>
+          </label>
+        </div>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input type="checkbox" name="apply_all" value="1" style={{ width: 18, height: 18 }} />
+          Change all items now: work out every item&apos;s minimum and maximum again from its cost, and round its usual price
         </label>
-        <label style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="round_existing" value="1" /> Also round the prices already set</label>
-        <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer" }}>Save rounding</button>
+        <span style={{ color: "#64748b", fontSize: 13 }}>Without the tick, only stock bought or moved from now on gets the new prices. Cost includes 1% handling.</span>
+        <div><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer" }}>Save</button></div>
       </form>
       {msg && <p role={msg.ok ? "status" : "alert"} style={{ color: msg.ok ? "#166534" : "#b91c1c" }}>{msg.text}</p>}
       {!ready ? (
