@@ -112,10 +112,12 @@ export default function PurchaseDraftForm({
     setChosen((c) => c.map((v, i) => (i === index ? id : v)));
     setPriceText((c) => c.map((v, i) => (i === index && !v ? (prices[Number(id)] ?? "") : v)));
   };
+  /** The supplier chosen at the top of this purchase (its short code ends the new item's SKU). */
+  const chosenSupplierId = () => Number((document.querySelector('[name="supplier_id"]') as HTMLInputElement | HTMLSelectElement | null)?.value) || null;
   const saveNewItem = (index: number) => {
     setNewError("");
     startSaving(async () => {
-      const r = await quickCreateItemAction(newItem);
+      const r = await quickCreateItemAction({ ...newItem, supplierId: chosenSupplierId() });
       if (!r.ok) { setNewError(r.message); return; }
       setSkus((list) => (list.some((x) => x.id === r.item.id) ? list : [...list, r.item]));
       pick(index, String(r.item.id));

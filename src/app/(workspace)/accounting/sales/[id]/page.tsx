@@ -535,14 +535,15 @@ async function InvoiceDetails({ params, searchParams }: Props) {
                 "Rate",
                 "Discount",
                 "Total",
-              ].map(x => <th key={x} style={cell}>{x}</th>)}
+              ].map(x => <th key={x} style={cell} className={x === "SKU" ? "no-print" : undefined}>{x}</th>)}
             </tr>
           </thead>
           <tbody>
             {items.map(item => (
               <tr key={item.id}>
                 <td style={cell}>{item.product_name}{lotOf.get(Number(item.id)) && <><br /><small style={{ color: "#64748b" }}>Lot: {lotOf.get(Number(item.id))}</small></>}</td>
-                <td style={cell}>{item.sku}</td>
+                {/* The customer's printed bill shows name, size and colour only (owner, 4 Dec 2026). */}
+                <td style={cell} className="no-print">{item.sku}</td>
                 <td style={cell}>
                   {item.size_label || "—"}
                   {" / "}

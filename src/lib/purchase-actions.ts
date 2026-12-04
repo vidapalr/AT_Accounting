@@ -1,7 +1,7 @@
 
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { branchOfLocation, nextPaperNumber } from "@/lib/doc-numbers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -357,9 +357,11 @@ async function savePurchaseDraft(
 
           if (outcome !== "duplicate-invoice") {
             if (purchaseId === undefined) {
-              purchaseNo =
-                "ATX-PUR-" +
-                randomBytes(8).toString("hex").toUpperCase();
+              // Readable number (owner, 4 Dec 2026): ABG_AT_MR_1226_0012_P (receiving place's branch, bill month).
+              purchaseNo = await nextPaperNumber(conn, {
+                businessId, divisionId: DIVISION_ID, branchId: await branchOfLocation(conn, businessId, locationId),
+                date: invoiceDate, kind: "PURCHASE", table: "acct_purchase_headers", column: "purchase_no",
+              });
 
               const [header] =
                 await conn.execute<ResultSetHeader>(

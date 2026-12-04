@@ -1,7 +1,8 @@
 import "server-only";
 import type { PoolConnection, ResultSetHeader } from "mysql2/promise";
 
-import { nextBarcode, nextCode } from "@/lib/codes";
+import { nextBarcode, nextCode, nextReadableSku, supplierShortCode } from "@/lib/codes";
+import type { RowDataPacket } from "mysql2/promise";
 
 const optional = (v: string | undefined) => (v && v.trim() ? v.trim() : null);
 
@@ -29,14 +30,18 @@ export async function insertProduct(conn: PoolConnection, p: {
 }
 
 /**
- * Adds a size / colour of a product (SKU, barcode and design code given automatically).
+ * Adds a size / colour of a product (readable SKU, barcode and design code given automatically).
  * Inside the caller's transaction, with the business row locked.
  */
 export async function insertVariant(conn: PoolConnection, v: {
   businessId: number; divisionId: number; userId: number; productId: number;
-  size?: string; color?: string; unit: "PCS" | "SET" | "METER"; designCode?: string;
+  size?: string; color?: string; unit: "PCS" | "SET" | "METER"; designCode?: string; supplierId?: number | null;
 }): Promise<{ id: number; sku: string; barcode: string }> {
-  const sku = await nextCode(conn, { table: "acct_product_variants", column: "sku", prefix: "SKU-", width: 5, where: "legal_business_id = ?", params: [v.businessId] });
+  // Readable SKU (owner, 4 Dec 2026): item name, size, colour and the supplier's short code, e.g. KURTA-M-RED-SR.
+  const [prod] = await conn.execute<RowDataPacket[]>(`SELECT product_name FROM acct_products WHERE legal_business_id = ? AND id = ?`, [v.businessId, v.productId]);
+  const sku = await nextReadableSku(conn, v.businessId, {
+    name: String(prod[0]?.product_name ?? "Item"), size: v.size, colour: v.color, supplier: await supplierShortCode(conn, v.businessId, v.supplierId ?? null),
+  });
   const barcode = await nextBarcode(conn);
   const designCode = optional(v.designCode) ?? (await nextCode(conn, { table: "acct_product_variants", column: "design_code", prefix: "DSN-", width: 4, where: "legal_business_id = ?", params: [v.businessId] }));
   const [created] = await conn.execute<ResultSetHeader>(

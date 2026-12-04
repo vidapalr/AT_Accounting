@@ -1,6 +1,8 @@
 import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
+import { freeSku, skuBase, supplierPart } from "@/lib/readable-codes";
+
 type Queryable = Pool | PoolConnection;
 
 type CodeSpec = {
@@ -53,4 +55,26 @@ export async function nextBarcode(db: Queryable): Promise<string> {
   const next = Number(rows[0]?.top ?? 0) + 1;
   const first12 = `200${String(next).padStart(9, "0")}`;
   return `${first12}${ean13CheckDigit(first12)}`;
+}
+
+/** A supplier's short code for SKUs (saved one, else the first two letters of the name; before migration 112, the name). */
+export async function supplierShortCode(db: Queryable, businessId: number, supplierId: number | null): Promise<string> {
+  if (!supplierId) return "";
+  try {
+    const [r] = await db.query<RowDataPacket[]>(`SELECT supplier_name, short_code FROM acct_suppliers WHERE legal_business_id = ? AND id = ?`, [businessId, supplierId]);
+    return r[0] ? supplierPart(String(r[0].supplier_name), r[0].short_code ? String(r[0].short_code) : null) : "";
+  } catch {
+    const [r] = await db.query<RowDataPacket[]>(`SELECT supplier_name FROM acct_suppliers WHERE legal_business_id = ? AND id = ?`, [businessId, supplierId]);
+    return r[0] ? supplierPart(String(r[0].supplier_name), null) : "";
+  }
+}
+
+/** The next free readable SKU (KURTA-M-RED-SR, then -2 …); `exceptId` leaves an item's own SKU out when renaming it. */
+export async function nextReadableSku(db: Queryable, businessId: number, p: { name: string; size?: string | null; colour?: string | null; supplier?: string }, exceptId = 0): Promise<string> {
+  const base = skuBase(p);
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT sku FROM acct_product_variants WHERE legal_business_id = ? AND id <> ? AND (sku = ? OR sku LIKE ?)`,
+    [businessId, exceptId, base, `${base}-%`]
+  );
+  return freeSku(base, rows.map((r) => String(r.sku)));
 }

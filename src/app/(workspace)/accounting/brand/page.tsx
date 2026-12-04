@@ -58,7 +58,7 @@ async function Content({ searchParams }: Props) {
           </div>
         </Section>
         <Section title="Document numbers">
-          <Field label="Company letters in bill and voucher numbers" hint="2 to 4 letters, e.g. AB gives AB_..._SA_0001. Changing it starts new numbers; old numbers stay.">
+          <Field label="Company letters in bill and voucher numbers" hint="2 to 4 letters, e.g. ABG gives bills like ABG_AT_MR_1226_0001. Changing it starts new numbers; old numbers stay.">
             <input name="doc_business_code" defaultValue={saved.doc_business_code ?? ""} maxLength={4} style={fieldFull} />
           </Field>
         </Section>

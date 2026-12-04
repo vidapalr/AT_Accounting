@@ -10,6 +10,8 @@ import type { Connection, Pool, PoolConnection, RowDataPacket } from "mysql2/pro
  * Migration 087 keeps the first company's existing numbers (AB_AT_...) running on.
  */
 
+import { PAPER_SUFFIX, paperBase, paperNumber, paperPattern, SERIAL_WIDTH, type PaperKind } from "./readable-codes.ts";
+
 type Queryable = Pool | PoolConnection | Connection;
 
 export class DocNumberError extends Error {}
@@ -78,4 +80,41 @@ export async function documentPrefix(
   const d = await divisionDocCode(conn, p.businessId, p.divisionId);
   const r = p.branchId === null ? "HQ" : await branchDocCode(conn, p.businessId, p.divisionId, p.branchId);
   return `${b}_${d}_${r}_${p.kind}`;
+}
+
+/**
+ * Next number for a sale, purchase or customer return in the readable style (readable-codes.ts):
+ * ABG_AT_MR_1226_0009, …_P, …_R. Inside the caller's transaction: the month's counter row is locked, and numbers
+ * already saved are looked at too, so a number is never given twice.
+ */
+export async function nextPaperNumber(conn: Queryable, p: {
+  businessId: number; divisionId: number | null; branchId: number | null; date: string; kind: PaperKind;
+  table: "acct_sales_headers" | "acct_purchase_headers" | "acct_sales_returns"; column: "invoice_no" | "purchase_no" | "return_no";
+}): Promise<string> {
+  const company = await businessDocCode(conn, p.businessId);
+  const division = p.divisionId === null ? "GP" : await divisionDocCode(conn, p.businessId, p.divisionId);
+  const branch = p.divisionId === null || p.branchId === null ? "HQ" : await branchDocCode(conn, p.businessId, p.divisionId, p.branchId);
+  const base = paperBase(company, division, branch, p.date);
+  const key = `${base}${PAPER_SUFFIX[p.kind] ? `_${PAPER_SUFFIX[p.kind]}` : ""}`;
+  await (conn as Pool).query(
+    `INSERT INTO acct_document_sequences (legal_business_id, document_type, code_prefix, last_number) VALUES (?, ?, ?, 0) ON DUPLICATE KEY UPDATE id = id`,
+    [p.businessId, p.kind, key]
+  );
+  const [seq] = await (conn as Pool).query<RowDataPacket[]>(
+    `SELECT id, last_number FROM acct_document_sequences WHERE legal_business_id = ? AND document_type = ? AND code_prefix = ? FOR UPDATE`,
+    [p.businessId, p.kind, key]
+  );
+  const [used] = await (conn as Pool).query<RowDataPacket[]>(
+    `SELECT COALESCE(MAX(CAST(SUBSTRING(${p.column}, ?, ${SERIAL_WIDTH}) AS UNSIGNED)), 0) AS top FROM ${p.table} WHERE legal_business_id = ? AND ${p.column} REGEXP ?`,
+    [base.length + 2, p.businessId, paperPattern(base, p.kind)]
+  );
+  const serial = Math.max(Number(seq[0].last_number), Number(used[0]?.top ?? 0)) + 1;
+  await (conn as Pool).query(`UPDATE acct_document_sequences SET last_number = ? WHERE id = ?`, [serial, seq[0].id]);
+  return paperNumber(base, serial, p.kind);
+}
+
+/** The branch a stock place belongs to (null for a warehouse), for paper numbers. */
+export async function branchOfLocation(conn: Queryable, businessId: number, locationId: number): Promise<number | null> {
+  const [r] = await (conn as Pool).query<RowDataPacket[]>(`SELECT branch_id FROM acct_inventory_locations WHERE legal_business_id = ? AND id = ?`, [businessId, locationId]);
+  return r[0]?.branch_id === null || r[0]?.branch_id === undefined ? null : Number(r[0].branch_id);
 }

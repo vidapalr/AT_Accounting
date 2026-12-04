@@ -5,7 +5,8 @@ import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
-import { createSupplierAction, saveSupplierGstAction } from "@/lib/supplier-actions";
+import { createSupplierAction, saveSupplierGstAction, saveSupplierShortCodeAction } from "@/lib/supplier-actions";
+import { supplierPart } from "@/lib/readable-codes";
 
 type Props = {
   searchParams: Promise<{ result?: string }>;
@@ -63,6 +64,9 @@ const messages: Record<string, string> = {
   "business-not-found": "Legal business was not found.",
   failed: "Unable to save supplier. Check server logs.",
   "gst-saved": "Supplier GST details saved. New purchases from this supplier follow them.",
+  "short-code-saved": "Short code saved. New items bought from this supplier end their SKU with it.",
+  "short-code-invalid": "The short code must be 2 to 4 letters (or empty for the first two letters of the name).",
+  "short-code-not-ready": "Not set up yet. Run the database file 112_supplier_short_code in phpMyAdmin.",
 };
 
 async function SupplierContent({ searchParams }: Props) {
@@ -89,6 +93,13 @@ async function SupplierContent({ searchParams }: Props) {
      ORDER BY supplier_name, id`,
     [user.legal_business_id]
   );
+  const shortCodes = new Map<number, string>();
+  try {
+    const [sc] = await db.execute<RowDataPacket[]>(`SELECT id, short_code FROM acct_suppliers WHERE legal_business_id = ? AND short_code IS NOT NULL`, [user.legal_business_id]);
+    for (const r of sc) shortCodes.set(Number(r.id), String(r.short_code));
+  } catch {
+    /* migration 112 not run yet: the code comes from the name */
+  }
   const composition = new Set<number>();
   try {
     const [c] = await db.execute<RowDataPacket[]>(`SELECT id FROM acct_suppliers WHERE legal_business_id = ? AND gst_composition = 1`, [user.legal_business_id]);
@@ -294,7 +305,7 @@ async function SupplierContent({ searchParams }: Props) {
         <TableSearch />
 
         <div style={{ overflowX: "auto" }}>
-          <table style={{
+          <table data-filters style={{
             width: "100%",
             borderCollapse: "collapse",
           }}>
@@ -303,6 +314,7 @@ async function SupplierContent({ searchParams }: Props) {
                 {[
                   "Code",
                   "Supplier",
+                  "SKU code",
                   "Type",
                   "Contact",
                   "Mobile",
@@ -328,6 +340,14 @@ async function SupplierContent({ searchParams }: Props) {
 
                   <td style={cellStyle}>
                     <strong>{supplier.supplier_name}</strong>
+                  </td>
+
+                  <td style={cellStyle}>
+                    <form action={saveSupplierShortCodeAction} style={{ display: "flex", gap: 4 }}>
+                      <input type="hidden" name="supplier_id" value={supplier.id} />
+                      <input name="short_code" defaultValue={shortCodes.get(Number(supplier.id)) ?? ""} maxLength={4} placeholder={supplierPart(String(supplier.supplier_name), null)} aria-label={`SKU code of ${supplier.supplier_name}`} style={{ padding: 6, width: 60, textTransform: "uppercase" }} />
+                      <button type="submit" className="btn-link btn-link-small" style={{ cursor: "pointer" }}>Save</button>
+                    </form>
                   </td>
 
                   <td style={cellStyle}>

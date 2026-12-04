@@ -11,7 +11,9 @@ import {
   updateProductVariantAction,
   createProductAction,
   createProductVariantAction,
+  renameAllSkusAction,
 } from "@/lib/product-master-actions";
+import ConfirmButton from "@/components/ConfirmButton";
 import { divisionTrade, getActiveDivisionId } from "@/lib/division-context";
 import { tradeParts } from "@/lib/trade-types";
 
@@ -205,9 +207,14 @@ async function ProductMasterContent({
         across the central warehouse and retail branches.
       </p>
 
+      <form action={renameAllSkusAction} style={{ ...sectionStyle, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+        <span>SKUs are made from the item name, size, colour and the supplier&apos;s short code, like <strong>KURTA-M-RED-SR</strong>.</span>
+        <ConfirmButton label="Give all items readable SKUs" question="Rename every item's SKU to the readable style? Barcodes stay the same, so printed stickers still scan." />
+      </form>
+
       {query.result && (
         <p role="status" style={sectionStyle}>
-          {messages[query.result] ?? "Request processed."}
+          {/^skus-renamed-\d+$/.test(query.result) ? `${query.result.slice(13)} items got readable SKUs. Barcodes did not change, so stickers already printed still scan.` : messages[query.result] ?? "Request processed."}
         </p>
       )}
 

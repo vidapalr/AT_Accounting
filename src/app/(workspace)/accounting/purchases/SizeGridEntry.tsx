@@ -49,7 +49,9 @@ export default function SizeGridEntry(props: {
   const add = () => {
     setMessage("");
     start(async () => {
-      const r = await gridItemsAction({ productName: name, categoryId, unit: "PCS", sizes: sizes.join(", "), colours: colours.join(", "), typed });
+      // The supplier chosen on the purchase ends each new SKU (KURTA-M-RED-SR).
+      const supplierId = Number((document.querySelector('[name="supplier_id"]') as HTMLInputElement | HTMLSelectElement | null)?.value) || null;
+      const r = await gridItemsAction({ productName: name, categoryId, unit: "PCS", sizes: sizes.join(", "), colours: colours.join(", "), typed, supplierId });
       if (!r.ok) { setMessage(r.message); return; }
       props.onAdd(r.lines, cost, price);
       setTyped({});

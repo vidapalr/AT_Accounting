@@ -136,7 +136,7 @@ async function Content({ searchParams }: Props) {
         <p style={{ color: "#475569" }}>If a message did not arrive automatically, copy it from WhatsApp and paste it here.</p>
         <form action={pasteMessageAction} style={{ display: "grid", gap: 10 }}>
           <label>Sender’s mobile number<input name="phone" inputMode="numeric" style={input} required /></label>
-          <label>Message<textarea name="message" rows={4} style={input} required placeholder={"DAMAGED ATX-SKU-00001 2 torn\nCOUNT ATX-SKU-00002 14"} /></label>
+          <label>Message<textarea name="message" rows={4} style={input} required placeholder={"DAMAGED KURTA-M-RED-SR 2 torn\nCOUNT SHOE-8-BLK 14"} /></label>
           <div><button style={btn}>Save for approval</button></div>
         </form>
         <details style={{ marginTop: 10 }}><summary>How should staff write?</summary><pre style={{ whiteSpace: "pre-wrap" }}>{HELP_TEXT}</pre></details>

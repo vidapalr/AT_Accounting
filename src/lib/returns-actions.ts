@@ -1,5 +1,6 @@
 "use server";
 
+import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { canUseDivision, locationInScope } from "@/lib/scope";
@@ -206,22 +207,11 @@ export async function createSalesReturnAction(formData: FormData) {
       const deliveryTotal = prepared.reduce((s, p) => s + p.delivery, 0n);
       const refundTotal = prepared.reduce((s, p) => s + p.refund, 0n) + deliveryTotal;
 
-      // Number the return from the invoice number: AB_AT_AT_SA_05 -> AB_AT_AT_RT_nn
-      const prefix = String(sale.invoice_no).replace(/_SA_\d+$/, "_RT");
-      await conn.execute(
-        `INSERT INTO acct_document_sequences (legal_business_id, document_type, code_prefix, last_number)
-         VALUES (?, 'SALE_RETURN', ?, 0)
-         ON DUPLICATE KEY UPDATE id = id`,
-        [businessId, prefix]
-      );
-      const [seq] = await conn.execute<Row[]>(
-        `SELECT id, last_number FROM acct_document_sequences
-         WHERE legal_business_id = ? AND document_type = 'SALE_RETURN' AND code_prefix = ? FOR UPDATE`,
-        [businessId, prefix]
-      );
-      const next = BigInt(String(seq[0].last_number)) + 1n;
-      await conn.execute(`UPDATE acct_document_sequences SET last_number = ? WHERE id = ?`, [next.toString(), seq[0].id]);
-      const returnNo = `${prefix}_${next.toString().padStart(2, "0")}`;
+      // Readable number (owner, 4 Dec 2026): ABG_AT_MR_1226_0003_R (the bill's division and branch, the return's month).
+      const returnNo = await nextPaperNumber(conn, {
+        businessId, divisionId: sale.division_id === null ? null : Number(sale.division_id), branchId: sale.branch_id === null ? null : Number(sale.branch_id),
+        date, kind: "SALE_RETURN", table: "acct_sales_returns", column: "return_no",
+      });
 
       const [header] = await conn.execute<ResultSetHeader>(
         `INSERT INTO acct_sales_returns

@@ -26,7 +26,7 @@ import { canGiveBillDiscount } from "@/lib/access";
 import { nextCode } from "@/lib/codes";
 import { releaseItemsForSale } from "@/lib/approval-stock";
 import { currentTerms } from "@/lib/bill-terms";
-import { documentPrefix } from "@/lib/doc-numbers";
+import { nextPaperNumber } from "@/lib/doc-numbers";
 import { applySaleGst, cleanGstin } from "@/lib/gst/data";
 import { GST_STATES } from "@/lib/gst";
 
@@ -569,49 +569,8 @@ export async function createSaleAction(
             estimateNo = await nextCode(conn, { table: "acct_sales_headers", column: "estimate_no", prefix: "EST-", width: 4, where: "legal_business_id = ?", params: [businessId] });
             invoiceNo = estimateNo;
           } else {
-            const prefix = await documentPrefix(conn, { businessId, divisionId: DIVISION_ID, branchId, kind: "SA" });
-
-            await conn.execute(
-              `INSERT INTO acct_document_sequences (
-                 legal_business_id, document_type,
-                 code_prefix, last_number
-               ) VALUES (?, 'SALE', ?, 0)
-               ON DUPLICATE KEY UPDATE id = id`,
-              [businessId, prefix]
-            );
-
-            const [seq] = await conn.execute<RowDataPacket[]>(
-              `SELECT id, last_number
-               FROM acct_document_sequences
-               WHERE legal_business_id = ?
-                 AND document_type = 'SALE'
-                 AND code_prefix = ?
-               FOR UPDATE`,
-              [businessId, prefix]
-            );
-
-            // Never reuse a number: also look at invoices already saved with this
-            // prefix (imported or older ones may be ahead of the counter).
-            const [used] = await conn.execute<RowDataPacket[]>(
-              `SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(invoice_no, '_', -1) AS UNSIGNED)), 0) AS top
-               FROM acct_sales_headers
-               WHERE legal_business_id = ?
-                 AND invoice_no LIKE ?`,
-              [businessId, `${prefix}\\_%`]
-            );
-            const counter = BigInt(seq[0].last_number);
-            const highest = BigInt(used[0]?.top ?? 0);
-            const number = (counter > highest ? counter : highest) + 1n;
-
-            await conn.execute(
-              `UPDATE acct_document_sequences
-               SET last_number = ?
-               WHERE id = ?`,
-              [number.toString(), seq[0].id]
-            );
-
-            invoiceNo =
-              `${prefix}_${number.toString().padStart(2, "0")}`;
+            // Readable number (owner, 4 Dec 2026): ABG_AT_MR_1226_0009 (company, division, branch, month, serial).
+            invoiceNo = await nextPaperNumber(conn, { businessId, divisionId: DIVISION_ID, branchId, date: saleDate, kind: "SALE", table: "acct_sales_headers", column: "invoice_no" });
 
           }
 

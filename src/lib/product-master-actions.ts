@@ -6,7 +6,8 @@ import { redirect } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { nextCode, nextBarcode } from "@/lib/codes";
+import { nextCode, nextBarcode, nextReadableSku, supplierShortCode } from "@/lib/codes";
+import { skuBase } from "@/lib/readable-codes";
 import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { insertProduct, insertVariant } from "@/lib/product-master-core";
@@ -126,10 +127,12 @@ export async function createProductVariantAction(
   const businessId = user.legal_business_id;
 
   const productId = id(field(form, "product_id"));
-  const sku = await nextCode(db, { table: "acct_product_variants", column: "sku", prefix: "SKU-", width: 5, where: "legal_business_id = ?", params: [businessId] });
-  const barcode = await nextBarcode(db);
   const size = field(form, "size_label");
   const color = field(form, "color_name");
+  // Readable SKU (owner, 4 Dec 2026): KURTA-M-RED (no supplier when the item is added here).
+  const [prod] = productId === null ? [[] as RowDataPacket[]] : await db.execute<RowDataPacket[]>(`SELECT product_name FROM acct_products WHERE legal_business_id = ? AND id = ?`, [businessId, productId]);
+  const sku = await nextReadableSku(db, businessId, { name: String(prod[0]?.product_name ?? "Item"), size, colour: color });
+  const barcode = await nextBarcode(db);
   const designCode = field(form, "design_code") || (await nextCode(db, { table: "acct_product_variants", column: "design_code", prefix: "DSN-", width: 4, where: "legal_business_id = ?", params: [businessId] }));
   const unit = field(form, "unit_of_measure");
 
@@ -313,4 +316,53 @@ export async function updateProductVariantAction(form: FormData): Promise<void> 
     revalidatePath("/shop");
   }
   go(outcome);
+}
+
+/**
+ * Gives every item the readable SKU once (owner, 4 Dec 2026): name, size, colour and the short code of the supplier
+ * it was last bought from (KURTA-M-RED-SR). Barcodes stay the same, so stickers already printed still scan.
+ * Items whose SKU is already in the new style are left alone.
+ */
+export async function renameAllSkusAction(): Promise<void> {
+  const user = await requireAccess("products");
+  const businessId = user.legal_business_id;
+  const conn = await db.getConnection();
+  let renamed = 0;
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    const [items] = await conn.execute<RowDataPacket[]>(
+      `SELECT v.id, v.sku, v.size_label, v.color_name, p.product_name
+         FROM acct_product_variants v JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
+        WHERE v.legal_business_id = ? ORDER BY v.id`, [businessId]);
+    const [bought] = await conn.execute<RowDataPacket[]>(
+      `SELECT l.variant_id, h.supplier_id FROM acct_purchase_lines l
+         JOIN acct_purchase_headers h ON h.id = l.purchase_id AND h.legal_business_id = l.legal_business_id
+        WHERE l.legal_business_id = ? ORDER BY h.invoice_date DESC, h.id DESC`, [businessId]);
+    const supplierOf = new Map<number, number>();
+    for (const b of bought) if (!supplierOf.has(Number(b.variant_id))) supplierOf.set(Number(b.variant_id), Number(b.supplier_id));
+    const shortOf = new Map<number, string>();
+    for (const it of items) {
+      const supplierId = supplierOf.get(Number(it.id)) ?? null;
+      if (supplierId !== null && !shortOf.has(supplierId)) shortOf.set(supplierId, await supplierShortCode(conn, businessId, supplierId));
+      const parts = { name: String(it.product_name), size: it.size_label as string | null, colour: it.color_name as string | null, supplier: supplierId === null ? "" : shortOf.get(supplierId) };
+      const base = skuBase(parts);
+      const current = String(it.sku).toUpperCase();
+      if (current === base || new RegExp(`^${base}-[0-9]+$`).test(current)) continue;
+      const sku = await nextReadableSku(conn, businessId, parts, Number(it.id));
+      await conn.execute(`UPDATE acct_product_variants SET sku = ? WHERE legal_business_id = ? AND id = ?`, [sku, businessId, Number(it.id)]);
+      renamed += 1;
+    }
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'SKUS_MADE_READABLE', 'BUSINESS', ?, ?)`,
+      [businessId, user.id, businessId, JSON.stringify({ renamed })]);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=skus-renamed-${renamed}`);
 }

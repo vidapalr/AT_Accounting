@@ -217,3 +217,19 @@ export async function saveSupplierGstAction(form: FormData): Promise<void> {
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=gst-saved`);
 }
+
+/** A supplier's short code for the end of SKUs (2 to 4 letters; empty = first two letters of the name). */
+export async function saveSupplierShortCodeAction(form: FormData): Promise<void> {
+  const user = await requireAccess("purchases");
+  const id = Number(get(form, "supplier_id"));
+  const code = get(form, "short_code").toUpperCase().replace(/[^A-Z]/g, "");
+  if (!Number.isSafeInteger(id) || id <= 0 || (code !== "" && (code.length < 2 || code.length > 4))) redirect(`${PAGE}?result=short-code-invalid`);
+  try {
+    await db.execute(`UPDATE acct_suppliers SET short_code = ? WHERE legal_business_id = ? AND id = ?`, [code || null, user.legal_business_id, id]);
+  } catch (e) {
+    if (isMissingColumn(e)) redirect(`${PAGE}?result=short-code-not-ready`);
+    throw e;
+  }
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=short-code-saved`);
+}

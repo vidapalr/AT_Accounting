@@ -1,6 +1,6 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { branchOfLocation, nextPaperNumber } from "@/lib/doc-numbers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -172,7 +172,10 @@ export async function receivePurchaseOrderAction(form: FormData): Promise<void> 
     if (waiting[0]) return `/accounting/purchases/${Number(waiting[0].id)}?result=from-order`;
     const progress = (await orderProgress(conn, businessId, id)).filter((l) => l.open > 0n);
     if (progress.length === 0) throw new Stop("Everything on this order has been received");
-    const purchaseNo = "ATX-PUR-" + randomBytes(8).toString("hex").toUpperCase();
+    const purchaseNo = await nextPaperNumber(conn, {
+      businessId, divisionId: Number(o.division_id), branchId: await branchOfLocation(conn, businessId, Number(o.location_id)),
+      date: todayInIndia(), kind: "PURCHASE", table: "acct_purchase_headers", column: "purchase_no",
+    });
     const [h] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_purchase_headers (legal_business_id, division_id, purchase_no, supplier_id, invoice_date, receiving_location_id, status, remarks, created_by, purchase_order_id)
        VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)`,

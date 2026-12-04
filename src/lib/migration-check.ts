@@ -95,6 +95,7 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "109_sold_by", table: "acct_sales_headers", column: "sold_by_kind" },
   { file: "110_staff_postings_and_shifts", table: "acct_staff_postings" },
   { file: "111_staff_requests", table: "acct_staff_requests" },
+  { file: "112_supplier_short_code", table: "acct_suppliers", column: "short_code" },
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
   { file: "084_letter_templates", table: "acct_letter_templates" },
