@@ -7,6 +7,7 @@ import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { ageAt, computePayslip, daysIn, defaultPaidDays, DEFAULT_SETTINGS, fyStartOf, type PayComponent, type PayrollSettings, type Payslip, type PayslipInput } from "./engine";
 import { ESI_DEFAULTS, PF_DEFAULTS, PT_PRESETS, parsePtSlabs } from "./rules";
 import { openAdvances } from "@/lib/staff-advance-recovery";
+import { advanceToTakeBack } from "@/lib/payroll/advance";
 import { monthHours, monthMarks, type DayStatus } from "@/lib/attendance";
 import { DEFAULT_CTC_OPTIONS, DEFAULT_NORMAL_MONTH, paidDaysFromAttendance, type CtcOptions, type EmploymentType } from "./ctc";
 
@@ -157,13 +158,18 @@ export async function buildPayslip(
   const ytd = await yearToDate(conn, businessId, Number(e.id), month);
   let advance = opts.advance;
   if (advance === undefined) {
+    // Taken back by itself (owner, 4 Dec 2026): the monthly instalment when one was set, otherwise the whole advance
+    // still owed (a salary advance comes back from the next salary). Never more than is owed; the engine also keeps
+    // the net pay from going below zero. The row can still be changed by hand.
     const [plan] = await conn.query<Row[]>(
-      `SELECT COALESCE(MAX(a.instalment), 0) AS i FROM acct_staff_advances a
+      `SELECT COALESCE(MAX(a.instalment), 0) AS i,
+              COALESCE(SUM(ROUND(a.amount * 100) - COALESCE((SELECT SUM(ROUND(r.amount * 100)) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)), 0) AS owed
+         FROM acct_staff_advances a
         WHERE a.legal_business_id = ? AND a.employee_id = ?
           AND a.amount > COALESCE((SELECT SUM(r.amount) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)`,
       [businessId, Number(e.id)]
-    ).catch(() => [[{ i: 0 }] as Row[]]);
-    advance = toPaise(plan[0]?.i ?? 0);
+    ).catch(() => [[{ i: 0, owed: 0 }] as Row[]]);
+    advance = advanceToTakeBack(toPaise(plan[0]?.i ?? 0), BigInt(Math.round(Number(plan[0]?.owed ?? 0))));
   }
   const input: PayslipInput = {
     month,
@@ -335,4 +341,17 @@ export async function saveDraftPayslip(conn: Q, businessId: number, employeeId: 
      ON DUPLICATE KEY UPDATE ${cols.map((k) => `${k} = IF(status = 'DRAFT', VALUES(${k}), ${k})`).join(", ")}`,
     [businessId, employeeId, month, userId, ...Object.values(c)]
   );
+}
+
+/** What each person still owes on advances, for the payroll screen (employee id -> paise). Empty before the tables exist. */
+export async function advancesOwedByPerson(q: Q, businessId: number): Promise<Map<number, bigint>> {
+  try {
+    const [rows] = await q.query<Row[]>(
+      `SELECT a.employee_id,
+              SUM(ROUND(a.amount * 100) - COALESCE((SELECT SUM(ROUND(r.amount * 100)) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)) AS owed
+         FROM acct_staff_advances a WHERE a.legal_business_id = ? GROUP BY a.employee_id`, [businessId]);
+    return new Map(rows.map((r) => [Number(r.employee_id), BigInt(Math.max(0, Math.round(Number(r.owed ?? 0))))]));
+  } catch {
+    return new Map();
+  }
 }

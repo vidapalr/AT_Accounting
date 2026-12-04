@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
 import { todayInIndia } from "@/lib/format";
-import { loadPayrollSettings } from "@/lib/payroll/data";
+import { advancesOwedByPerson, loadPayrollSettings } from "@/lib/payroll/data";
 import { paymentAccounts } from "@/lib/payment-accounts";
 import { payPayslipsAction, preparePayrollAction, removePayslipDraftAction, updatePayslipAction } from "@/lib/payroll-actions";
 import { EmptyState, Notice, PageHeader, Section } from "@/components/ui";
@@ -51,7 +51,9 @@ async function Content({ searchParams }: Props) {
   const lastRun = runParts.length === 3 && /^\d{4}-\d{2}$/.test(runParts[1])
     ? { on: new Date(runParts[0]).toLocaleDateString("en-GB").replaceAll("/", "-"), month: runParts[1], count: Number(runParts[2]) || 0 }
     : null;
-  const accounts = await paymentAccounts(biz);
+  // Salary can also be paid from an investor's bank (it then counts as money the investor put in).
+  const accounts = await paymentAccounts(biz, { investorBanks: true });
+  const owedNow = await advancesOwedByPerson(db, biz);
   const drafts = slips.filter((s) => s.status === "DRAFT");
   const sum = (k: string) => slips.reduce((t, s) => t + Number(s[k] ?? 0), 0);
   const on = (b: boolean) => (b ? "on" : "off");
@@ -95,7 +97,7 @@ async function Content({ searchParams }: Props) {
                 <tr>
                   <th style={cell}>Pay</th><th style={cell}>Person</th><th style={cell}>Days paid</th><th style={num}>Gross</th>
                   <th style={num}>PF</th><th style={num}>ESI</th><th style={num}>Prof. tax</th><th style={num}>TDS</th>
-                  <th style={cell}>Advance back</th><th style={num}>Net pay</th><th style={num}>Employer share</th><th style={cell}></th>
+                  <th style={num}>Advance owed</th><th style={cell}>Taken back this month</th><th style={num}>Net pay</th><th style={num}>Employer share</th><th style={cell}></th>
                 </tr>
               </thead>
               <tbody>
@@ -117,6 +119,12 @@ async function Content({ searchParams }: Props) {
                       <td style={num}>{inr(s.emp_esi)}</td>
                       <td style={num}>{inr(s.emp_pt)}</td>
                       <td style={num}>{inr(s.emp_tds)}</td>
+                      <td style={num}>{(() => {
+                        // What is owed now; for a paid slip it already went down by what this salary took back.
+                        const owed = Number(owedNow.get(Number(s.employee_id)) ?? 0n) / 100;
+                        if (owed <= 0 && Number(s.advance_deducted) <= 0) return "—";
+                        return <>{inr(owed)}{draft && Number(s.advance_deducted) > 0 ? <div style={muted}>{inr(Math.max(0, owed - Number(s.advance_deducted)))} left after</div> : null}</>;
+                      })()}</td>
                       <td style={cell}>{draft ? <input name="advance" form={`upd-${s.id}`} defaultValue={String(Number(s.advance_deducted))} inputMode="decimal" style={{ ...field, width: 90 }} aria-label="Advance to take back" /> : inr(s.advance_deducted)}</td>
                       <td style={{ ...num, fontWeight: 700 }}>{inr(s.net_pay)}</td>
                       <td style={num}>{inr(er)}</td>
@@ -145,14 +153,14 @@ async function Content({ searchParams }: Props) {
                 <tr style={{ fontWeight: 700 }}>
                   <td style={cell}></td><td style={cell}>Total</td><td style={cell}></td>
                   <td style={num}>{inr(sum("gross"))}</td><td style={num}>{inr(sum("emp_pf"))}</td><td style={num}>{inr(sum("emp_esi"))}</td>
-                  <td style={num}>{inr(sum("emp_pt"))}</td><td style={num}>{inr(sum("emp_tds"))}</td><td style={cell}>{inr(sum("advance_deducted"))}</td>
+                  <td style={num}>{inr(sum("emp_pt"))}</td><td style={num}>{inr(sum("emp_tds"))}</td><td style={num}>{inr(slips.reduce((t, s) => t + Number(owedNow.get(Number(s.employee_id)) ?? 0n) / 100, 0))}</td><td style={cell}>{inr(sum("advance_deducted"))}</td>
                   <td style={num}>{inr(sum("net_pay"))}</td>
                   <td style={num}>{inr(sum("er_epf") + sum("er_eps") + sum("er_edli") + sum("er_pf_admin") + sum("er_esi"))}</td><td style={cell}></td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p style={muted}>Change days or the advance on a row, then press Update on that row to work it out again.</p>
+          <p style={muted}>The advance is taken back by itself: the monthly amount set when it was given, or the whole advance when none was set (never more than the salary). Change days or the advance on a row, then press Update on that row to work it out again.</p>
         </Section>
       )}
 
