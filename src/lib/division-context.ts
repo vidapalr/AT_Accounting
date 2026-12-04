@@ -4,12 +4,22 @@ import { cookies } from "next/headers";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { visibleDivisions, type WorkScope } from "@/lib/scope";
 
 export const ACTIVE_DIVISION_COOKIE = "active_division";
 
 export type DivisionOption = { id: number; name: string };
 
-/** Divisions this person may work in. Everyone who can sign in today has group-wide access. */
+type ScopeUser = { legal_business_id: number; role?: string; scope_division_id?: number | null; scope?: WorkScope | null };
+
+/** Divisions this person may work in: all, or those of their work scope (whole divisions and their branches' divisions). */
+export async function divisionsFor(user: ScopeUser): Promise<DivisionOption[]> {
+  const all = await listDivisions(user.legal_business_id);
+  const visible = visibleDivisions(user);
+  return visible === null ? all : all.filter((d) => visible.includes(d.id));
+}
+
+/** Divisions of a company (one when onlyDivisionId is given). */
 export async function listDivisions(businessId: number, onlyDivisionId?: number | null): Promise<DivisionOption[]> {
   const [rows] = await db.execute<RowDataPacket[]>(
     `SELECT id, name FROM acct_divisions
@@ -26,8 +36,8 @@ export async function listDivisions(businessId: number, onlyDivisionId?: number 
  * The division the person is working in. It is the one they picked in the top
  * bar, otherwise the first division, so single-division use is unchanged.
  */
-export async function getActiveDivisionId(user: { legal_business_id: number; scope_division_id?: number | null }): Promise<number> {
-  const divisions = await listDivisions(user.legal_business_id, user.scope_division_id);
+export async function getActiveDivisionId(user: ScopeUser): Promise<number> {
+  const divisions = await divisionsFor(user);
   const jar = await cookies();
   const picked = Number(jar.get(ACTIVE_DIVISION_COOKIE)?.value);
   const match = divisions.find(d => d.id === picked);
@@ -37,9 +47,9 @@ export async function getActiveDivisionId(user: { legal_business_id: number; sco
 }
 
 /** The active division with its name (for forms that show which division an entry goes to). */
-export async function getActiveDivision(user: { legal_business_id: number; scope_division_id?: number | null }): Promise<DivisionOption> {
+export async function getActiveDivision(user: ScopeUser): Promise<DivisionOption> {
   const id = await getActiveDivisionId(user);
-  const divisions = await listDivisions(user.legal_business_id, user.scope_division_id);
+  const divisions = await divisionsFor(user);
   return divisions.find((d) => d.id === id) ?? { id, name: "" };
 }
 

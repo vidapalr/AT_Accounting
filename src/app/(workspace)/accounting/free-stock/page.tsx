@@ -1,4 +1,5 @@
 import TableSearch from "@/components/TableSearch";
+import { scopeSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -38,10 +39,11 @@ async function FreeStockContent({ searchParams }: Props) {
   const locationId = Number(query.location);
   const search = (query.q ?? "").trim().slice(0, 60);
 
+  const placeScope = scopeSql(user, "division_id", "branch_id");
   const [locations] = await db.execute<Row[]>(
     `SELECT id, location_name FROM acct_inventory_locations
-     WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY location_name`,
-    [businessId]
+     WHERE legal_business_id = ? AND status = 'ACTIVE'${placeScope.sql} ORDER BY location_name`,
+    [businessId, ...placeScope.params]
   );
   const place = Number.isInteger(locationId) ? locations.find((l) => Number(l.id) === locationId) : undefined;
 

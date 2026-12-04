@@ -1,4 +1,5 @@
 import "server-only";
+import { divisionSql, scopeSql, type WorkScope } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { canOpenPath } from "@/lib/access";
@@ -7,7 +8,7 @@ export type RecordHit = { kind: string; title: string; detail: string; href: str
 
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
 
-type U = { role: string; legal_business_id: number; scope_division_id: number | null };
+type U = { role: string; legal_business_id: number; scope_division_id: number | null; scope?: WorkScope | null };
 
 /**
  * Find records by what people remember: a customer's name or mobile, a bill number, a product code...
@@ -20,7 +21,10 @@ export async function searchRecords(user: U, raw: string): Promise<RecordHit[]> 
   const p = like(q);
   const digits = q.replace(/\D/g, "");
   const phone = digits.length >= 4 ? like(digits) : "%\u0000%";
-  const div = user.scope_division_id;
+  // Work scope: bills and expenses by branch, products and purchases by division.
+  const billScope = scopeSql(user, "division_id", "branch_id");
+  const prodScope = divisionSql(user, "p.division_id");
+  const buyScope = scopeSql(user, "h.division_id", "h.branch_id");
   const hits: RecordHit[] = [];
 
   async function run(kind: string, sample: string, sql: string, params: unknown[], map: (r: RowDataPacket) => Omit<RecordHit, "kind">) {
@@ -40,18 +44,18 @@ export async function searchRecords(user: U, raw: string): Promise<RecordHit[]> 
   await run("Bill", "/accounting/sales/1",
     `SELECT id, invoice_no, estimate_no, is_estimate, customer_name, customer_phone, DATE_FORMAT(invoice_date, '%d %b %Y') AS d
        FROM acct_sales_headers
-      WHERE legal_business_id = ? ${div ? "AND division_id = ?" : ""}
+      WHERE legal_business_id = ?${billScope.sql}
         AND (invoice_no LIKE ? OR estimate_no LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ?)
-      ORDER BY id DESC LIMIT 6`, div ? [b, div, p, p, p, phone] : [b, p, p, p, phone],
+      ORDER BY id DESC LIMIT 6`, [b, ...billScope.params, p, p, p, phone],
     (r) => ({ title: String(Number(r.is_estimate) ? (r.estimate_no ?? "Estimate") : r.invoice_no), detail: `${r.customer_name || "Walk-in"} · ${r.d}`, href: `/accounting/sales/${r.id}` }));
 
   await run("Product", "/accounting/catalogue/1",
     `SELECT p.id, p.product_code, p.product_name, GROUP_CONCAT(DISTINCT v.sku ORDER BY v.sku SEPARATOR ', ') AS skus
        FROM acct_products p LEFT JOIN acct_product_variants v ON v.product_id = p.id
-      WHERE p.legal_business_id = ? ${div ? "AND p.division_id = ?" : ""}
+      WHERE p.legal_business_id = ?${prodScope.sql}
         AND (p.product_code LIKE ? OR p.product_name LIKE ? OR v.sku LIKE ? OR v.barcode LIKE ?)
       GROUP BY p.id, p.product_code, p.product_name ORDER BY p.product_name LIMIT 6`,
-    div ? [b, div, p, p, p, p] : [b, p, p, p, p],
+    [b, ...prodScope.params, p, p, p, p],
     (r) => ({ title: String(r.product_name), detail: `${r.product_code}${r.skus ? ` · ${String(r.skus).slice(0, 60)}` : ""}`, href: `/accounting/catalogue/${r.id}` }));
 
   await run("Supplier", "/accounting/supplier-statement",
@@ -63,9 +67,9 @@ export async function searchRecords(user: U, raw: string): Promise<RecordHit[]> 
   await run("Purchase", "/accounting/purchases/1",
     `SELECT h.id, h.purchase_no, h.supplier_invoice_no, s.supplier_name, DATE_FORMAT(h.invoice_date, '%d %b %Y') AS d
        FROM acct_purchase_headers h LEFT JOIN acct_suppliers s ON s.id = h.supplier_id
-      WHERE h.legal_business_id = ? ${div ? "AND h.division_id = ?" : ""}
+      WHERE h.legal_business_id = ?${buyScope.sql.replace("h.branch_id", "(SELECT il.branch_id FROM acct_inventory_locations il WHERE il.id = h.receiving_location_id)")}
         AND (h.purchase_no LIKE ? OR h.supplier_invoice_no LIKE ? OR s.supplier_name LIKE ?)
-      ORDER BY h.id DESC LIMIT 5`, div ? [b, div, p, p, p] : [b, p, p, p],
+      ORDER BY h.id DESC LIMIT 5`, [b, ...buyScope.params, p, p, p],
     (r) => ({ title: String(r.purchase_no), detail: `${r.supplier_name ?? ""}${r.supplier_invoice_no ? ` · bill ${r.supplier_invoice_no}` : ""} · ${r.d}`, href: `/accounting/purchases/${r.id}` }));
 
   await run("Purchase order", "/accounting/purchase-orders/1",
@@ -75,9 +79,9 @@ export async function searchRecords(user: U, raw: string): Promise<RecordHit[]> 
 
   await run("Expense", "/accounting/expenses/1",
     `SELECT id, expense_no, category, payee_name, DATE_FORMAT(expense_date, '%d %b %Y') AS d FROM acct_expenses
-      WHERE legal_business_id = ? ${div ? "AND division_id = ?" : ""}
+      WHERE legal_business_id = ?${billScope.sql}
         AND (expense_no LIKE ? OR payee_name LIKE ? OR description LIKE ? OR category LIKE ?)
-      ORDER BY id DESC LIMIT 4`, div ? [b, div, p, p, p, p] : [b, p, p, p, p],
+      ORDER BY id DESC LIMIT 4`, [b, ...billScope.params, p, p, p, p],
     (r) => ({ title: String(r.expense_no), detail: `${r.category}${r.payee_name ? ` · ${r.payee_name}` : ""} · ${r.d}`, href: `/accounting/expenses/${r.id}` }));
 
   await run("Staff", "/accounting/salaries/1",

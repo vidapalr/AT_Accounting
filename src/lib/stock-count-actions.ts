@@ -1,6 +1,6 @@
 "use server";
 
-import { canUseDivision } from "@/lib/scope";
+import { canUseBranch } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -55,11 +55,11 @@ export async function saveStockCountAction(formData: FormData) {
   try {
     await conn.beginTransaction();
     const [locs] = await conn.execute<Row[]>(
-      `SELECT id, division_id FROM acct_inventory_locations
+      `SELECT id, division_id, branch_id FROM acct_inventory_locations
        WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE' FOR UPDATE`,
       [locationId, businessId]
     );
-    if (!locs[0] || !canUseDivision(user, Number(locs[0].division_id))) throw new UserError("That place is not available.");
+    if (!locs[0] || !canUseBranch(user, Number(locs[0].division_id), locs[0].branch_id === null ? null : Number(locs[0].branch_id))) throw new UserError("That place is not available.");
     const divisionId = Number(locs[0].division_id);
 
     const ids = [...counted.keys()];

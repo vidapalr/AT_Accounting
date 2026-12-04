@@ -6,7 +6,8 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { loadOwnAccess, requireGroupOwner } from "@/lib/auth";
 import { ACCESS_MODULES, ROLE_LABELS, roleDefaults, type AccessLevel, type Feature } from "@/lib/access";
-import { saveUserAccessAction } from "@/lib/staff-login-actions";
+import { saveUserAccessAction, saveUserScopeAction } from "@/lib/staff-login-actions";
+import { loadWorkScope } from "@/lib/auth";
 import { Notice, PageHeader } from "@/components/ui";
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ from?: string; back?: string; saved?: string; error?: string }> };
@@ -59,6 +60,13 @@ async function Content({ params, searchParams }: Props) {
   const current: Partial<Record<Feature, AccessLevel>> = startRole ? roleDefaults(startRole) : own ? await loadOwnAccess(businessId, userId) : roleDefaults(role);
   const formBack = `/users/${userId}/access?back=${encodeURIComponent(back)}`;
   const blocked = role === "GROUP_OWNER" || role === "INVESTOR" || userId === owner.id;
+  // Where they work: whole group, or ticked divisions and branches (migration 114).
+  const [divs] = await db.execute<RowDataPacket[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY name`, [businessId]);
+  const [brs] = await db.execute<RowDataPacket[]>(`SELECT id, division_id, branch_name FROM acct_branches WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY branch_name`, [businessId]);
+  const scope = await loadWorkScope(businessId, userId);
+  const scopeAll = !scope || scope.all;
+  const wholeDiv = new Set(scope && !scope.all ? scope.divisions : []);
+  const ownBranch = new Set(scope && !scope.all ? scope.branches.map((b) => b.id) : []);
 
   return (
     <main style={{ padding: 24, maxWidth: 820 }}>
@@ -84,6 +92,28 @@ async function Content({ params, searchParams }: Props) {
               <Link key={s.role} className="btn-link" href={`/users/${userId}/access?from=${s.role}&back=${encodeURIComponent(back)}`}>{s.label}</Link>
             ))}
           </div>
+
+          <form action={saveUserScopeAction} style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: 14, marginBottom: 20, display: "grid", gap: 10 }}>
+            <input type="hidden" name="user_id" value={userId} />
+            <input type="hidden" name="back" value={formBack} />
+            <strong>Where they work</strong>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="radio" name="works_in" value="ALL" defaultChecked={scopeAll} /> The whole group (every branch)</label>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="radio" name="works_in" value="CHOSEN" defaultChecked={!scopeAll} /> Only the branches or divisions ticked below</label>
+            <div style={{ display: "grid", gap: 8, paddingLeft: 26 }}>
+              {divs.map((d) => (
+                <div key={String(d.id)} style={{ display: "grid", gap: 4 }}>
+                  <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 600 }}><input type="checkbox" name="place" value={`d:${d.id}`} defaultChecked={wholeDiv.has(Number(d.id))} /> All of {String(d.name)}</label>
+                  <div style={{ display: "flex", gap: 12, flexWrap: "wrap", paddingLeft: 26 }}>
+                    {brs.filter((b) => Number(b.division_id) === Number(d.id)).map((b) => (
+                      <label key={String(b.id)} style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="place" value={`b:${b.id}`} defaultChecked={ownBranch.has(Number(b.id))} /> {String(b.branch_name)}</label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <span style={{ color: "#64748b", fontSize: 14 }}>Limited to some branches, they see only those branches&apos; bills, returns, stock, cash drawers and spending. Pages that show the whole business (dashboard, reports, staff pay, purchases, expenses) stay closed to them.</span>
+            <div><button type="submit" className="btn-link btn-link-primary" style={{ fontSize: 16, padding: "12px 22px", cursor: "pointer" }}>Save where they work</button></div>
+          </form>
 
           <form action={saveUserAccessAction}>
             <input type="hidden" name="user_id" value={userId} />
@@ -113,7 +143,7 @@ async function Content({ params, searchParams }: Props) {
           </form>
           <p style={{ color: "#64748b", marginTop: 16 }}>
             Some things stay with the owner whatever is chosen here: users and access, opening balances, posting to the books, periods, investors and bank set-up.
-            A shop manager still works in their one division.
+            Where they work is set in the box above.
           </p>
         </>
       )}

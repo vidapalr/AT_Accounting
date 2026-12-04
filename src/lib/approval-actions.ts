@@ -1,6 +1,6 @@
 "use server";
 
-import { canUseDivision } from "@/lib/scope";
+import { canUseBranch } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -74,7 +74,7 @@ export async function handOutItemsAction(formData: FormData) {
         [locationId, businessId]
       );
       const loc = locs[0];
-      if (!loc || !canUseDivision(user, Number(loc.division_id))) throw new UserError("That place is not available.");
+      if (!loc || !canUseBranch(user, Number(loc.division_id), loc.branch_id === null ? null : Number(loc.branch_id))) throw new UserError("That place is not available.");
       const divisionId = Number(loc.division_id);
 
       const [variants] = await conn.execute<Row[]>(
@@ -207,14 +207,15 @@ export async function receiveBackAction(formData: FormData) {
       await lockBusiness(conn, businessId);
       const [rows] = await conn.execute<Row[]>(
         `SELECT i.id, i.handout_id, i.customer_id, i.variant_id, i.quantity, i.unit_cost, i.total_cost,
-                h.handout_no, h.division_id, h.from_location_id, h.holding_location_id
+                h.handout_no, h.division_id, h.from_location_id, h.holding_location_id, fl.branch_id AS from_branch_id
            FROM acct_approval_items i
            JOIN acct_approval_handouts h ON h.id = i.handout_id AND h.legal_business_id = i.legal_business_id
+           LEFT JOIN acct_inventory_locations fl ON fl.id = h.from_location_id AND fl.legal_business_id = h.legal_business_id
           WHERE i.id = ? AND i.legal_business_id = ? AND i.status = 'OUT' FOR UPDATE`,
         [itemId, businessId]
       );
       const item = rows[0];
-      if (!item || !canUseDivision(user, Number(item.division_id))) throw new UserError("That item is no longer with the customer.");
+      if (!item || !canUseBranch(user, Number(item.division_id), item.from_branch_id === null ? null : Number(item.from_branch_id))) throw new UserError("That item is no longer with the customer.");
 
       const total = parseQtyMilli(String(item.quantity));
       const qty = rawQty === "" ? total : parseQtyMilli(rawQty);

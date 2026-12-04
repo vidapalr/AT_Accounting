@@ -1,6 +1,6 @@
 import TableSearch from "@/components/TableSearch";
 import { Suspense } from "react";
-import { divisionSql } from "@/lib/scope";
+import { divisionSql, scopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -32,8 +32,8 @@ const inr = (value: string | number | null) =>
 async function ReturnsContent({ searchParams }: Props) {
   const user = await requireAccess("returns");
   const businessId = user.legal_business_id;
-  const scopeNone = divisionSql(user, "division_id");
-  const scopeR = divisionSql(user, "r.division_id");
+  const scopeNone = scopeSql(user, "division_id", "branch_id");
+  const scopeR = scopeSql(user, "r.division_id", "s.branch_id");
   const scopeV = divisionSql(user, "v.division_id");
   const scopeD = divisionSql(user, "d.division_id");
   const query = await searchParams;

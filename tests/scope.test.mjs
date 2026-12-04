@@ -12,7 +12,7 @@ test("owner, accountant and cashier have no division limit", () => {
 
 test("a manager is limited to their own division", () => {
   const mgr = { scope_division_id: 1 };
-  assert.deepEqual(divisionSql(mgr, "s.division_id"), { sql: " AND s.division_id = ?", params: [1] });
+  assert.deepEqual(divisionSql(mgr, "s.division_id"), { sql: " AND s.division_id IN (?)", params: [1] });
   assert.equal(canUseDivision(mgr, 1), true);
   assert.equal(canUseDivision(mgr, 2), false);
   assert.equal(canUseDivision(mgr, null), false);

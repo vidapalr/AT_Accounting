@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeSql } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -18,7 +19,8 @@ async function LowStockContent({ searchParams }: Props) {
   const query = await searchParams;
   const search = (query.q ?? "").trim().slice(0, 60);
 
-  // Per place, items at or below the minimum they should keep.
+  // Per place, items at or below the minimum they should keep (only this person's places).
+  const placeScope = scopeSql(user, "w.division_id", "w.branch_id");
   const [low] = await db.execute<Row[]>(
     `SELECT v.id, v.sku, v.size_label, v.color_name, v.low_stock_level, p.product_name,
             w.location_name, COALESCE(s.qty, 0) AS qty
@@ -32,10 +34,10 @@ async function LowStockContent({ searchParams }: Props) {
               ON s.variant_id = v.id AND s.location_id = w.id
       WHERE v.legal_business_id = ? AND v.status = 'ACTIVE'
         AND v.low_stock_level IS NOT NULL AND v.low_stock_level > 0
-        AND COALESCE(s.qty, 0) <= v.low_stock_level
+        AND COALESCE(s.qty, 0) <= v.low_stock_level${placeScope.sql}
       ORDER BY (COALESCE(s.qty, 0) <= 0) DESC, p.product_name, v.sku, w.location_name
       LIMIT 300`,
-    [businessId, businessId]
+    [businessId, businessId, ...placeScope.params]
   );
 
   const like = `%${search}%`;

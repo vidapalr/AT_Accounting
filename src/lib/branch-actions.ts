@@ -1,6 +1,7 @@
 
 "use server";
 
+import { ensureBranchShopPlace } from "@/lib/branch-places";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -165,6 +166,9 @@ export async function createBranchAction(form: FormData) {
               data.openedOn,
             ]
           );
+
+        // Its shop-floor stock place, so it can bill and receive stock straight away.
+        await ensureBranchShopPlace(connection, { businessId, divisionId, branchId: result.insertId, branchName: data.branchName, userId: user.id });
 
         await connection.execute(
           `INSERT INTO acct_audit_events

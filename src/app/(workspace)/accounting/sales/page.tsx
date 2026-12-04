@@ -6,7 +6,7 @@ import { canAccess, canGiveBillDiscount } from "@/lib/access";
 import { customerBalances } from "@/lib/customer-balance";
 import { loadPriceOverrides } from "@/lib/selling-price-data";
 import { loadQtyRule, loadOwnTierPrices, tiersFor } from "@/lib/qty-price-data";
-import { divisionSql } from "@/lib/scope";
+import { scopeSql } from "@/lib/scope";
 import { Suspense } from "react";
 import type { RowDataPacket } from "mysql2";
 
@@ -96,10 +96,10 @@ async function SalesContent({ searchParams }: Props) {
   const user = await requireAccess("sales");
   const { result, id, view, edit, from_report, from_approval, from_online, from_exchange, estimate } = await searchParams;
   const businessId = user.legal_business_id;
-  const scopeB = divisionSql(user, "b.division_id");
-  const scopeL = divisionSql(user, "l.division_id");
-  const scopeT = divisionSql(user, "t.division_id");
-  const scopeS = divisionSql(user, "s.division_id");
+  const scopeB = scopeSql(user, "b.division_id", "b.id");
+  const scopeL = scopeSql(user, "l.division_id", "l.branch_id");
+  const scopeT = scopeSql(user, "dst.division_id", "dst.branch_id");
+  const scopeS = scopeSql(user, "s.division_id", "s.branch_id");
 
   const [branches] = await db.execute<RowDataPacket[]>(
     `SELECT

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -57,9 +58,10 @@ async function Content({ searchParams }: Props) {
       WHERE r.legal_business_id = ? ORDER BY r.full_name`,
     [businessId]
   );
+  const placeScope = scopeSql(user, "division_id", "branch_id");
   const [locations] = await db.execute<RowDataPacket[]>(
-    `SELECT id, location_name AS name FROM acct_inventory_locations WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY name`,
-    [businessId]
+    `SELECT id, location_name AS name FROM acct_inventory_locations WHERE legal_business_id = ? AND status = 'ACTIVE'${placeScope.sql} ORDER BY name`,
+    [businessId, ...placeScope.params]
   );
 
   const messages: Record<string, string> = {

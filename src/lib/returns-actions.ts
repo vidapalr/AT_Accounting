@@ -3,7 +3,7 @@
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
-import { canUseDivision, locationInScope } from "@/lib/scope";
+import { canUseBranch, locationInScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -136,7 +136,7 @@ export async function createSalesReturnAction(formData: FormData) {
         [saleId, businessId]
       );
       const sale = sales[0];
-      if (!sale || sale.status !== "POSTED" || !canUseDivision(user, Number(sale.division_id))) throw new UserError("That invoice is not available for returns.");
+      if (!sale || sale.status !== "POSTED" || !canUseBranch(user, Number(sale.division_id), sale.branch_id === null ? null : Number(sale.branch_id))) throw new UserError("That invoice is not available for returns.");
       if (date < String(sale.invoice_date)) throw new UserError("A return cannot be dated before the invoice.");
       if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A return cannot be dated in the future.");
 
@@ -330,14 +330,14 @@ export async function editSalesReturnAction(formData: FormData) {
       if (!credit) throw new UserError("That return was not found.");
 
       const [rets] = await conn.execute<Row[]>(
-        `SELECT r.id, r.return_no, r.sale_id, r.division_id, r.location_id, s.invoice_no, s.grand_total, s.shipping_charge,
+        `SELECT r.id, r.return_no, r.sale_id, r.division_id, r.location_id, s.branch_id AS sale_branch_id, s.invoice_no, s.grand_total, s.shipping_charge,
                 DATE_FORMAT(s.invoice_date, '%Y-%m-%d') AS invoice_date
            FROM acct_sales_returns r JOIN acct_sales_headers s ON s.id = r.sale_id AND s.legal_business_id = r.legal_business_id
           WHERE r.id = ? AND r.legal_business_id = ? AND r.status = 'POSTED' FOR UPDATE`,
         [returnId, businessId]
       );
       const ret = rets[0];
-      if (!ret || !canUseDivision(user, Number(ret.division_id))) throw new UserError("That return was not found.");
+      if (!ret || !canUseBranch(user, Number(ret.division_id), ret.sale_branch_id === null ? null : Number(ret.sale_branch_id))) throw new UserError("That return was not found.");
       if (date < String(ret.invoice_date)) throw new UserError("A return cannot be dated before the invoice.");
       if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A return cannot be dated in the future.");
 
@@ -514,7 +514,7 @@ export async function recordRefundAction(formData: FormData) {
 
       // Locked and re-read, so a refund and an exchange bill at the same moment cannot both take the credit.
       const credit = await lockReturnCredit(conn, businessId, returnId);
-      if (!credit || !canUseDivision(user, credit.divisionId)) throw new UserError("That return was not found.");
+      if (!credit || !canUseBranch(user, credit.divisionId, credit.branchId)) throw new UserError("That return was not found.");
       const [rows] = await conn.execute<Row[]>(
         `SELECT id, DATE_FORMAT(return_date, '%Y-%m-%d') AS return_date FROM acct_sales_returns WHERE id = ? AND legal_business_id = ?`,
         [returnId, businessId]
@@ -593,7 +593,7 @@ export async function editRefundAction(formData: FormData) {
       const refund = rows[0];
       if (!refund) throw new UserError("That refund was not found.");
       const credit = await lockReturnCredit(conn, businessId, Number(refund.return_id));
-      if (!credit || !canUseDivision(user, credit.divisionId)) throw new UserError("That refund was not found.");
+      if (!credit || !canUseBranch(user, credit.divisionId, credit.branchId)) throw new UserError("That refund was not found.");
       if (date < String(refund.return_date)) throw new UserError("A refund cannot be dated before the return.");
       if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A refund cannot be dated in the future.");
 

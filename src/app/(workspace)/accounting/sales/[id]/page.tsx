@@ -39,7 +39,7 @@ import { setInvoiceMobileAction } from "@/lib/customer-merge-actions";
 import ShareBillButton from "@/components/ShareBillButton";
 import { autoSendSettings } from "@/lib/wa-auto";
 import { normalizePhone } from "@/lib/whatsapp/core";
-import { divisionSql } from "@/lib/scope";
+import { scopeSql } from "@/lib/scope";
 import { explainWhatsAppError } from "@/lib/bot/wa-errors";
 
 type Props = {
@@ -111,7 +111,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
 
   const businessId = user.legal_business_id;
   const brand = await getBrand(businessId);
-  const mine = divisionSql(user, "s.division_id");
+  const mine = scopeSql(user, "s.division_id", "s.branch_id");
   // The bill for the 58 mm Bluetooth printer (only for confirmed bills and estimates).
   const receipt = /^[1-9]\d{0,9}$/.test(String(id)) ? await receiptFor(user.legal_business_id, Number(id), user.id, mine).catch(() => null) : null;
   const query = await searchParams;

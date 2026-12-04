@@ -9,7 +9,7 @@ import { cleanNotes, notesValue } from "@/lib/cash-notes";
 import { checkRewards, recordRewards } from "@/lib/rewards-data";
 import { loadPriceOverrides } from "@/lib/selling-price-data";
 import { lockReturnCredit } from "@/lib/return-credit";
-import { canUseDivision, divisionSql } from "@/lib/scope";
+import { canUseBranch, scopeSql } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -189,7 +189,7 @@ export async function createSaleAction(
   if (buyer === "bad") errorRedirect("invalid-gstin");
 
   const DIVISION_ID = await divisionOfBranch(businessId, branchId);
-  if (DIVISION_ID === null || !canUseDivision(user, DIVISION_ID)) errorRedirect("invalid-branch");
+  if (DIVISION_ID === null || !canUseBranch(user, DIVISION_ID, branchId)) errorRedirect("invalid-branch");
 
   let lines: SaleLineInput[];
   let payments: PaymentInput[];
@@ -1044,7 +1044,7 @@ export async function updateSaleAction(
   }
 
   const DIVISION_ID = await divisionOfBranch(businessId, branchId);
-  if (DIVISION_ID === null || !canUseDivision(user, DIVISION_ID)) redirect(`${PAGE}?result=invalid-branch`);
+  if (DIVISION_ID === null || !canUseBranch(user, DIVISION_ID, branchId)) redirect(`${PAGE}?result=invalid-branch`);
 
   let lines: SaleLineInput[];
   let preparedLines: Array<{
@@ -1190,7 +1190,8 @@ export async function updateSaleAction(
        FOR UPDATE`,
       [businessId, DIVISION_ID, saleId]
     );
-    const header = headers[0];
+    // The bill being changed must be in this person's branches too (not only the branch it moves to).
+    const header = headers[0] && canUseBranch(user, DIVISION_ID, Number(headers[0].branch_id)) ? headers[0] : undefined;
 
     const [inLedger] = header
       ? await conn.execute<RowDataPacket[]>(
@@ -1778,7 +1779,7 @@ export async function voidEstimateAction(form: FormData): Promise<void> {
   const user = await requireAccess("sales");
   const saleId = Number(form.get("sale_id"));
   if (!Number.isSafeInteger(saleId) || saleId <= 0) redirect("/accounting/invoices");
-  const mine = divisionSql(user, "division_id");
+  const mine = scopeSql(user, "division_id", "branch_id");
   const [res] = await db.execute(
     `UPDATE acct_sales_headers SET status = 'VOID'
       WHERE id = ? AND legal_business_id = ? AND is_estimate = 1 AND status = 'DRAFT'${mine.sql}`,
@@ -1801,7 +1802,7 @@ export async function setInvoiceAddressAction(form: FormData): Promise<void> {
   const saleId = Number(form.get("sale_id"));
   const address = String(form.get("address") ?? "").trim().slice(0, 500);
   if (!Number.isSafeInteger(saleId) || saleId <= 0) redirect("/accounting/invoices");
-  const mine = divisionSql(user, "division_id");
+  const mine = scopeSql(user, "division_id", "branch_id");
   await db.execute(
     `UPDATE acct_sales_headers SET customer_address = ?
       WHERE id = ? AND legal_business_id = ? AND status IN ('DRAFT','POSTED')${mine.sql}`,

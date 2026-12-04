@@ -1,4 +1,5 @@
 import "server-only";
+import { loadWorkScope } from "@/lib/auth";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { APPROVAL_KINDS, limitKey, parseLimit, type ApprovalKind } from "@/lib/approval-rules";
@@ -54,7 +55,7 @@ export async function replayRequest(
   }
 
   const [users] = await db.execute<Row[]>(
-    `SELECT u.id, a.legal_business_id, a.scope_division_id
+    `SELECT u.id, a.legal_business_id, a.scope_division_id, a.role
        FROM acct_app_users u JOIN acct_user_access a ON a.user_id = u.id
       WHERE u.id = ? AND u.status = 'ACTIVE' AND a.division_id IS NULL
       ORDER BY FIELD(a.role, 'GROUP_OWNER', 'ACCOUNTANT', 'DIVISION_MANAGER', 'CASHIER') LIMIT 1`, [requesterId]);
@@ -63,6 +64,9 @@ export async function replayRequest(
     id: Number(users[0].id),
     legal_business_id: Number(users[0].legal_business_id),
     scope_division_id: users[0].scope_division_id === null ? null : Number(users[0].scope_division_id),
+    role: String(users[0].role),
+    // The asker's branches still apply when their request is approved.
+    scope: await loadWorkScope(Number(users[0].legal_business_id), Number(users[0].id)),
   };
 
   if (kind === "SHOP_SPENDING") {

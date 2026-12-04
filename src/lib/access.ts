@@ -128,7 +128,7 @@ export type AccessLevel = "VIEW" | "EDIT";
  * Who is asking: a role on its own (the role's usual access), or a signed-in person whose owner may have set
  * their own access, part by part (Users > Access). `access` null or missing = the role's usual access.
  */
-export type Who = string | { role: string; access?: Partial<Record<Feature, AccessLevel>> | null };
+export type Who = string | { role: string; access?: Partial<Record<Feature, AccessLevel>> | null; scope?: { all: boolean } | null };
 
 const roleOf = (who: Who) => (typeof who === "string" ? who : who.role);
 
@@ -142,10 +142,17 @@ export function roleDefaults(role: string): Partial<Record<Feature, AccessLevel>
 }
 
 /** May this person open (VIEW) or change (EDIT) this part? The Group Owner always may. */
+/**
+ * Parts that show the whole business at once (all branches' money, staff costs, the books). A login limited to some
+ * branches or divisions cannot open them, whatever its access form says, until they have branch views of their own.
+ */
+export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns"];
+
 export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
   const role = roleOf(who);
   if (feature === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;
+  if (typeof who !== "string" && who.scope && who.scope.all === false && GROUP_WIDE_FEATURES.includes(feature)) return false;
   const own = typeof who === "string" ? null : who.access ?? null;
   const has = own ? own[feature] : roleDefaults(role)[feature];
   if (!has) return false;
@@ -268,11 +275,12 @@ export function featureForPath(path: string): Feature | null {
 }
 
 /** Pages for every staff login, about their own work (each page shows only the person's own things). */
-const SELF_SERVICE_PATHS = ["/accounting/requests"];
+const SELF_SERVICE_PATHS = ["/accounting/requests", "/account"];
 
 export function canOpenPath(who: Who, path: string): boolean {
   const role = roleOf(who);
   const clean = path.split("?")[0].replace(/\/+$/, "");
+  if (clean === "/account" || clean.startsWith("/account/")) return true; // own password: every login, investors too
   if (SELF_SERVICE_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return role !== "INVESTOR";
   // "My investment" is only for investor logins; for everyone else it just bounced to the dashboard.
   if (featureForPath(path) === "investor_view") return role === "INVESTOR";

@@ -1,5 +1,5 @@
 
-import { divisionSql } from "@/lib/scope";
+import { scopeSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -72,7 +72,7 @@ async function InvoiceList({ searchParams }: Props) {
   const q = String(query.q ?? "").trim().slice(0, 60);
   const like = `%${q.replace(/[\\%_]/g, m => `\\${m}`)}%`;
   const user = await requireAccess("sales");
-  const mine = divisionSql(user, "s.division_id");
+  const mine = scopeSql(user, "s.division_id", "s.branch_id");
   const businessId = user.legal_business_id;
   const showProfit = canGiveBillDiscount(user.role);
 

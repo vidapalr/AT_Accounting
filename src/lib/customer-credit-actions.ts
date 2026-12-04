@@ -6,7 +6,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
-import { canUseDivision } from "@/lib/scope";
+import { canUseBranch, canUseDivision, scopeDivision } from "@/lib/scope";
 import { customerCreditPaise, lockCustomer } from "@/lib/customer-credit";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { settleBillFromReturn } from "@/lib/return-credit";
@@ -51,7 +51,7 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
       const [divs] = await conn.execute<RowDataPacket[]>(
         `SELECT id FROM acct_divisions WHERE legal_business_id = ? ORDER BY id LIMIT 1`, [businessId]);
       // Use the user's own division when they have one, otherwise the first.
-      const divisionId = Number(user.scope_division_id ?? divs[0]?.id);
+      const divisionId = Number(scopeDivision(user) ?? divs[0]?.id);
       const [acc] = acctKind === "BANK"
         ? await conn.execute<RowDataPacket[]>(
             `SELECT id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'` +
@@ -113,12 +113,12 @@ export async function useCreditOnSaleAction(form: FormData): Promise<void> {
   try {
     await conn.beginTransaction();
     const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, customer_id, status, ROUND(grand_total * 100) AS total_paise,
+      `SELECT id, division_id, branch_id, customer_id, status, ROUND(grand_total * 100) AS total_paise,
               DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date
          FROM acct_sales_headers WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
       [businessId, saleId]
     );
-    const sale = canUseDivision(user, Number(sales[0]?.division_id)) ? sales[0] : undefined;
+    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
     if (!sale || sale.status !== "POSTED" || !sale.customer_id) {
       result = "invalid";
     } else {
@@ -175,12 +175,12 @@ export async function useReturnValueOnSaleAction(form: FormData): Promise<void> 
   try {
     await conn.beginTransaction();
     const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, customer_id, status, ROUND(grand_total * 100) AS total_paise,
+      `SELECT id, division_id, branch_id, customer_id, status, ROUND(grand_total * 100) AS total_paise,
               DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date
          FROM acct_sales_headers WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
       [businessId, saleId]
     );
-    const sale = canUseDivision(user, Number(sales[0]?.division_id)) ? sales[0] : undefined;
+    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
     if (!sale || sale.status !== "POSTED" || !sale.customer_id) {
       result = "invalid";
     } else {

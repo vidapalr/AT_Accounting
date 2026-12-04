@@ -1,6 +1,6 @@
 "use server";
 
-import { canUseDivision } from "@/lib/scope";
+import { canUseBranch } from "@/lib/scope";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
@@ -54,14 +54,14 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
     await conn.beginTransaction();
 
     const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, customer_id, status, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date,
+      `SELECT id, division_id, branch_id, customer_id, status, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date,
               ROUND(grand_total * 100) AS total_paise
          FROM acct_sales_headers
         WHERE legal_business_id = ? AND id = ?
         FOR UPDATE`,
       [businessId, saleId]
     );
-    const sale = canUseDivision(user, Number(sales[0]?.division_id)) ? sales[0] : undefined;
+    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
 
     if (!sale) {
       result = "invalid";
@@ -153,11 +153,11 @@ export async function giveBillDiscountAction(form: FormData): Promise<void> {
   try {
     await conn.beginTransaction();
     const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, status, ROUND(grand_total * 100) AS total_paise
+      `SELECT id, division_id, branch_id, status, ROUND(grand_total * 100) AS total_paise
          FROM acct_sales_headers WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
       [businessId, saleId]
     );
-    const sale = canUseDivision(user, Number(sales[0]?.division_id)) ? sales[0] : undefined;
+    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
     if (!sale) {
       result = "invalid";
     } else if (sale.status !== "POSTED") {
@@ -226,11 +226,11 @@ export async function correctSalePaymentAction(form: FormData): Promise<void> {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, status, invoice_no, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date, ROUND(grand_total * 100) AS total_paise
+      `SELECT id, division_id, branch_id, status, invoice_no, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date, ROUND(grand_total * 100) AS total_paise
          FROM acct_sales_headers WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
       [businessId, saleId]
     );
-    const sale = canUseDivision(user, Number(sales[0]?.division_id)) ? sales[0] : undefined;
+    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
     if (!sale || sale.status !== "POSTED") {
       result = "invalid";
     } else if (op === "remove" && why.length < 3) {

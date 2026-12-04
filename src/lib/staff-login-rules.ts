@@ -47,3 +47,12 @@ export function loginMessage(o: { name: string; app: string; url: string; id: st
     "Please keep it private. Ask the owner for a new password if you forget it.",
   ].join("\n");
 }
+
+/** Why a new password cannot be used (null = fine): at least 8 characters, letters and a number, not the old one. */
+export function passwordProblem(next: string, old = ""): string | null {
+  if (next.length < 8) return "The new password needs at least 8 characters.";
+  if (next.length > 72) return "The new password is too long (72 characters at most).";
+  if (!/[A-Za-z]/.test(next) || !/\d/.test(next)) return "Use letters and at least one number in the new password.";
+  if (next === old) return "The new password must be different from the present one.";
+  return null;
+}

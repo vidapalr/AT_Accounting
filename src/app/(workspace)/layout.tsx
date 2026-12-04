@@ -8,7 +8,7 @@ import SpaceSwitch from "@/components/SpaceSwitch";
 import { businessSetting } from "@/lib/business-settings";
 import SidebarNav from "@/components/SidebarNav";
 import DivisionSwitcher from "@/components/DivisionSwitcher";
-import { getActiveDivisionId, listDivisions } from "@/lib/division-context";
+import { getActiveDivisionId, divisionsFor } from "@/lib/division-context";
 import HeaderSearch from "@/components/HeaderSearch";
 import MobileMenu from "@/components/MobileMenu";
 import BrandLogo from "@/components/BrandLogo";
@@ -39,7 +39,7 @@ async function WorkspaceContent({
   const user = await requireUser();
   const brand = await getBrand(user.legal_business_id);
 
-  const divisions = await listDivisions(user.legal_business_id, user.scope_division_id);
+  const divisions = await divisionsFor(user);
   const activeDivisionId = divisions.length > 1 ? await getActiveDivisionId(user) : (divisions[0]?.id ?? 0);
 
   const sections = menuFor((href) => canOpenPath(user, href), parseModulesOff(await businessSetting(user.legal_business_id, "modules_off")));
@@ -78,7 +78,7 @@ async function WorkspaceContent({
             {divisions.length > 1 && user.role !== "INVESTOR" && (
               <DivisionSwitcher divisions={divisions} activeId={activeDivisionId} />
             )}
-            <span>{user.full_name} · {ROLE_LABELS[user.role] ?? user.role}</span>
+            <a href="/account/password" title="Change my password" style={{ color: "inherit" }}>{user.full_name} · {ROLE_LABELS[user.role] ?? user.role}</a>
             <form action="/api/auth/logout" method="POST">
               <button type="submit">Logout</button>
             </form>

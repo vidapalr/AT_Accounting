@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeSql } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -22,10 +23,11 @@ async function SpendingContent({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const query = await searchParams;
 
+  const drawerScope = scopeSql(user, "division_id", "branch_id");
   const [drawers] = await db.execute<Row[]>(
     `SELECT id, cash_name FROM acct_cash_accounts
-     WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY cash_type, cash_name`,
-    [businessId]
+     WHERE legal_business_id = ? AND status = 'ACTIVE'${drawerScope.sql} ORDER BY cash_type, cash_name`,
+    [businessId, ...drawerScope.params]
   );
   const [recent] = await db.execute<Row[]>(
     `SELECT e.id, e.expense_no, e.description, e.amount,

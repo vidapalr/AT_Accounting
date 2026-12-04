@@ -5,13 +5,13 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { requireUser } from "@/lib/auth";
-import { ACTIVE_DIVISION_COOKIE, listDivisions } from "@/lib/division-context";
+import { ACTIVE_DIVISION_COOKIE, divisionsFor } from "@/lib/division-context";
 
 export async function setActiveDivisionAction(form: FormData): Promise<void> {
   const user = await requireUser();
   const id = Number(form.get("division_id"));
   const back = String(form.get("back") ?? "/dashboard");
-  const divisions = await listDivisions(user.legal_business_id, user.scope_division_id);
+  const divisions = await divisionsFor(user);
 
   if (divisions.some(d => d.id === id)) {
     const jar = await cookies();

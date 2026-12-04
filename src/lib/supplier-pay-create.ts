@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { WorkScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
 
@@ -20,7 +21,7 @@ export class SupplierPayOutcome extends Error {
 }
 function redirect(url: string): never { throw new SupplierPayOutcome(url); }
 
-export type SupplierPayUser = { id: number; legal_business_id: number; scope_division_id?: number | null };
+export type SupplierPayUser = { id: number; legal_business_id: number; scope_division_id?: number | null; role?: string; scope?: WorkScope | null };
 const METHODS = ["BANK_TRANSFER", "UPI", "CASH", "CHEQUE", "OTHER"];
 const SOURCES = ["BUSINESS_BANK", "BUSINESS_CASH", "INVESTOR_BANK", "INVESTOR_CASH", "OWNER_PERSONAL"];
 

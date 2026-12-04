@@ -1,14 +1,15 @@
 import "server-only";
+import type { WorkScope } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { canUseDivision } from "@/lib/scope";
+import { canUseBranch } from "@/lib/scope";
 import { QuickExpenseError, recordQuickExpense } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
-export type ShopSpendUser = { id: number; legal_business_id: number; scope_division_id?: number | null };
+export type ShopSpendUser = { id: number; legal_business_id: number; scope_division_id?: number | null; role?: string; scope?: WorkScope | null };
 export type ShopSpendInput = { kind: string; note: string; payee: string; amount: string; drawerId: number };
 export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolean };
 
@@ -26,7 +27,7 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
        WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,
       [businessId, input.drawerId]
     );
-    if (drawers.length !== 1 || !canUseDivision(user, Number(drawers[0].division_id))) throw new QuickExpenseError("That cash drawer is not available.");
+    if (drawers.length !== 1 || !canUseBranch(user, Number(drawers[0].division_id), drawers[0].branch_id === null ? null : Number(drawers[0].branch_id))) throw new QuickExpenseError("That cash drawer is not available.");
 
     // The same person sending the same entry twice within a minute is a double tap, not two payments.
     if (!opts.skipDuplicateCheck) {

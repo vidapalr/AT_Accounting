@@ -57,7 +57,14 @@ export function StaffLoginPanel(props: {
             <option value="AUDITOR">Look only (auditor)</option>
           </select>
         </label>
-        <p style={{ color: "#475569", margin: 0 }}>A password is made for you. Afterwards you can choose exactly which parts they see.</p>
+        <label>Where they work in the app
+          <select name="works_in" defaultValue="BRANCH" style={field}>
+            <option value="BRANCH">Only their own branch</option>
+            <option value="DIVISION">Their whole division (all its branches)</option>
+            <option value="GROUP">The whole group (all branches)</option>
+          </select>
+        </label>
+        <p style={{ color: "#475569", margin: 0 }}>A password is made for you. Afterwards you can choose exactly which parts they see, and more branches, on their access page.</p>
         <Given state={made} />
         <button type="submit" className="btn-link btn-link-primary" style={{ ...big, justifySelf: "start" }} disabled={creating}>
           {creating ? "Making the login…" : "Make their login"}

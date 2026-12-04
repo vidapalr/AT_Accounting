@@ -1,6 +1,7 @@
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
+import { scopeSql } from "@/lib/scope";
 import InventoryReportClient, {
   type InventoryRow,
   type TransitItem,
@@ -27,6 +28,11 @@ export default async function LocationInventoryReport({
     : scope === "CENTRAL"
       ? "l.location_type IN ('CENTRAL_WAREHOUSE', 'WAREHOUSE') AND l.branch_id IS NULL"
       : "l.branch_id IS NOT NULL";
+
+  // Work scope: only the places of this person's branches (a warehouse needs the whole division).
+  const placeScope = scopeSql(user, "l.division_id", "l.branch_id");
+  const transitScope = scopeSql(user, "dst.division_id", "dst.branch_id");
+  const transitScope2 = scopeSql(user, "src.division_id", "src.branch_id");
 
   // Stock values come exclusively from posted movements, not transfers still in transit.
   const [rows] = await db.execute<StockDbRow[]>(
@@ -57,12 +63,12 @@ export default async function LocationInventoryReport({
        ON p.legal_business_id = v.legal_business_id
       AND p.division_id = v.division_id AND p.id = v.product_id
      WHERE m.legal_business_id = ?
-       AND ${locationCondition}
+       AND ${locationCondition}${placeScope.sql}
      GROUP BY l.id, l.location_name, l.location_code,
        b.branch_name, v.id, v.sku, p.product_name,
        v.size_label, v.color_name, v.unit_of_measure
      ORDER BY b.branch_name, l.location_name, p.product_name, v.sku`,
-    [businessId],
+    [businessId, ...placeScope.params],
   );
 
   const transitCondition = scope === "ALL"
@@ -96,8 +102,9 @@ export default async function LocationInventoryReport({
       AND p.id = v.product_id
      WHERE t.legal_business_id = ?
        AND t.status = 'DISPATCHED' AND ${transitCondition}
+       AND (1 = 1${transitScope.sql} OR 1 = 1${transitScope2.sql})
      ORDER BY t.id DESC, tl.id`,
-    [businessId],
+    [businessId, ...transitScope.params, ...transitScope2.params],
   );
 
   // mysql2 returns DECIMAL as strings; convert to plain serializable props.

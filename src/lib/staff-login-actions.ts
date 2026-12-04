@@ -8,6 +8,8 @@ import bcrypt from "bcryptjs";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 
 import { db } from "@/lib/db";
+import { isMissingTable } from "@/lib/db-errors";
+import { scopeRowsFromChoice } from "@/lib/scope";
 import { requireGroupOwner } from "@/lib/auth";
 import { ACCESS_MODULES, cleanAccess, type AccessLevel, type Feature } from "@/lib/access";
 import { loginId, loginMessage, makePassword } from "@/lib/staff-login-rules";
@@ -54,6 +56,7 @@ export async function createStaffLoginAction(_prev: LoginPanelState, form: FormD
   const businessId = owner.legal_business_id;
   const employeeId = Number(form.get("employee_id"));
   const role = String(form.get("role") ?? "");
+  const where = String(form.get("works_in") ?? "BRANCH");
   const id = loginId(String(form.get("sign_in_with") ?? ""));
   try {
     if (!Number.isSafeInteger(employeeId) || employeeId <= 0) throw new Stop("That staff record was not found.");
@@ -65,7 +68,7 @@ export async function createStaffLoginAction(_prev: LoginPanelState, form: FormD
     try {
       await conn.beginTransaction();
       const [people] = await conn.execute<Row[]>(
-        `SELECT id, full_name, phone, whatsapp_number, email, division_id, user_id, status FROM acct_employees WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
+        `SELECT id, full_name, phone, whatsapp_number, email, division_id, branch_id, user_id, status FROM acct_employees WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
         [businessId, employeeId]
       );
       const person = people[0];
@@ -87,7 +90,15 @@ export async function createStaffLoginAction(_prev: LoginPanelState, form: FormD
         [made.insertId, businessId, role, role === "DIVISION_MANAGER" ? person.division_id : null]
       );
       await conn.execute(`UPDATE acct_employees SET user_id = ? WHERE legal_business_id = ? AND id = ?`, [made.insertId, businessId, employeeId]);
-      await audit(conn, businessId, owner.id, "USER_CREATED", made.insertId, { employeeId, role, signIn: id.kind });
+      // Where they work (owner, 4 Dec 2026): their branch, their division, or the whole group.
+      const scopeRows = where === "GROUP" ? [] : where === "DIVISION" && person.division_id ? [{ divisionId: Number(person.division_id), branchId: null }]
+        : person.branch_id && person.division_id ? [{ divisionId: Number(person.division_id), branchId: Number(person.branch_id) }]
+        : person.division_id ? [{ divisionId: Number(person.division_id), branchId: null }] : [];
+      for (const r of scopeRows) {
+        await conn.execute(`INSERT INTO acct_user_scopes (legal_business_id, user_id, division_id, branch_id, created_by) VALUES (?, ?, ?, ?, ?)`,
+          [businessId, made.insertId, r.divisionId, r.branchId, owner.id]).catch((e) => { if (!isMissingTable(e)) throw e; });
+      }
+      await audit(conn, businessId, owner.id, "USER_CREATED", made.insertId, { employeeId, role, signIn: id.kind, worksIn: where });
       await conn.commit();
       revalidatePath(`/accounting/salaries/${employeeId}`);
       return { ok: true, message: `${person.full_name} can now sign in.`, password, signInWith: id.value, whatsapp: await whatsappFor(businessId, person, id.value, password) };
@@ -212,4 +223,44 @@ export async function saveUserAccessAction(form: FormData): Promise<void> {
   }
   revalidatePath(safeBack.split("?")[0]);
   go("saved", usual ? "Back to the usual access of their role. It applies on their next click." : "Access saved. It applies on their next click.");
+}
+
+/** Where a person may work: the whole group, or ticked whole divisions and branches (Users > Access). */
+export async function saveUserScopeAction(form: FormData): Promise<void> {
+  const owner = await requireGroupOwner();
+  const businessId = owner.legal_business_id;
+  const userId = Number(form.get("user_id"));
+  const back = String(form.get("back") || `/users/${userId}/access`);
+  const safeBack = back.startsWith("/") && !back.startsWith("//") ? back : `/users/${userId}/access`;
+  const go = (kind: "saved" | "error", m: string): never => redirect(`${safeBack}${safeBack.includes("?") ? "&" : "?"}${kind}=${encodeURIComponent(m)}`);
+  if (!Number.isSafeInteger(userId) || userId <= 0 || userId === owner.id) go("error", "Choose a person other than yourself.");
+  const [rows] = await db.execute<Row[]>(`SELECT role FROM acct_user_access WHERE legal_business_id = ? AND user_id = ? AND division_id IS NULL LIMIT 1`, [businessId, userId]);
+  if (!rows[0] || rows[0].role === "GROUP_OWNER" || rows[0].role === "INVESTOR") go("error", "An owner or investor login does not use this form.");
+  const [branches] = await db.execute<Row[]>(`SELECT id, division_id FROM acct_branches WHERE legal_business_id = ?`, [businessId]);
+  const [divisions] = await db.execute<Row[]>(`SELECT id FROM acct_divisions WHERE legal_business_id = ?`, [businessId]);
+  const choice = form.get("works_in") === "ALL" ? "ALL" : "CHOSEN";
+  const picked = scopeRowsFromChoice(choice, form.getAll("place").map(String), branches.map((b) => ({ id: Number(b.id), divisionId: Number(b.division_id) })), divisions.map((d) => Number(d.id)));
+  if (picked === null) go("error", "Tick at least one branch or division, or choose the whole group.");
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`DELETE FROM acct_user_scopes WHERE legal_business_id = ? AND user_id = ?`, [businessId, userId]);
+    for (const r of picked!) {
+      await conn.execute(`INSERT INTO acct_user_scopes (legal_business_id, user_id, division_id, branch_id, created_by) VALUES (?, ?, ?, ?, ?)`, [businessId, userId, r.divisionId, r.branchId, owner.id]);
+    }
+    // The old one-division limit gives way to this choice.
+    await conn.execute(`UPDATE acct_user_access SET scope_division_id = ? WHERE legal_business_id = ? AND user_id = ? AND division_id IS NULL`,
+      [picked!.length === 1 && picked![0].branchId === null ? picked![0].divisionId : null, businessId, userId]);
+    await audit(conn, businessId, owner.id, "USER_SCOPE_CHANGED", userId, { scope: picked });
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    if (isMissingTable(e)) go("error", "Not set up yet. Run the database file 114_user_work_scope in phpMyAdmin.");
+    console.error("saveUserScopeAction failed", e);
+    go("error", "Could not save. Nothing was changed.");
+  } finally {
+    conn.release();
+  }
+  revalidatePath(safeBack.split("?")[0]);
+  go("saved", picked!.length === 0 ? "They now work across the whole group." : "Saved. They now see only the branches and divisions ticked, from their next click.");
 }

@@ -2,6 +2,8 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 export type ReturnCredit = {
   divisionId: number;
+  /** Branch of the bill the goods came back from (for the login\'s work scope). */
+  branchId: number | null;
   refundValuePaise: bigint;
   refundedPaise: bigint;
   exchangedPaise: bigint;
@@ -18,9 +20,9 @@ export type ReturnCredit = {
  */
 export async function lockReturnCredit(conn: PoolConnection, businessId: number, returnId: number): Promise<ReturnCredit | null> {
   const [rets] = await conn.execute<RowDataPacket[]>(
-    `SELECT division_id, ROUND(refund_value * 100) AS value_paise
-       FROM acct_sales_returns
-      WHERE id = ? AND legal_business_id = ? AND status = 'POSTED' FOR UPDATE`,
+    `SELECT r.division_id, s.branch_id, ROUND(r.refund_value * 100) AS value_paise
+       FROM acct_sales_returns r LEFT JOIN acct_sales_headers s ON s.id = r.sale_id AND s.legal_business_id = r.legal_business_id
+      WHERE r.id = ? AND r.legal_business_id = ? AND r.status = 'POSTED' FOR UPDATE`,
     [returnId, businessId]
   );
   if (!rets[0]) return null;
@@ -41,6 +43,7 @@ export async function lockReturnCredit(conn: PoolConnection, businessId: number,
   const left = refundValuePaise - refundedPaise - exchangedPaise;
   return {
     divisionId: Number(rets[0].division_id),
+    branchId: rets[0].branch_id === null ? null : Number(rets[0].branch_id),
     refundValuePaise, refundedPaise, exchangedPaise,
     availablePaise: left > 0n ? left : 0n,
   };

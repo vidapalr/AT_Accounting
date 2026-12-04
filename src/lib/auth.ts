@@ -1,4 +1,5 @@
 
+import { scopeFromRows, type WorkScope } from "@/lib/scope";
 import "server-only";
 
 import { randomBytes, createHash } from "node:crypto";
@@ -38,6 +39,8 @@ interface SessionUser extends RowDataPacket {
   custom_access?: number;
   /** This person's own access, part by part; null = the usual access of their role. */
   access?: Partial<Record<Feature, AccessLevel>> | null;
+  /** Where this person may work: whole group, some divisions or some branches (migration 114). */
+  scope?: WorkScope | null;
 }
 
 function hashToken(token: string): string {
@@ -165,7 +168,10 @@ export async function getSessionUser() {
   });
 
   const user = rows[0] ?? null;
-  if (user) user.access = Number(user.custom_access ?? 0) === 1 ? await loadOwnAccess(businessId, user.id) : null;
+  if (user) {
+    user.access = Number(user.custom_access ?? 0) === 1 ? await loadOwnAccess(businessId, user.id) : null;
+    user.scope = user.role === "GROUP_OWNER" ? null : await loadWorkScope(businessId, user.id);
+  }
   return user;
 }
 
@@ -174,6 +180,17 @@ const SESSION_SQL_OLD = `SELECT u.id, u.full_name, u.email, a.role, a.legal_busi
      WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND u.status = 'ACTIVE' AND a.legal_business_id = ?
        AND a.division_id IS NULL AND a.role IN (${LOGIN_ROLES.map((r) => `'${r}'`).join(",")})
      ORDER BY FIELD(a.role, 'GROUP_OWNER', 'ACCOUNTANT', 'DIVISION_MANAGER', 'CASHIER', 'AUDITOR', 'INVESTOR') LIMIT 1`;
+
+/** Where a person may work (null = no rows saved: whole group, or an old manager's one division). */
+export async function loadWorkScope(businessId: number, userId: number): Promise<WorkScope | null> {
+  try {
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT division_id, branch_id FROM acct_user_scopes WHERE legal_business_id = ? AND user_id = ?`, [businessId, userId]);
+    return rows.length ? scopeFromRows(rows.map((r) => ({ division_id: r.division_id, branch_id: r.branch_id }))) : null;
+  } catch (e) {
+    if (isMissingTable(e)) return null;
+    throw e;
+  }
+}
 
 /** A person's own access, part by part (Users > Access). Nothing saved = nothing open (deny by default). */
 export async function loadOwnAccess(businessId: number, userId: number): Promise<Partial<Record<Feature, AccessLevel>>> {

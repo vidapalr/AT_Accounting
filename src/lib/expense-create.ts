@@ -1,4 +1,5 @@
 import { revalidatePath } from "next/cache";
+import type { WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { getActiveDivisionId } from "@/lib/division-context";
@@ -14,7 +15,7 @@ export class ExpenseOutcome extends Error {
 }
 function redirect(url: string): never { throw new ExpenseOutcome(url); }
 
-export type ExpenseUser = { id: number; legal_business_id: number; scope_division_id?: number | null };
+export type ExpenseUser = { id: number; legal_business_id: number; scope_division_id?: number | null; role?: string; scope?: WorkScope | null };
 
 const CATEGORIES = EXPENSE_CATEGORY_KEYS;
 
