@@ -71,6 +71,7 @@ export async function activateFundingAgreementAction(
   }
 
   let result = "failed";
+  let why = "";
   const connection = await db.getConnection();
 
   try {
@@ -233,6 +234,7 @@ export async function activateFundingAgreementAction(
 
                     if (!validation.valid) {
                       result = "share-exceeded";
+                      why = validation.message;
                       permitted = false;
                     }
                   }
@@ -330,5 +332,5 @@ export async function activateFundingAgreementAction(
     revalidatePath("/funding/participation");
   }
 
-  redirect(`${back}?activation=${result}`);
+  redirect(`${back}?activation=${result}${why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : ""}`);
 }

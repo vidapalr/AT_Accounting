@@ -268,3 +268,18 @@ export function checkCapacity(
   }
   return issues;
 }
+
+/**
+ * The agreements that take a share of one place's profit on one basis on a date: the group ones, the place's
+ * division ones and the branch's own. Used to explain an "above 100%" refusal by name.
+ */
+export function sharesOnPlace(versions: AgreementVersion[], place: Place, basis: Basis, date: string): Interval[] {
+  return resolveIntervals(versions)
+    .filter((i) => i.basis === basis && i.from <= date && (i.end === null || i.end >= date))
+    .filter((i) => {
+      const level = placeLevel(i);
+      if (level === "GROUP") return true;
+      if (level === "DIVISION") return i.divisionId === place.divisionId;
+      return i.branchId === place.branchId;
+    });
+}

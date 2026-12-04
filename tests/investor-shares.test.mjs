@@ -117,3 +117,17 @@ test("a change date is checked: old version ends the day before so there is no o
   ]);
   assert.equal(issues.length, 0);
 });
+
+test("a branch investor may hold 99% of a branch; the owner's 51% is only for the whole group", async () => {
+  const { sharesOnPlace } = await import("../src/lib/investor-shares/engine.ts");
+  const branch99 = v({ agreementId: 9, agreementNo: "AGR-0009", divisionId: 1, branchId: 2, units: 99 * SHARE_SCALE });
+  assert.deepEqual(checkCapacity([branch99]), []);
+  // A 10% investor on the whole group also shares branch 2, so the two together pass 100% there.
+  const group10 = v({ agreementId: 1, agreementNo: "AGR-0001", units: 10 * SHARE_SCALE });
+  const issues = checkCapacity([group10, branch99]);
+  assert.equal(issues[0].kind, "OVER_100");
+  const names = sharesOnPlace([group10, branch99], { divisionId: 1, branchId: 2 }, "NET", "2026-10-01").map((i) => i.agreementNo).sort();
+  assert.deepEqual(names, ["AGR-0001", "AGR-0009"]);
+  // On another basis they do not meet.
+  assert.deepEqual(checkCapacity([group10, { ...branch99, basis: "GROSS" }]), []);
+});

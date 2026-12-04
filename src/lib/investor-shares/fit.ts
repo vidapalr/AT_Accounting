@@ -10,6 +10,7 @@ import {
   parseBasis,
   parseUnits,
   placeLevel,
+  sharesOnPlace,
   type AgreementVersion,
   type CapacityIssue,
 } from "./engine";
@@ -74,6 +75,16 @@ export async function checkAgreementFit(
   const message =
     first.kind === "GROUP_LIMIT"
       ? `From ${first.date}, group-level investors would total ${formatUnits(first.totalUnits)}. The limit is ${formatUnits(first.limitUnits)} so the owner keeps at least ${formatUnits(ownerMinUnits)}.`
-      : `From ${first.date}, ${placeLevel(first.place).toLowerCase()} shares on the same profit basis would total ${formatUnits(first.totalUnits)}, above 100%.`;
+      : overMessage(first, [...others, proposal]);
   return { valid: false, message };
+}
+
+/** Names every share counted, so the owner sees which agreement takes the room (group and division investors share each branch too). */
+function overMessage(issue: Extract<CapacityIssue, { kind: "OVER_100" }>, all: AgreementVersion[]): string {
+  const where = { GROUP: "whole group", DIVISION: "division", BRANCH: "this branch" } as const;
+  const parts = sharesOnPlace(all, issue.place, issue.basis, issue.date).map((i) =>
+    `${i.agreementNo === "proposed" ? "this agreement" : `${i.agreementNo} ${i.partyName}`} (${where[placeLevel(i)]}) ${formatUnits(i.units)}`);
+  const basis = { GROSS: "Gross Profit", OPERATING: "Operating Profit", NET: "Net Profit" }[issue.basis];
+  return `From ${issue.date}, shares of this place's ${basis} would total ${formatUnits(issue.totalUnits)}, above 100%: ${parts.join(", ")}. ` +
+    "Investors on the whole group or a division also take their share of every branch in it.";
 }
