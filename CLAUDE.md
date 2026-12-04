@@ -27,6 +27,10 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
 4. **Codes are always automatic.** Never ask a person to type a code or number (division, branch, cash account, supplier, product, SKU, barcode, group, agreement, transaction, account number). Use `nextCode()` / `nextBarcode()` in `src/lib/codes.ts`. Only outside identifiers (supplier's own invoice number, bank account number, IFSC, GSTIN) are typed.
 5. Staff only see what their role allows (see `src/lib/access.ts`); deny by default.
 
+## Practical shop checks (owner's instruction, 4 Dec 2026)
+
+Plan every feature for a real shop counter, not only the books. Before building, check: can staff read and say every code and number aloud (readable numbers and SKUs, see `src/lib/readable-codes.ts`); can every list be searched by column (ColumnFilters) and does it show the customer or supplier name; are prices round figures (company rounding step); can a shop start with stock and data it has no papers for; can staff do it from any place they work in (stock on hand, not only one screen); does the printed paper show only what the customer needs.
+
 ## Product rules (owner's instruction, 17 Nov 2026)
 
 The app will be sold to other companies, adapted to new kinds of business and turned into a mobile app. So:
