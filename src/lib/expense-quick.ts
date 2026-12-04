@@ -23,7 +23,7 @@ export type QuickExpense = {
   divisionId: number | null;
   branchId: number | null;
   pay: {
-    source: "BUSINESS_CASH" | "BUSINESS_BANK";
+    source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK";
     accountId: number;
     method: "CASH" | "UPI" | "BANK_TRANSFER" | "CARD" | "CHEQUE" | "OTHER";
     reference?: string;
@@ -53,6 +53,7 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
   // The account paying must exist, be active and belong to this place.
   let bankId: number | null = null;
   let cashId: number | null = null;
+  let fundingPartyId: number | null = null;
   if (e.pay.source === "BUSINESS_CASH") {
     const [rows] = await conn.execute<RowDataPacket[]>(
       `SELECT id FROM acct_cash_accounts
@@ -63,14 +64,19 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
     if (rows.length !== 1) throw new QuickExpenseError("That cash drawer cannot be used here.");
     cashId = e.pay.accountId;
   } else {
+    // A business bank, or an investor's bank (the investor's money then counts as money they put in).
     const [rows] = await conn.execute<RowDataPacket[]>(
-      `SELECT id FROM acct_bank_accounts
-       WHERE legal_business_id = ? AND id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE'
+      `SELECT id, funding_party_id FROM acct_bank_accounts
+       WHERE legal_business_id = ? AND id = ? AND ownership_type = ? AND status = 'ACTIVE'
          AND verification_status = 'VERIFIED' AND can_send = 1`,
-      [e.businessId, e.pay.accountId]
+      [e.businessId, e.pay.accountId, e.pay.source === "INVESTOR_BANK" ? "INVESTOR" : "BUSINESS"]
     );
     if (rows.length !== 1) throw new QuickExpenseError("That bank account cannot be used for payments.");
     bankId = e.pay.accountId;
+    if (e.pay.source === "INVESTOR_BANK") {
+      if (rows[0].funding_party_id === null) throw new QuickExpenseError("That investor's bank is not linked to an investor. Link it on Bank accounts first.");
+      fundingPartyId = Number(rows[0].funding_party_id);
+    }
   }
 
   await conn.execute(
@@ -110,7 +116,7 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
   if (Number(paid) > 0) {
     await recordExpensePayment(conn, {
       businessId: e.businessId, divisionId: e.divisionId, expenseId: saved.insertId, date: e.paidOn ?? e.date,
-      method: e.pay.method, source: e.pay.source, bankId, cashId, amount: paid, reference: e.pay.reference, userId: e.userId,
+      method: e.pay.method, source: e.pay.source, bankId, cashId, fundingPartyId, amount: paid, reference: e.pay.reference, userId: e.userId,
     });
   }
   return { id: saved.insertId, expenseNo };
@@ -122,9 +128,11 @@ export type ExpensePayment = {
   expenseId: number;
   date: string;
   method: string;
-  source: "BUSINESS_CASH" | "BUSINESS_BANK";
+  source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK";
   bankId: number | null;
   cashId: number | null;
+  /** The investor whose bank paid (INVESTOR_BANK). */
+  fundingPartyId?: number | null;
   /** Plain rupees, two decimals at most. */
   amount: string;
   reference?: string;
@@ -137,11 +145,11 @@ export async function recordExpensePayment(conn: PoolConnection, p: ExpensePayme
   const [r] = await conn.execute<ResultSetHeader>(
     `INSERT INTO acct_expense_payments
        (legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,
-        bank_account_id, cash_account_id, amount, payment_reference, remarks, status, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECORDED', ?)`,
+        bank_account_id, cash_account_id, funding_party_id, amount, payment_reference, remarks, status, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECORDED', ?)`,
     [
       p.businessId, p.divisionId, p.expenseId, p.date, p.method, p.source,
-      p.bankId, p.cashId, p.amount, p.reference || null, p.remarks || null, p.userId,
+      p.bankId, p.cashId, p.fundingPartyId ?? null, p.amount, p.reference || null, p.remarks || null, p.userId,
     ]
   );
   return r.insertId;

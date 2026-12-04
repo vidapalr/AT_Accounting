@@ -8,7 +8,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { nextCode, nextBarcode, nextReadableSku, supplierShortCode } from "@/lib/codes";
 import { skuBase } from "@/lib/readable-codes";
-import { requireAccess } from "@/lib/auth";
+import { requireAccess, requireGroupWideChange } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { insertProduct, insertVariant } from "@/lib/product-master-core";
 
@@ -324,7 +324,7 @@ export async function updateProductVariantAction(form: FormData): Promise<void> 
  * Items whose SKU is already in the new style are left alone.
  */
 export async function renameAllSkusAction(): Promise<void> {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", "/accounting/products");
   const businessId = user.legal_business_id;
   const conn = await db.getConnection();
   let renamed = 0;

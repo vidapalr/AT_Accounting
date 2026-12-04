@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
-import { requireAccess, requireGroupOwner } from "@/lib/auth";
+import { requireAccess, requireGroupOwner, requireGroupWideChange } from "@/lib/auth";
 import { GSTIN_PATTERN, GST_STATES, parseRate, validHsn } from "@/lib/gst";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { nextCode } from "@/lib/codes";
@@ -60,7 +60,7 @@ export async function saveGstSettingsAction(formData: FormData) {
 
 /** Save HSN code, GST rate and the price rule (higher rate above a price per piece) for many products at once. */
 export async function saveProductGstAction(formData: FormData) {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", "/accounting/products/gst");
   type Entry = { hsn?: string; rate?: string; high?: string; limit?: string };
   const updates = new Map<number, Entry>();
 
@@ -113,7 +113,7 @@ export async function saveProductGstAction(formData: FormData) {
  * Fills only products with such an HSN code; other products are left as they are.
  */
 export async function applyGarmentRuleAction() {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", "/accounting/products/gst");
   try {
     await db.execute(
       `UPDATE acct_products SET gst_rate = 5, gst_rate_high = 18, gst_price_limit = 2500

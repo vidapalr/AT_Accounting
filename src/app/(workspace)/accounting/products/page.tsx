@@ -1,5 +1,8 @@
 import TableSearch from "@/components/TableSearch";
 
+import BranchPicker from "@/components/BranchPicker";
+import { branchView } from "@/lib/branch-view";
+import { variantAtPlacesSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -18,7 +21,7 @@ import { divisionTrade, getActiveDivisionId } from "@/lib/division-context";
 import { tradeParts } from "@/lib/trade-types";
 
 type Props = {
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; branch?: string }>;
 };
 
 interface Category extends RowDataPacket {
@@ -55,6 +58,7 @@ interface Variant extends RowDataPacket {
 
 
 const messages: Record<string, string> = {
+  "group-only": "This applies to every branch, so only the owner or a login for the whole group can change it. Nothing was changed.",
   "product-created": "Product created successfully.",
   "product-edited": "Product details saved. Bills already made keep the old name.",
   "invalid-edit": "Check the name (2 to 180 letters) and try again.",
@@ -110,6 +114,10 @@ async function ProductMasterContent({
   const trade = tradeParts(await divisionTrade(user.legal_business_id, DIVISION_ID));
   const query = await searchParams;
   const businessId = user.legal_business_id;
+  // A branch sees the items that are (or were) at its places; another branch only if the login works there too.
+  const view = await branchView(user, query.branch);
+  const atP = variantAtPlacesSql(view.viewer, "pv.id");
+  const atV = variantAtPlacesSql(view.viewer, "v.id");
 
   const [categories] = await db.execute<Category[]>(
     `SELECT
@@ -152,7 +160,7 @@ async function ProductMasterContent({
       AND v.division_id = p.division_id
       AND v.legal_business_id = p.legal_business_id
      WHERE p.legal_business_id = ?
-       AND p.division_id = ?
+       AND p.division_id = ?${atP.sql ? ` AND EXISTS (SELECT 1 FROM acct_product_variants pv WHERE pv.product_id = p.id AND pv.legal_business_id = p.legal_business_id${atP.sql})` : ""}
      GROUP BY
        p.id,
        p.product_code,
@@ -163,7 +171,7 @@ async function ProductMasterContent({
        p.design_name,
        p.status
      ORDER BY p.id DESC`,
-    [businessId, DIVISION_ID]
+    [businessId, DIVISION_ID, ...atP.params]
   );
 
   const [variants] = await db.execute<Variant[]>(
@@ -185,9 +193,9 @@ async function ProductMasterContent({
       AND p.division_id = v.division_id
       AND p.legal_business_id = v.legal_business_id
      WHERE v.legal_business_id = ?
-       AND v.division_id = ?
+       AND v.division_id = ?${atV.sql}
      ORDER BY v.id DESC`,
-    [businessId, DIVISION_ID]
+    [businessId, DIVISION_ID, ...atV.params]
   );
 
   return (
@@ -201,16 +209,17 @@ async function ProductMasterContent({
       </Link>
 
       <h1>Products</h1>
+      <BranchPicker branches={view.branches} selected={view.selected} wholeGroup={view.wholeGroup} action="/accounting/products" />
 
       <p>
         Register products and sellable SKUs shared
         across the central warehouse and retail branches.
       </p>
 
-      <form action={renameAllSkusAction} style={{ ...sectionStyle, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+      {view.wholeGroup && <form action={renameAllSkusAction} style={{ ...sectionStyle, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         <span>SKUs are made from the item name, size, colour and the supplier&apos;s short code, like <strong>KURTA-M-RED-SR</strong>.</span>
         <ConfirmButton label="Give all items readable SKUs" question="Rename every item's SKU to the readable style? Barcodes stay the same, so printed stickers still scan." />
-      </form>
+      </form>}
 
       {query.result && (
         <p role="status" style={sectionStyle}>

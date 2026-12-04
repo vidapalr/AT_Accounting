@@ -550,3 +550,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Branch codes are readable: division letters + branch letters from the name ("AT-SB"), unique in the division (`branchLetters` / `divisionBranchLetters` in `readable-codes.ts`). Bill numbers use the same letters (`branchDocCode`): old codes gave "AT" (from "ATX-ILAND-…") and "BR" for every new branch. Changing a branch's letters starts a new serial for its next bills; old bills keep their numbers.
 - Cash drawers page: no typed GL code (the owner's codes rule). Ledger code is automatic (first free 1001–1999), or an unused hand-made asset account (no postings, not a system account) can be linked and becomes a cash account. Drawer code readable (AT_SB_CASH, AT_SB_PETTY, GP_HQ_OWNER). "Where" is one choice (branch, division follows; or group). Custodian optional.
 - Cash closing with no drawer tells the owner where to fix it, and a manager to ask the owner.
+
+## Catalogue pages show the login's own branch first (4 Dec 2026; no migration)
+
+- Products, Product groups, Selling prices, Quantity prices, HSN/GST: a branch login sees the items that are or were at its own places (`variantAtPlacesSql`); a login working in several branches (and the owner) gets a "Showing" switch (`branchView` in `src/lib/branch-view.ts`, `BranchPicker`), and can only pick branches it works in (`narrowToBranch`; the owner may narrow to any branch, `viewingBranch`).
+- Selling prices "From stock" now uses the last stock moved into the branch being shown, not into any branch.
+- Prices, quantity prices, price rules, sticker price display, product groups set-up, tax codes and "rename all SKUs" are the same for every branch, so only group-wide logins change them (`requireGroupWideChange` in auth.ts, `?result=group-only`); branch logins see the values read-only.
+- Edge cases: a branch with no stock yet sees an empty list; items never stocked anywhere show only to group-wide logins; a branch id in the address that is not the login's is ignored.
+
+## Payroll: advance owed and taken back by itself; pay salary from an investor's bank (4 Dec 2026; no migration)
+
+- Payroll shows each person's "Advance owed" and "Taken back this month" (with what is left after). The amount taken back is automatic (`advanceToTakeBack` in `src/lib/payroll/advance.ts`): the monthly instalment set when the advance was given, or the whole amount still owed when none was set; never more than owed, and the engine keeps net pay from going below zero. A figure typed on a draft is still kept when the month is worked out again.
+- "Paid from" on Payroll now lists investors' verified banks ("Investor's bank: <name>, <bank> ••1234"). The salary payment is saved as INVESTOR_BANK with the investor (funding_party_id) and posts as money the investor put in (Investor capital, account role INVESTOR_CAPITAL), like expenses paid from an investor's bank. `paymentAccounts(biz, { investorBanks: true })`; `recordQuickExpense` / `recordExpensePayment` accept INVESTOR_BANK.
+- Edge cases: an investor bank not linked to an investor is refused with a message; nothing owed shows "—"; an advance given after the draft is picked up by "Work out again" unless the advance was typed by hand; the last instalment is never more than what is left.

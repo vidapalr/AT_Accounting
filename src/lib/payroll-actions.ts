@@ -89,7 +89,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
   const month = text(form, "month");
   if (!isMonth(month)) redirect(RUN);
   const ids = form.getAll("payslip_id").map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0);
-  const account = /^(CASH|BANK):([1-9]\d*)$/.exec(text(form, "account"));
+  const account = /^(CASH|BANK|INVESTOR):([1-9]\d*)$/.exec(text(form, "account"));
   const how = text(form, "how");
   if (ids.length === 0) go(RUN, { month, error: "Tick at least one person to pay." });
   if (!account) go(RUN, { month, error: "Choose where the money is paid from." });
@@ -142,7 +142,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       const division = salaryParts[0].divisionId;
       const branch = salaryParts[0].branchId;
       const today = todayInIndia();
-      const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE" };
+      const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : kind === "INVESTOR" ? "INVESTOR_BANK" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE" };
 
       const salary = await recordQuickExpense(conn, {
         businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "SALARY",
