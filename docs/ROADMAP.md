@@ -494,3 +494,8 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 
 - Products > Selling prices > "How prices are worked out from cost": minimum and maximum markup in whole percent (settings `price_min_markup_pct`, `price_max_markup_pct`, default 30 and 100; `markupsFrom` / `markupProblem` / `autoBand` in pricing-rules, tested), plus the rounding step. Used by stock moves, the move form's starting prices and prices at buying. "Change all items now" works every item's minimum and maximum out again from its average stock cost (all places), rounds its usual price, keeps the usual price inside the band, and writes them as the item's own prices (audit PRICES_WORKED_OUT_AGAIN). Without the tick only new stock gets them.
 - Price stickers can be chosen from stock on hand: Stock > Print price stickers (also a button on Stock on hand). Pick a place, tick items, the sticker count starts at the pieces in stock (up to 200 per print).
+
+## Filter boxes under column headings; customer on returns (4 Dec 2026; no migration)
+
+- `src/components/ColumnFilters.tsx`, mounted once in the workspace layout: every list table with a heading row and 5+ rows gets a filter box under each heading (several work together; rows on the page only; not printed). Tables that are forms are skipped unless marked `data-filters`; `data-no-filters` opts a table out. TableSearch (the one box) stays.
+- Returns and refunds: Customer (name and phone) and a link to the invoice on "Returns and refunds owed" and "Refunds paid".

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import ColumnFilters from "@/components/ColumnFilters";
 import { SeeOnlyNote } from "@/components/SeeOnlyNote";
 import { requireUser } from "@/lib/auth";
 import { canOpenPath, ROLE_LABELS } from "@/lib/access";
@@ -86,6 +87,7 @@ async function WorkspaceContent({
 
         <main className={styles.content}>
           <PageDownloads />
+          <ColumnFilters />
           <SeeOnlyNote role={user.role} access={user.access ?? null} />
           {children}
         </main>

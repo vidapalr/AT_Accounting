@@ -84,7 +84,7 @@ async function ReturnsContent({ searchParams }: Props) {
 
   const [returns] = await db.execute<Row[]>(
     `SELECT r.id, r.return_no, DATE_FORMAT(r.return_date, '%Y-%m-%d') AS d, r.reason,
-            r.refund_value, s.invoice_no,
+            r.refund_value, s.invoice_no, s.id AS sale_id, s.customer_name, s.customer_phone,
             COALESCE((SELECT SUM(f.amount) FROM acct_sales_refunds f
                       WHERE f.return_id = r.id AND f.status = 'RECORDED'), 0) AS refunded,
             COALESCE((SELECT SUM(px.amount) FROM acct_sales_payments px
@@ -129,8 +129,9 @@ async function ReturnsContent({ searchParams }: Props) {
   // Refunds already paid (for the Edit list).
   const [refundRows] = await db.execute<Row[]>(
     `SELECT f.id, f.return_id, DATE_FORMAT(f.refund_date, '%Y-%m-%d') AS d, f.amount, f.payment_method,
-            f.bank_account_id, f.cash_account_id, r.return_no
+            f.bank_account_id, f.cash_account_id, r.return_no, s.invoice_no, s.customer_name, s.customer_phone
        FROM acct_sales_refunds f JOIN acct_sales_returns r ON r.id = f.return_id
+       JOIN acct_sales_headers s ON s.id = r.sale_id
       WHERE f.legal_business_id = ? AND f.status = 'RECORDED' AND r.status = 'POSTED'${scopeR.sql}
       ORDER BY f.refund_date DESC, f.id DESC LIMIT 30`,
     [businessId, ...scopeR.params]
@@ -352,9 +353,9 @@ async function ReturnsContent({ searchParams }: Props) {
 
       <section style={box}>
         <h2>Returns and refunds owed</h2>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <table data-filters style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead>
-            <tr>{["Return", "Date", "Invoice", "Reason", "Credit", "Refunded", "Still owed", "Pay refund", ""].map((h) => (
+            <tr>{["Return", "Date", "Customer", "Invoice", "Reason", "Credit", "Refunded", "Still owed", "Pay refund", ""].map((h) => (
               <th key={h} style={cell}>{h}</th>
             ))}</tr>
           </thead>
@@ -365,7 +366,8 @@ async function ReturnsContent({ searchParams }: Props) {
                 <tr key={r.id}>
                   <td style={cell}>{r.return_no}</td>
                   <td style={cell}>{r.d}</td>
-                  <td style={cell}>{r.invoice_no}</td>
+                  <td style={cell}>{r.customer_name ? String(r.customer_name) : "Walk-in"}{r.customer_phone ? <div style={{ color: "#64748b", fontSize: 13 }}>{String(r.customer_phone)}</div> : null}</td>
+                  <td style={cell}><a href={`/accounting/sales/${r.sale_id}`}>{r.invoice_no}</a></td>
                   <td style={cell}>{String(r.reason).replaceAll("_", " ").toLowerCase()}</td>
                   <td style={cell}>{inr(r.refund_value)}</td>
                   <td style={cell}>{inr(Number(r.refunded) + Number(r.exchanged))}</td>
@@ -391,7 +393,7 @@ async function ReturnsContent({ searchParams }: Props) {
                 </tr>
               );
             })}
-            {returns.length === 0 && <tr><td style={cell} colSpan={9}>No returns yet.</td></tr>}
+            {returns.length === 0 && <tr><td style={cell} colSpan={10}>No returns yet.</td></tr>}
           </tbody>
         </table>
       </section>
@@ -399,18 +401,20 @@ async function ReturnsContent({ searchParams }: Props) {
       <section style={box}>
         <h2>Refunds paid</h2>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead><tr>{["Return", "Date", "Amount", "Method", ""].map((h) => <th key={h} style={cell}>{h}</th>)}</tr></thead>
+          <thead><tr>{["Return", "Date", "Customer", "Invoice", "Amount", "Method", ""].map((h) => <th key={h} style={cell}>{h}</th>)}</tr></thead>
           <tbody>
             {refundRows.map((f) => (
               <tr key={f.id}>
                 <td style={cell}>{f.return_no}</td>
                 <td style={cell}>{f.d}</td>
+                <td style={cell}>{f.customer_name ? String(f.customer_name) : "Walk-in"}{f.customer_phone ? <div style={{ color: "#64748b", fontSize: 13 }}>{String(f.customer_phone)}</div> : null}</td>
+                <td style={cell}>{f.invoice_no}</td>
                 <td style={cell}>{inr(f.amount)}</td>
                 <td style={cell}>{String(f.payment_method).replaceAll("_", " ").toLowerCase()}</td>
                 <td style={cell}><a className="btn-link btn-link-small" href={`/accounting/returns?editRefund=${f.id}`}>Edit</a></td>
               </tr>
             ))}
-            {refundRows.length === 0 && <tr><td style={cell} colSpan={5}>No refunds paid yet.</td></tr>}
+            {refundRows.length === 0 && <tr><td style={cell} colSpan={7}>No refunds paid yet.</td></tr>}
           </tbody>
         </table>
       </section>
