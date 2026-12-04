@@ -32,3 +32,15 @@ test("records with no branch: own or a customer who bought at my branch; request
   assert.match(r.sql, /r.requested_by = \? OR EXISTS \(SELECT 1 FROM acct_user_scopes/);
   assert.deepEqual(r.params, [4, 31]);
 });
+
+test("a branch sees its own items; narrowing only to a branch the login works in", async () => {
+  const { narrowToBranch, variantAtPlacesSql } = await import("../src/lib/scope.ts");
+  const owner = { role: "GROUP_OWNER" };
+  assert.deepEqual(variantAtPlacesSql(owner, "v.id"), { sql: "", params: [] });
+  const ownerAtEcil = narrowToBranch(owner, { id: 31, divisionId: 1 });
+  assert.match(variantAtPlacesSql(ownerAtEcil, "v.id").sql, /EXISTS \(SELECT 1 FROM acct_stock_movements xm/);
+  assert.deepEqual(variantAtPlacesSql(ownerAtEcil, "v.id").params, [31]);
+  const esha = { role: "DIVISION_MANAGER", scope: { all: false, divisions: [], branches: [{ id: 31, divisionId: 1 }] } };
+  // Not her branch: stays limited to her own.
+  assert.deepEqual(narrowToBranch(esha, { id: 1, divisionId: 1 }).scope.branches, [{ id: 31, divisionId: 1 }]);
+});

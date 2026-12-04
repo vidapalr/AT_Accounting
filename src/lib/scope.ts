@@ -7,10 +7,12 @@
  * A record with no branch (a warehouse, a group-office expense) is visible only when its whole division is chosen.
  */
 export type WorkScope = { all: true } | { all: false; divisions: number[]; branches: Array<{ id: number; divisionId: number }> };
-export type ScopedUser = { role?: string; scope_division_id?: number | null; scope?: WorkScope | null };
+export type ScopedUser = { role?: string; scope_division_id?: number | null; scope?: WorkScope | null; viewingBranch?: boolean };
 
 /** The scope of a login (the owner and anyone without rows: everything). */
 export function scopeOf(user: ScopedUser): WorkScope {
+  // A page narrowed to one branch (narrowToBranch) shows only that branch, for the owner too.
+  if (user.viewingBranch && user.scope && !user.scope.all) return user.scope;
   if (user.role === "GROUP_OWNER") return { all: true };
   if (user.scope && !user.scope.all) return user.scope;
   const id = Number(user.scope_division_id);
@@ -137,5 +139,24 @@ export function requesterScopeSql(user: ScopedUser & { id: number }, requesterCo
   return {
     sql: ` AND (${requesterColumn} = ? OR EXISTS (SELECT 1 FROM acct_user_scopes us WHERE us.user_id = ${requesterColumn}${people.sql}))`,
     params: [user.id, ...people.params],
+  };
+}
+
+/** The same login limited to one branch (for "show this branch only"); unchanged when that branch is not theirs. */
+export function narrowToBranch<T extends ScopedUser>(user: T, branch: { id: number; divisionId: number } | null): T {
+  if (!branch || !canUseBranch(user, branch.divisionId, branch.id)) return user;
+  return { ...user, viewingBranch: true, scope: { all: false, divisions: [], branches: [{ id: branch.id, divisionId: branch.divisionId }] } };
+}
+
+/**
+ * Items that belong to a login's branches: stock of them was ever at one of its places (received, moved, sold, counted).
+ * Empty for group-wide logins. Catalogue pages use it so a branch sees its own items first.
+ */
+export function variantAtPlacesSql(user: ScopedUser, variantColumn: string): { sql: string; params: number[] } {
+  if (scopeOf(user).all) return { sql: "", params: [] };
+  const places = scopeSql(user, "xl.division_id", "xl.branch_id");
+  return {
+    sql: ` AND EXISTS (SELECT 1 FROM acct_stock_movements xm JOIN acct_inventory_locations xl ON xl.id = xm.location_id AND xl.legal_business_id = xm.legal_business_id WHERE xm.variant_id = ${variantColumn}${places.sql})`,
+    params: places.params,
   };
 }

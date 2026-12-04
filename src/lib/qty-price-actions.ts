@@ -4,12 +4,12 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { requireGroupWideChange } from "@/lib/auth";
 
 const PAGE = "/accounting/products/quantity-prices";
 
 export async function saveQtyPricesAction(form: FormData) {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", PAGE);
   const businessId = user.legal_business_id;
 
   const percent = (name: string): string => {

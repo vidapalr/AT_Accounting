@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { requireGroupWideChange } from "@/lib/auth";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { isMissingTable } from "@/lib/db-errors";
 import { autoBand, averageCostPaise, markupProblem, ROUND_STEPS, roundUpPrice, rupeesText } from "@/lib/pricing-rules";
@@ -24,7 +24,7 @@ const toPaise = (v: unknown): bigint | null => (v === null || v === undefined ||
  * item's own prices, so bills, stickers and stock moves use them. New stock always uses the new markups.
  */
 export async function savePriceRulesAction(form: FormData) {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", PRICES);
   const biz = user.legal_business_id;
   const step = Number(form.get("round_step"));
   const minText = String(form.get("min_pct") ?? "").trim();
@@ -105,7 +105,7 @@ export async function savePriceRulesAction(form: FormData) {
 
 /** Stickers show the price, or the secret code made from the company's 10-letter word. */
 export async function saveStickerPriceAction(form: FormData) {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", "/accounting/products/stickers");
   const shows = String(form.get("shows")) === "CODE" ? "CODE" : "PRICE";
   const raw = String(form.get("code_word") ?? "");
   const word = cleanCodeWord(raw);

@@ -4,13 +4,13 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { requireGroupWideChange } from "@/lib/auth";
 
 const PAGE = "/accounting/products/selling-prices";
 
 /** Saves the owner's own minimum, maximum and usual price for each product size/colour. Empty boxes mean "use the stock price". */
 export async function saveSellingPricesAction(form: FormData) {
-  const user = await requireAccess("products");
+  const user = await requireGroupWideChange("products", PAGE);
   const businessId = user.legal_business_id;
 
   const rows = new Map<number, { min: string | null; max: string | null; sug: string | null }>();

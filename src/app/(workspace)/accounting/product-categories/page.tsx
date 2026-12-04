@@ -1,5 +1,8 @@
 import TableSearch from "@/components/TableSearch";
 
+import BranchPicker from "@/components/BranchPicker";
+import { branchView } from "@/lib/branch-view";
+import { variantAtPlacesSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -13,7 +16,7 @@ import {
 import { getActiveDivisionId } from "@/lib/division-context";
 
 type Props = {
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; branch?: string }>;
 };
 
 interface Category extends RowDataPacket {
@@ -27,6 +30,7 @@ interface Category extends RowDataPacket {
 
 
 const messages: Record<string, string> = {
+  "group-only": "This applies to every branch, so only the owner or a login for the whole group can change it. Nothing was changed.",
   created: "Product category created successfully.",
   initialized: "Default textile categories created.",
   "already-initialized": "Default categories already exist.",
@@ -80,6 +84,18 @@ async function CategoryContent({ searchParams }: Props) {
     [user.legal_business_id, DIVISION_ID]
   );
 
+  // A branch sees the groups its items are in (and their parent groups); setting groups up is for group-wide logins.
+  const view = await branchView(user, query.branch);
+  const atV = variantAtPlacesSql(view.viewer, "v.id");
+  if (atV.sql) {
+    const [used] = await db.execute<RowDataPacket[]>(
+      `SELECT DISTINCT p.category_id FROM acct_products p JOIN acct_product_variants v ON v.product_id = p.id AND v.legal_business_id = p.legal_business_id
+        WHERE p.legal_business_id = ? AND p.division_id = ?${atV.sql}`, [user.legal_business_id, DIVISION_ID, ...atV.params]);
+    const keep = new Set(used.map((r) => Number(r.category_id)));
+    for (const c of categories) if (keep.has(Number(c.id)) && c.parent_category_id !== null) keep.add(Number(c.parent_category_id));
+    categories.splice(0, categories.length, ...categories.filter((c) => keep.has(Number(c.id))));
+  }
+
   const parents = categories.filter(
     (category) => category.parent_category_id === null
   );
@@ -106,6 +122,7 @@ async function CategoryContent({ searchParams }: Props) {
       </Link>
 
       <h1>Product Groups</h1>
+      <BranchPicker branches={view.branches} selected={view.selected} wholeGroup={view.wholeGroup} action="/accounting/product-categories" />
 
       <p>
         Manage categories for the active
@@ -119,6 +136,7 @@ async function CategoryContent({ searchParams }: Props) {
         </p>
       )}
 
+      {view.wholeGroup && (<>
       <section style={sectionStyle}>
         <h2>Initialize Textile Categories</h2>
 
@@ -210,6 +228,8 @@ async function CategoryContent({ searchParams }: Props) {
           </div>
         </form>
       </section>
+
+      </>)}
 
       <section style={sectionStyle}>
         <h2>Category Hierarchy</h2>

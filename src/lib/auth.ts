@@ -278,3 +278,14 @@ export async function destroySession() {
 
   cookieStore.delete(COOKIE_NAME);
 }
+
+/**
+ * For changes that apply to every branch (catalogue, prices, product groups, tax codes): a login limited to some
+ * branches may look but not change them (owner, 4 Dec 2026). Sends them back with ?result=group-only.
+ */
+export async function requireGroupWideChange(feature: Feature, back: string) {
+  const user = await requireAccess(feature);
+  const { scopeOf } = await import("@/lib/scope");
+  if (!scopeOf(user).all) redirect(`${back}${back.includes("?") ? "&" : "?"}result=group-only`);
+  return user;
+}

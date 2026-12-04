@@ -1,4 +1,7 @@
 import TableSearch from "@/components/TableSearch";
+import BranchPicker from "@/components/BranchPicker";
+import { branchView } from "@/lib/branch-view";
+import { scopeSql, variantAtPlacesSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -11,7 +14,7 @@ import { cell } from "@/lib/ui/styles";
 import { priceSettings } from "@/lib/price-settings";
 import { savePriceRulesAction } from "@/lib/price-settings-actions";
 
-type Props = { searchParams: Promise<{ result?: string; why?: string }> };
+type Props = { searchParams: Promise<{ result?: string; why?: string; branch?: string }> };
 
 const MESSAGES: Record<string, { ok: boolean; text: string }> = {
   saved: { ok: true, text: "Prices saved." },
@@ -20,6 +23,7 @@ const MESSAGES: Record<string, { ok: boolean; text: string }> = {
   failed: { ok: false, text: "Could not save. Nothing was changed." },
   "rules-saved": { ok: true, text: "Saved. Stock bought or moved from now on gets prices from these percentages." },
   "not-ready": { ok: false, text: "Not set up yet. Ask Claude for the database file named 060_selling_prices." },
+  "group-only": { ok: false, text: "Prices are the same in every branch, so only the owner or a login for the whole group can change them. Nothing was changed." },
 };
 
 const box: React.CSSProperties = { padding: 8, width: 100, border: "1px solid #cbd5e1", borderRadius: 6 };
@@ -27,7 +31,15 @@ const inr = (n: number | null) => (n === null ? "—" : `₹${n.toLocaleString("
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("products");
-  const { result, why } = await searchParams;
+  const { result, why, branch } = await searchParams;
+  // A branch sees the prices of its own items, with the price its stock came in with; changing prices is for the whole group.
+  const view = await branchView(user, branch);
+  const canChange = view.wholeGroup;
+  const atV = variantAtPlacesSql(view.viewer, "v.id");
+  const toMine = scopeSql(view.viewer, "dl.division_id", "dl.branch_id");
+  const lastIn = (col: string) => `(SELECT tl.${col} FROM acct_stock_transfer_lines tl JOIN acct_stock_transfers t ON t.id = tl.transfer_id AND t.legal_business_id = tl.legal_business_id
+                JOIN acct_inventory_locations dl ON dl.id = t.to_location_id AND dl.legal_business_id = t.legal_business_id
+                WHERE tl.variant_id = v.id AND t.legal_business_id = v.legal_business_id AND t.status = 'RECEIVED'${toMine.sql} ORDER BY t.received_at DESC, t.id DESC LIMIT 1)`;
   const rounded = /^rounded-(\d+)$/.exec(result ?? "");
   const msg = rounded ? { ok: true, text: `Saved. ${rounded[1]} items got new prices from their cost; bills, stickers and stock moves use them now.` } : result === "markup" ? { ok: false, text: (why ?? "Check the percentages.").slice(0, 200) } : result ? MESSAGES[result] : undefined;
   const businessId = user.legal_business_id;
@@ -39,17 +51,12 @@ async function Content({ searchParams }: Props) {
     await db.execute("SELECT 1 FROM acct_selling_prices LIMIT 1");
     [rows] = await db.execute<RowDataPacket[]>(
       `SELECT v.id, v.sku, v.size_label, v.color_name, p.product_name,
-              (SELECT tl.min_selling_price FROM acct_stock_transfer_lines tl JOIN acct_stock_transfers t ON t.id = tl.transfer_id AND t.legal_business_id = tl.legal_business_id
-                WHERE tl.variant_id = v.id AND t.legal_business_id = v.legal_business_id AND t.status = 'RECEIVED' ORDER BY t.received_at DESC, t.id DESC LIMIT 1) AS stock_min,
-              (SELECT tl.max_selling_price FROM acct_stock_transfer_lines tl JOIN acct_stock_transfers t ON t.id = tl.transfer_id AND t.legal_business_id = tl.legal_business_id
-                WHERE tl.variant_id = v.id AND t.legal_business_id = v.legal_business_id AND t.status = 'RECEIVED' ORDER BY t.received_at DESC, t.id DESC LIMIT 1) AS stock_max,
-              (SELECT tl.suggested_selling_price FROM acct_stock_transfer_lines tl JOIN acct_stock_transfers t ON t.id = tl.transfer_id AND t.legal_business_id = tl.legal_business_id
-                WHERE tl.variant_id = v.id AND t.legal_business_id = v.legal_business_id AND t.status = 'RECEIVED' ORDER BY t.received_at DESC, t.id DESC LIMIT 1) AS stock_sug
+              ${lastIn("min_selling_price")} AS stock_min, ${lastIn("max_selling_price")} AS stock_max, ${lastIn("suggested_selling_price")} AS stock_sug
          FROM acct_product_variants v
          JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
-        WHERE v.legal_business_id = ? AND v.status = 'ACTIVE' AND p.status = 'ACTIVE'
+        WHERE v.legal_business_id = ? AND v.status = 'ACTIVE' AND p.status = 'ACTIVE'${atV.sql}
         ORDER BY p.product_name, v.size_label, v.color_name LIMIT 1000`,
-      [businessId]
+      [...toMine.params, ...toMine.params, ...toMine.params, businessId, ...atV.params]
     );
   } catch {
     ready = false;
@@ -61,6 +68,7 @@ async function Content({ searchParams }: Props) {
     <div style={{ maxWidth: 1100, padding: 24 }}>
       <nav style={{ marginBottom: 12 }}><Link href="/accounting/products">← Products</Link></nav>
       <h1>Selling prices</h1>
+      <BranchPicker branches={view.branches} selected={view.selected} wholeGroup={view.wholeGroup} action="/accounting/products/selling-prices" />
       <TableSearch includeInputs />
       <p style={{ color: "#475569" }}>
         When stock is moved to a shop, the minimum and maximum prices are worked out from the cost with the percentages below, rounded up.
@@ -69,7 +77,7 @@ async function Content({ searchParams }: Props) {
         Leave a box empty to keep the price that came with the stock. Clear all three to go back to the automatic prices.
         Quantity prices (4 or more, 10 or more) are on their own page.
       </p>
-      <form action={savePriceRulesAction} style={{ display: "grid", gap: 12, padding: 16, border: "1px solid #e2e8f0", borderRadius: 8, margin: "12px 0" }}>
+      {canChange && <form action={savePriceRulesAction} style={{ display: "grid", gap: 12, padding: 16, border: "1px solid #e2e8f0", borderRadius: 8, margin: "12px 0" }}>
         <strong>How prices are worked out from cost</strong>
         <div style={{ display: "flex", gap: 16, alignItems: "end", flexWrap: "wrap" }}>
           <label>Minimum price: cost +
@@ -93,7 +101,8 @@ async function Content({ searchParams }: Props) {
         </label>
         <span style={{ color: "#64748b", fontSize: 13 }}>Without the tick, only stock bought or moved from now on gets the new prices. Cost includes 1% handling.</span>
         <div><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer" }}>Save</button></div>
-      </form>
+      </form>}
+      {!canChange && <p style={{ color: "#475569" }}>Prices are the same in every branch. You can see them here; the owner changes them.</p>}
       {msg && <p role={msg.ok ? "status" : "alert"} style={{ color: msg.ok ? "#166534" : "#b91c1c" }}>{msg.text}</p>}
       {!ready ? (
         <p role="alert">Not set up yet. Ask Claude for the database file named 060_selling_prices.</p>
@@ -117,16 +126,16 @@ async function Content({ searchParams }: Props) {
                       <td style={cell}>{String(r.product_name)}</td>
                       <td style={cell}>{[r.size_label, r.color_name].filter(Boolean).join(", ") || String(r.sku)}</td>
                       <td style={cell}>{inr(n(r.stock_min))} / {inr(n(r.stock_max))} / {inr(n(r.stock_sug))}</td>
-                      <td style={cell}><input name={`min_${id}`} inputMode="decimal" defaultValue={o?.min == null ? "" : String(o.min)} placeholder="from stock" style={box} /></td>
-                      <td style={cell}><input name={`max_${id}`} inputMode="decimal" defaultValue={o?.max == null ? "" : String(o.max)} placeholder="from stock" style={box} /></td>
-                      <td style={cell}><input name={`sug_${id}`} inputMode="decimal" defaultValue={o?.suggested == null ? "" : String(o.suggested)} placeholder="from stock" style={box} /></td>
+                      <td style={cell}>{canChange ? <input name={`min_${id}`} inputMode="decimal" defaultValue={o?.min == null ? "" : String(o.min)} placeholder="from stock" style={box} /> : inr(o?.min == null ? null : Number(o.min))}</td>
+                      <td style={cell}>{canChange ? <input name={`max_${id}`} inputMode="decimal" defaultValue={o?.max == null ? "" : String(o.max)} placeholder="from stock" style={box} /> : inr(o?.max == null ? null : Number(o.max))}</td>
+                      <td style={cell}>{canChange ? <input name={`sug_${id}`} inputMode="decimal" defaultValue={o?.suggested == null ? "" : String(o.suggested)} placeholder="from stock" style={box} /> : inr(o?.suggested == null ? null : Number(o.suggested))}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <p><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16 }}>Save prices</button></p>
+          {canChange && <p><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16 }}>Save prices</button></p>}
         </form>
       )}
     </div>

@@ -550,3 +550,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Branch codes are readable: division letters + branch letters from the name ("AT-SB"), unique in the division (`branchLetters` / `divisionBranchLetters` in `readable-codes.ts`). Bill numbers use the same letters (`branchDocCode`): old codes gave "AT" (from "ATX-ILAND-…") and "BR" for every new branch. Changing a branch's letters starts a new serial for its next bills; old bills keep their numbers.
 - Cash drawers page: no typed GL code (the owner's codes rule). Ledger code is automatic (first free 1001–1999), or an unused hand-made asset account (no postings, not a system account) can be linked and becomes a cash account. Drawer code readable (AT_SB_CASH, AT_SB_PETTY, GP_HQ_OWNER). "Where" is one choice (branch, division follows; or group). Custodian optional.
 - Cash closing with no drawer tells the owner where to fix it, and a manager to ask the owner.
+
+## Catalogue pages show the login's own branch first (4 Dec 2026; no migration)
+
+- Products, Product groups, Selling prices, Quantity prices, HSN/GST: a branch login sees the items that are or were at its own places (`variantAtPlacesSql`); a login working in several branches (and the owner) gets a "Showing" switch (`branchView` in `src/lib/branch-view.ts`, `BranchPicker`), and can only pick branches it works in (`narrowToBranch`; the owner may narrow to any branch, `viewingBranch`).
+- Selling prices "From stock" now uses the last stock moved into the branch being shown, not into any branch.
+- Prices, quantity prices, price rules, sticker price display, product groups set-up, tax codes and "rename all SKUs" are the same for every branch, so only group-wide logins change them (`requireGroupWideChange` in auth.ts, `?result=group-only`); branch logins see the values read-only.
+- Edge cases: a branch with no stock yet sees an empty list; items never stocked anywhere show only to group-wide logins; a branch id in the address that is not the login's is ignored.

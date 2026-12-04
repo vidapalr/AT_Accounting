@@ -75,6 +75,7 @@ async function Content({ searchParams }: Props) {
       />
       {q.saved && <Notice tone="ok">{String(q.saved).slice(0, 300)}</Notice>}
       {q.error && <Notice tone="error">{String(q.error).slice(0, 300)}</Notice>}
+      {q.result === "group-only" && <Notice tone="error">How stickers show prices is the same in every branch, so only the owner or a login for the whole group can change it.</Notice>}
       <details open={pricing.stickerShows === "CODE"} style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 12, margin: "12px 0" }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>What the sticker shows: {pricing.stickerShows === "CODE" ? `secret code (${pricing.codeWord})` : "the price"}</summary>
         <form action={saveStickerPriceAction} style={{ display: "grid", gap: 10, marginTop: 10 }}>
