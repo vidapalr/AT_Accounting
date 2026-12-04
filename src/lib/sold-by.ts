@@ -34,10 +34,20 @@ export async function saveSoldBy(conn: PoolConnection, businessId: number, saleI
   ).catch((e) => { if (!isMissingColumn(e)) throw e; });
 }
 
-/** "Owner" or the staff member's name, for the bill page and the printed bill. */
-export async function soldByName(businessId: number, kind: unknown, employeeId: unknown): Promise<string | null> {
+/** Save the helper on a bill (null = none; before migration 113 nothing happens). The caller checks it first. */
+export async function saveHelper(conn: PoolConnection, businessId: number, saleId: number, helperId: number | null): Promise<void> {
+  await conn.execute(`UPDATE acct_sales_headers SET helper_employee_id = ? WHERE legal_business_id = ? AND id = ?`, [helperId, businessId, saleId])
+    .catch((e) => { if (!isMissingColumn(e)) throw e; });
+}
+
+/** "Owner" or the staff member's name (and "& helper"), for the bill page and the printed bill. */
+export async function soldByName(businessId: number, kind: unknown, employeeId: unknown, helperId?: unknown): Promise<string | null> {
   if (kind === undefined) return null;
-  if (kind !== "STAFF" || !employeeId) return "Owner";
-  const [rows] = await db.execute<RowDataPacket[]>(`SELECT full_name FROM acct_employees WHERE legal_business_id = ? AND id = ?`, [businessId, Number(employeeId)]);
-  return rows[0] ? String(rows[0].full_name) : null;
+  const name = async (id: unknown) => {
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT full_name FROM acct_employees WHERE legal_business_id = ? AND id = ?`, [businessId, Number(id)]);
+    return rows[0] ? String(rows[0].full_name) : null;
+  };
+  const seller = kind !== "STAFF" || !employeeId ? "Owner" : await name(employeeId);
+  const helper = helperId ? await name(helperId) : null;
+  return seller && helper ? `${seller} & ${helper}` : seller;
 }

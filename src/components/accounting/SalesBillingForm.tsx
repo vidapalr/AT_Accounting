@@ -81,6 +81,8 @@ type InitialInvoice = {
   id: number;
   /** "OWNER" or "E:<staff id>" (who sold it). */
   soldBy?: string;
+  /** "" or "E:<staff id>": a second staff member who helped (the sale counts half each). */
+  helper?: string;
   status: "DRAFT" | "POSTED";
   date: string;
   branchId: number;
@@ -756,6 +758,15 @@ export default function SalesBillingForm({
               <select name="sold_by" defaultValue={initialInvoice?.soldBy ?? soldByDefault} required={!estimateMode && !(initialInvoice?.isEstimate)}>
                 <option value="">Choose who sold it</option>
                 <option value="OWNER">Owner</option>
+                {[...salesStaff].sort((a, b) => Number(b.branchId === branchId) - Number(a.branchId === branchId) || a.name.localeCompare(b.name)).map(st => (
+                  <option key={st.id} value={`E:${st.id}`}>{st.name}{st.branchId !== null && st.branchId !== branchId ? " (other branch)" : ""}</option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.field}>
+              Helper (optional)
+              <select name="helper" defaultValue={initialInvoice?.helper ?? ""}>
+                <option value="">No helper</option>
                 {[...salesStaff].sort((a, b) => Number(b.branchId === branchId) - Number(a.branchId === branchId) || a.name.localeCompare(b.name)).map(st => (
                   <option key={st.id} value={`E:${st.id}`}>{st.name}{st.branchId !== null && st.branchId !== branchId ? " (other branch)" : ""}</option>
                 ))}

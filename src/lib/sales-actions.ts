@@ -1,7 +1,7 @@
 
 "use server";
-import { parseSoldBy } from "@/lib/sold-by-rules";
-import { saveSoldBy, soldByIsValid } from "@/lib/sold-by";
+import { parseHelper, parseSoldBy } from "@/lib/sold-by-rules";
+import { saveHelper, saveSoldBy, soldByIsValid } from "@/lib/sold-by";
 import { after } from "next/server";
 import { sendBillOnWhatsApp } from "@/lib/bill-send";
 import { cleanNotes, notesValue } from "@/lib/cash-notes";
@@ -327,6 +327,8 @@ export async function createSaleAction(
   // Who sold it (the owner or a staff member). A confirmed bill must say; an estimate may leave it.
   const soldBy = parseSoldBy(form.get("sold_by"));
   if (mode === "POSTED" && (soldBy === "empty" || soldBy === "invalid")) errorRedirect("sold-by-missing");
+  const helper = parseHelper(form.get("helper"), typeof soldBy === "object" ? soldBy : "");
+  if (helper === "invalid" || helper === "same") errorRedirect("helper-invalid");
 
   const conn = await db.getConnection();
   let result = "failed";
@@ -694,6 +696,10 @@ export async function createSaleAction(
             if (!(await soldByIsValid(conn, businessId, soldBy))) throw new Error("SOLD_BY_INVALID");
             await saveSoldBy(conn, businessId, createdId, soldBy);
           }
+          if (typeof helper === "number") {
+            if (!(await soldByIsValid(conn, businessId, { kind: "STAFF", employeeId: helper }))) throw new Error("SOLD_BY_INVALID");
+            await saveHelper(conn, businessId, createdId, helper);
+          }
 
           if (mode === "POSTED" && pointsUsedInput > 0 && couponInput !== "") throw new Error("REWARDS_INVALID");
           if (mode === "POSTED" && (pointsUsedInput > 0 || couponInput !== "")) {
@@ -1004,6 +1010,7 @@ export async function updateSaleAction(
   const businessId = user.legal_business_id;
   const saleId = Number(form.get("sale_id"));
   const editSoldBy = parseSoldBy(form.get("sold_by"));
+  const editHelper = parseHelper(form.get("helper"), typeof editSoldBy === "object" ? editSoldBy : "");
   const branchId = Number(form.get("branch_id"));
   const saleDate = String(form.get("invoice_date") ?? "");
   const customerName = String(form.get("customer_name") ?? "").trim();
@@ -1227,8 +1234,11 @@ export async function updateSaleAction(
       result = "invalid-edit";
     } else if (header.status === "POSTED" && (editSoldBy === "empty" || editSoldBy === "invalid" || (typeof editSoldBy === "object" && !(await soldByIsValid(conn, businessId, editSoldBy))))) {
       result = "sold-by-missing";
+    } else if (editHelper === "invalid" || editHelper === "same" || (typeof editHelper === "number" && !(await soldByIsValid(conn, businessId, { kind: "STAFF", employeeId: editHelper })))) {
+      result = "helper-invalid";
     } else {
       if (typeof editSoldBy === "object") await saveSoldBy(conn, businessId, saleId, editSoldBy);
+      if (form.has("helper")) await saveHelper(conn, businessId, saleId, typeof editHelper === "number" ? editHelper : null);
       const [oldLines] = await conn.execute<RowDataPacket[]>(
         `SELECT
            id,

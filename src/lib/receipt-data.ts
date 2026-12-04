@@ -62,7 +62,7 @@ export async function receiptFor(
     title: estimate ? "ESTIMATE (not a bill)" : gst ? "TAX INVOICE" : "BILL",
     billNo: String(estimate ? s.estimate_no ?? s.invoice_no : s.invoice_no), date: String(s.printed_at),
     customer: s.customer_name ? String(s.customer_name) : null, customerPhone: s.customer_phone ? String(s.customer_phone) : null,
-    soldBy: await soldByName(businessId, s.sold_by_kind, s.sold_by_employee_id),
+    soldBy: await soldByName(businessId, s.sold_by_kind, s.sold_by_employee_id, s.helper_employee_id),
     lines: lines.map((l) => ({
       name: [l.product_name, l.size_label, l.color_name].filter(Boolean).join(" / "),
       qty: n(l.quantity), unit: String(l.unit_of_measure), rate: n(l.unit_price), discount: n(l.discount_amount), amount: n(l.line_total),

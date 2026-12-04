@@ -31,6 +31,8 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
 
 Plan every feature for a real shop counter, not only the books. Before building, check: can staff read and say every code and number aloud (readable numbers and SKUs, see `src/lib/readable-codes.ts`); can every list be searched by column (ColumnFilters) and does it show the customer or supplier name; are prices round figures (company rounding step); can a shop start with stock and data it has no papers for; can staff do it from any place they work in (stock on hand, not only one screen); does the printed paper show only what the customer needs.
 
+Edge cases (owner, 4 Dec 2026): for every feature also think through and handle, in code and tests, the awkward cases: a person who left or moved branch mid-period, zero or missing amounts (no cost, no salary, no target: show "—", never divide by zero), ties, records made before the feature existed (old bills, old SKUs, migration not yet run), double presses and two people at once, months already paid or closed, dates in the future, and an empty list. Say in the delivery which edge cases were decided and how.
+
 ## Product rules (owner's instruction, 17 Nov 2026)
 
 The app will be sold to other companies, adapted to new kinds of business and turned into a mobile app. So:

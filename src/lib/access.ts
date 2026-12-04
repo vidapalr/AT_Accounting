@@ -255,6 +255,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/tax", "tax"],
   ["/accounting/gst", "tax"],
   ["/accounting/attendance", "salary"],
+  ["/accounting/staff-performance", "salary"],
   ["/accounting/registrations", "tax"],
 ];
 

@@ -19,3 +19,17 @@ export function defaultSoldBy(role: string, ownEmployeeId: number | null, staffI
   if (ownEmployeeId !== null && staffIds.includes(ownEmployeeId)) return `E:${ownEmployeeId}`;
   return role === "GROUP_OWNER" ? "OWNER" : "";
 }
+
+/**
+ * The helper on a bill (optional, owner decision D4): "" = none, "E:<id>" = a staff member who is not the seller.
+ * The sale then counts half to each of them.
+ */
+export function parseHelper(value: FormDataEntryValue | null, soldBy: SoldBy | string): number | null | "invalid" | "same" {
+  const v = value === null ? "" : String(value).trim();
+  if (!v) return null;
+  const m = v.match(/^E:([1-9]\d{0,9})$/);
+  if (!m) return "invalid";
+  const id = Number(m[1]);
+  if (typeof soldBy === "object" && soldBy.kind === "STAFF" && soldBy.employeeId === id) return "same";
+  return id;
+}
