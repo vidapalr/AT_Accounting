@@ -220,7 +220,8 @@ export function receiptSteps(r: ReceiptData): Step[] {
   return steps;
 }
 
-export type StickerData = { shop: string; name: string; detail: string; price: number | null; sku: string; code: string };
+/** `priceCode`: the secret code printed instead of the price (company setting); the price itself stays for the screen. */
+export type StickerData = { shop: string; name: string; detail: string; price: number | null; sku: string; code: string; priceCode?: string | null };
 
 /**
  * A price tag like the ones on branded goods: shop, item, size / colour, a barcode every shop scanner reads
@@ -234,7 +235,9 @@ export function stickerSteps(s: StickerData): Step[] {
     ...(s.detail ? [{ t: "text", s: s.detail, align: "center" } as Step] : []),
     { t: "ean13", code: s.code, height: 72 },
     { t: "text", s: isEan13(s.code) ? `${s.code}  ${s.sku}` : s.sku, align: "center" },
-    ...(s.price !== null ? [{ t: "text", s: `MRP: Rs.${money(s.price)}`, align: "center", bold: true, big: true } as Step] : []),
+    ...(s.priceCode
+      ? [{ t: "text", s: s.priceCode, align: "center", bold: true, big: true } as Step]
+      : s.price !== null ? [{ t: "text", s: `MRP: Rs.${money(s.price)}`, align: "center", bold: true, big: true } as Step] : []),
     { t: "feed", n: 3 },
   ];
 }

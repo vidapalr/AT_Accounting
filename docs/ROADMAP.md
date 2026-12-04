@@ -483,3 +483,9 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Rules (`src/lib/staff-requests.ts`, tested; owner decision D3): the manager answers first; an advance above Rs 5,000 then goes to the owner; no manager with an active login → straight to the owner; the owner may answer a manager's request after 2 days (counted by the database clock). Nobody answers their own request.
 - Approved: leave is written into attendance (never over a day the person came in), a correction sets the day, a branch day goes on the shift roster. Refused when that month's salary is already paid. An approved advance shows "Give the advance", which opens Staff advances filled in and marks the request given (no double giving).
 - Waiting for me (manager: their team; owner: everything open, answer buttons where allowed), Answered recently, My team (today's attendance and open requests).
+
+## Rounded prices and secret price code on stickers (4 Dec 2026; no migration)
+
+- Worked-out prices (cost + 1% handling, +30% minimum, +100% maximum) are rounded UP to the company's step: Rs 5 by default, or Rs 10, Re 1, none (`pricing-rules.ts` `autoBand` / `roundUpPrice`, tested). Used by stock moves (server and the form's starting values) and by prices typed at buying (the band around the typed price). Prices a person types stay as typed.
+- Products > Selling prices: "Round worked-out prices up to" (setting `price_round_step`) and "Also round the prices already set" (rounds every item's current minimum, usual and maximum up, writing `acct_selling_prices` rows so bills and stickers use them; audit event PRICES_ROUNDED).
+- Price stickers: "What the sticker shows": the price, or a secret code (settings `sticker_price_mode`, `price_code_word`: 10 different letters standing for 1..9, 0; `price-code.ts`, tested). The barcode is unchanged, so scanning still brings the real price onto the bill. The page shows the letter key for staff.

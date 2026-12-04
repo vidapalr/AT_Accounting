@@ -24,7 +24,7 @@ export default function StickerPrintPanel({ items }: { items: Array<StickerData 
             <tr key={it.variantId}>
               <td style={{ padding: 8 }}>{it.name}{it.detail ? ` · ${it.detail}` : ""}</td>
               <td style={{ padding: 8 }}>{it.sku}</td>
-              <td style={{ padding: 8 }}>{it.price !== null ? `₹${it.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : <span style={{ color: "#b91c1c" }}>No price yet</span>}</td>
+              <td style={{ padding: 8 }}>{it.price !== null ? `₹${it.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : <span style={{ color: "#b91c1c" }}>No price yet</span>}{it.priceCode ? <strong style={{ marginLeft: 8 }}>prints {it.priceCode}</strong> : null}</td>
               <td style={{ padding: 8 }}>
                 <input
                   aria-label={`Stickers for ${it.name}`}

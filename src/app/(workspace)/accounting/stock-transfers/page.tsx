@@ -1,4 +1,6 @@
 import TableSearch from "@/components/TableSearch";
+import { autoBand, averageCostPaise, rupeesText } from "@/lib/pricing-rules";
+import { priceSettings } from "@/lib/price-settings";
 import { Suspense } from "react";
 import PrintHeader from "@/components/PrintHeader";
 import Link from "next/link";
@@ -183,26 +185,12 @@ async function TransferContent({ searchParams }: Props) {
   );
 
   const itemPrices = await loadPriceOverrides(businessId);
+  const { roundStep } = await priceSettings(businessId);
   // Source-location balances and calculated selling prices; no costs exposed.
   const [sourceBalances] = await db.execute<RowDataPacket[]>(
     `SELECT location_id, variant_id,
             CAST(SUM(quantity_change) AS CHAR) AS available_qty,
-            CAST(CASE WHEN SUM(quantity_change) > 0
-                 AND SUM(CASE WHEN quantity_change > 0
-                       THEN total_cost ELSE -total_cost END) > 0
-              THEN ROUND(
-                (SUM(CASE WHEN quantity_change > 0
-                       THEN total_cost ELSE -total_cost END)
-                 / SUM(quantity_change)) * 1.01 * 1.30, 2)
-              ELSE NULL END AS CHAR) AS min_price,
-            CAST(CASE WHEN SUM(quantity_change) > 0
-                 AND SUM(CASE WHEN quantity_change > 0
-                       THEN total_cost ELSE -total_cost END) > 0
-              THEN ROUND(
-                (SUM(CASE WHEN quantity_change > 0
-                       THEN total_cost ELSE -total_cost END)
-                 / SUM(quantity_change)) * 1.01 * 2.00, 2)
-              ELSE NULL END AS CHAR) AS max_price
+            CAST(SUM(CASE WHEN quantity_change > 0 THEN total_cost ELSE -total_cost END) AS CHAR) AS stock_value
      FROM acct_stock_movements
      WHERE legal_business_id = ?
      GROUP BY location_id, variant_id`,
@@ -514,12 +502,14 @@ async function TransferContent({ searchParams }: Props) {
           sourceBalances={sourceBalances.map(r => {
             // Prices set at buying (Selling prices) are shown first; otherwise worked out from the cost.
             const own = itemPrices.get(Number(r.variant_id));
+            const cost = Number(r.available_qty) > 0 ? averageCostPaise(String(r.stock_value), String(r.available_qty)) : null;
+            const band = cost ? autoBand(cost, roundStep) : null;
             return {
               location_id: Number(r.location_id),
               variant_id: Number(r.variant_id),
               available_qty: String(r.available_qty),
-              min_price: own?.min != null ? own.min.toFixed(2) : r.min_price == null ? null : String(r.min_price),
-              max_price: own?.max != null ? own.max.toFixed(2) : r.max_price == null ? null : String(r.max_price),
+              min_price: own?.min != null ? own.min.toFixed(2) : band ? rupeesText(band.min) : null,
+              max_price: own?.max != null ? own.max.toFixed(2) : band ? rupeesText(band.max) : null,
             };
           })}
           today={today}

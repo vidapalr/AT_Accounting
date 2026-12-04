@@ -2,6 +2,8 @@
 
 "use server";
 
+import { autoBand, averageCostPaise, rupeesText } from "@/lib/pricing-rules";
+import { priceSettings } from "@/lib/price-settings";
 import { revalidatePath } from "next/cache";
 
 import { redirect } from "next/navigation";
@@ -645,19 +647,16 @@ export async function saveStockTransferDraftAction(
         }
 
         const itemPrices = await loadPriceOverrides(businessId);
+        const { roundStep } = await priceSettings(businessId);
         for (const item of items) {
           const stock = variants.find(v => Number(v.id) === item.variantId);
           if (!stock || Number(stock.available_quantity) <= 0 ||
               Number(stock.available_value) <= 0) {
             throw new Error("Unable to calculate selling prices: missing valid stock cost");
           }
-          const [autoPrices] = await conn.execute<RowDataPacket[]>(
-            `SELECT
-               CAST(ROUND((? / ?) * 1.01 * 1.30, 2) AS CHAR) AS minimum,
-               CAST(ROUND((? / ?) * 1.01 * 2.00, 2) AS CHAR) AS maximum`,
-            [String(stock.available_value), String(stock.available_quantity),
-             String(stock.available_value), String(stock.available_quantity)]
-          );
+          // Cost + 1% handling, then +30% minimum and +100% maximum, rounded up to the company's step (pricing-rules).
+          const band = autoBand(averageCostPaise(String(stock.available_value), String(stock.available_quantity)) ?? 0n, roundStep);
+          const autoPrices = [{ minimum: rupeesText(band.min), maximum: rupeesText(band.max) }];
           // The owner may type his own minimum and maximum; otherwise they come from the stock cost.
           const typedOk = (v: string | null) => v !== null && v !== "" && /^\d{1,9}(\.\d{1,2})?$/.test(v) && Number(v) > 0;
           // The item's prices set at buying (Selling prices) come next, then the stock cost.

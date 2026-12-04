@@ -332,7 +332,7 @@ export default function StockTransferDraftForm({
                       value={minShown}
                       onChange={(event) => updateLine(index, "min_selling_price", event.target.value)}
                       className={styles.control}
-                      title="Starts as source stock average cost × 1.01 × 1.30. You can change it."
+                      title="Starts as source stock average cost × 1.01 × 1.30, rounded up (Selling prices page). You can change it."
                     />
                   </td>
                   <td>
@@ -344,7 +344,7 @@ export default function StockTransferDraftForm({
                       value={maxShown}
                       onChange={(event) => updateLine(index, "max_selling_price", event.target.value)}
                       className={styles.control}
-                      title="Starts as source stock average cost × 1.01 × 2.00. You can change it."
+                      title="Starts as source stock average cost × 1.01 × 2.00, rounded up (Selling prices page). You can change it."
                     />
                     {selectedVariant && (!minAuto || !maxAuto) && (
                       <small style={{ color: "#b91c1c", display: "block" }}>

@@ -7,6 +7,8 @@ import { getBrand } from "@/lib/brand";
 import { latestPrices, withShopBusiness } from "@/lib/shop";
 import { nextBarcode } from "@/lib/codes";
 import type { StickerData } from "@/lib/escpos";
+import { priceSettings } from "@/lib/price-settings";
+import { priceToCode } from "@/lib/price-code";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -28,6 +30,8 @@ export async function stickersFor(businessId: number, divisionId: number, wanted
   );
   const prices = await withShopBusiness(businessId, () => latestPrices(ids));
   const brand = await getBrand(businessId);
+  const pricing = await priceSettings(businessId);
+  const codeFor = (price: number | null) => (pricing.stickerShows === "CODE" && pricing.codeWord && price !== null ? priceToCode(price, pricing.codeWord) : null);
   for (const r of rows) {
     if (r.barcode) continue;
     // One at a time, re-checked, so two people printing at once never get the same number.
@@ -46,7 +50,7 @@ export async function stickersFor(businessId: number, divisionId: number, wanted
     return {
       variantId: Number(r.id), count: Math.max(0, Math.min(MAX_STICKERS, Math.floor(wanted.get(Number(r.id)) ?? 1))),
       shop: brand.shopName, name: String(r.product_name), detail: [r.size_label, r.color_name].filter(Boolean).join(" / "),
-      price: prices.get(Number(r.id)) ?? null, sku: String(r.sku), code,
+      price: prices.get(Number(r.id)) ?? null, priceCode: codeFor(prices.get(Number(r.id)) ?? null), sku: String(r.sku), code,
     };
   });
   const stickers: StickerData[] = [];

@@ -80,3 +80,12 @@ test("a long bill number is never cut short", () => {
   assert.match(t, /No: AB_AT_MR_SA_2026_000123/);
   assert.match(t, /Date: 02-12-2026 11:30/);
 });
+
+test("sticker prints the secret code instead of the price when given", async () => {
+  const { stickerSteps, toText } = await import("../src/lib/escpos.ts");
+  const base = { shop: "Shop", name: "Kurta", detail: "M / Red", price: 165, sku: "SKU1", code: "2000000000015" };
+  assert.match(toText(stickerSteps(base)), /MRP: Rs\.165/);
+  const coded = toText(stickerSteps({ ...base, priceCode: "MRP" }));
+  assert.doesNotMatch(coded, /Rs\./);
+  assert.match(coded, /MRP/);
+});
