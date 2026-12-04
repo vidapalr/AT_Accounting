@@ -1,4 +1,5 @@
 import { todayInIndia } from "@/lib/format";
+import { paymentAccounts } from "@/lib/payment-accounts";
 import CashCounter from "@/components/accounting/CashCounter";
 import { Suspense } from "react";
 import Link from "next/link";
@@ -38,7 +39,8 @@ async function Content({ searchParams }: Props) {
       WHERE a.legal_business_id = ? ORDER BY a.given_on DESC, a.id DESC LIMIT 100`,
     [businessId]
   );
-  const [cash] = await db.execute<Row[]>(`SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY cash_name`, [businessId]);
+  // Cash drawers, business banks and investors' banks (the advance then counts as money the investor put in).
+  const payFrom = await paymentAccounts(businessId, { investorBanks: true });
   const [banks] = await db.execute<Row[]>(
     `SELECT id, bank_name, account_number_last4 FROM acct_bank_accounts
       WHERE legal_business_id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED' AND can_send = 1 ORDER BY bank_name`, [businessId]);
@@ -81,8 +83,7 @@ async function Content({ searchParams }: Props) {
           <label>Paid from
             <select name="account" required defaultValue="" style={field}>
               <option value="" disabled>Choose…</option>
-              {cash.map((c) => <option key={`c${c.id}`} value={`CASH:${c.id}`}>Cash: {String(c.cash_name)}</option>)}
-              {banks.map((b) => <option key={`b${b.id}`} value={`BANK:${b.id}`}>Bank: {String(b.bank_name)}{b.account_number_last4 ? ` ••${b.account_number_last4}` : ""}</option>)}
+              {payFrom.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
             </select>
           </label>
           <label>How
