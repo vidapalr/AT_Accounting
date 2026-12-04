@@ -696,7 +696,8 @@ export async function buildLedgerDrafts(
   for (const a of advances) {
     const label = `Staff advance ${str(a.advance_no)}`;
     add(label, () => {
-      const settlement = settle(label, str(a.paid_from) === "BANK" ? "BUSINESS_BANK" : "BUSINESS_CASH", a.bank_account_id, a.cash_account_id);
+      // A bank advance: business bank, or an investor's bank (worked out from who owns the bank).
+      const settlement = settle(label, str(a.paid_from) === "BANK" ? null : "BUSINESS_CASH", a.bank_account_id, a.cash_account_id);
       if (!settlement) return null;
       return staffAdvanceEntry({
         id: Number(a.id), advanceNo: str(a.advance_no), employeeName: str(a.full_name), date: str(a.d), amount: str(a.amount),

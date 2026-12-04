@@ -33,7 +33,7 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   const instalment = text("instalment") === "" ? null : paise(text("instalment"));
   const date = text("given_on");
   const note = text("note").slice(0, 300);
-  const account = /^(CASH|BANK):([1-9]\d*)$/.exec(text("account"));
+  const account = /^(CASH|BANK|INVESTOR):([1-9]\d*)$/.exec(text("account"));
   const how = text("how");
   const fail = (m: string) => redirect(`${PAGE}?error=${encodeURIComponent(m)}`);
 
@@ -62,18 +62,20 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       if (r.length !== 1) throw new Stop("That cash drawer cannot be used");
       cashId = Number(accountId);
     } else {
+      // A business bank, or an investor's bank (the books then count it as money the investor put in).
       const [r] = await conn.execute<Row[]>(
-        `SELECT id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED' AND can_send = 1`,
-        [businessId, Number(accountId)]
+        `SELECT id, funding_party_id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND ownership_type = ? AND status = 'ACTIVE' AND verification_status = 'VERIFIED' AND can_send = 1`,
+        [businessId, Number(accountId), kind === "INVESTOR" ? "INVESTOR" : "BUSINESS"]
       );
       if (r.length !== 1) throw new Stop("That bank account cannot be used for payments");
+      if (kind === "INVESTOR" && r[0].funding_party_id === null) throw new Stop("That investor's bank is not linked to an investor. Link it on Bank accounts first");
       bankId = Number(accountId);
     }
     const no = await nextCode(conn, { table: "acct_staff_advances", column: "advance_no", prefix: "ADV-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_staff_advances (legal_business_id, employee_id, advance_no, given_on, amount, paid_from, bank_account_id, cash_account_id, payment_method, instalment, note, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [businessId, employeeId, no, date, rupees(amount), kind, bankId, cashId, how, instalment === null ? null : rupees(instalment), note || null, user.id]
+      [businessId, employeeId, no, date, rupees(amount), kind === "CASH" ? "CASH" : "BANK", bankId, cashId, how, instalment === null ? null : rupees(instalment), note || null, user.id]
     );
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'STAFF_ADVANCE_GIVEN', 'EMPLOYEE', ?, ?)`,
