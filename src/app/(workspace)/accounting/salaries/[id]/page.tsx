@@ -1,4 +1,8 @@
 import { Suspense } from "react";
+import { canAccess } from "@/lib/access";
+import StaffPhoto from "@/components/StaffPhoto";
+import { PHOTO_MESSAGES } from "@/lib/home";
+import PhotoUploadButton from "@/components/PhotoUploadButton";
 import { StaffPlaceSection } from "@/components/staff/StaffPlaceSection";
 import { StaffLoginPanel } from "@/components/staff/StaffLoginPanel";
 import { setStaffLoginStatusAction } from "@/lib/staff-login-actions";
@@ -30,7 +34,7 @@ import { todayInIndia } from "@/lib/format";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
-type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ saved?: string; error?: string; ctc?: string; tab?: string }> };
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ saved?: string; error?: string; ctc?: string; tab?: string; photo?: string }> };
 
 const inr = (v: unknown) => `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -144,13 +148,18 @@ async function Content({ params, searchParams }: Props) {
   return (
     <main style={{ padding: 24, maxWidth: 980 }}>
       <Link className="btn-link" href="/accounting/salaries">← Staff</Link>
+      {q.photo && PHOTO_MESSAGES[q.photo] && <p role="status" style={{ color: PHOTO_MESSAGES[q.photo].tone === "ok" ? "#166534" : "#b91c1c" }}>{PHOTO_MESSAGES[q.photo].text}</p>}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap", marginTop: 12 }}>
-        <div>
+        <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+          <StaffPhoto id={Number(e.id)} name={String(e.full_name)} photo={Boolean(e.photo_key)} size={72} />
+          <div>
           <h1 style={{ margin: "0 0 4px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             {String(e.full_name)} <Badge tone={e.status === "LEFT" ? "plain" : "ok"}>{e.status === "LEFT" ? "Left" : "Working"}</Badge>
           </h1>
           <div style={{ color: "#475569" }}>
             {[e.employee_code ? `Employee ID ${e.employee_code}` : "", e.job_title, typeWords, e.department, e.phone].filter(Boolean).join(" · ")}
+          </div>
+          {canAccess(user, "salary", "EDIT") && <div style={{ marginTop: 6 }}><PhotoUploadButton employeeId={Number(e.id)} back={base} label={e.photo_key ? "Change photo" : "Add photo"} /></div>}
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

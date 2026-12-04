@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { customerScopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
@@ -29,20 +30,21 @@ async function Content({ searchParams }: Props) {
   const tab: Tab = q.tab === "won" ? "won" : q.tab === "lost" ? "lost" : "open";
   const b = user.legal_business_id;
   const today = todayIst();
+  const mine = customerScopeSql(user, "customer_id", "created_by");
 
   let leads: RowDataPacket[] = [];
   let counts = { open: 0, won: 0, lost: 0 };
   let notReady = false;
   try {
     const [c] = await db.execute<RowDataPacket[]>(
-      `SELECT SUM(status IN ('NEW','FOLLOW_UP')) AS o, SUM(status = 'WON') AS w, SUM(status = 'LOST') AS l FROM acct_leads WHERE legal_business_id = ?`, [b]);
+      `SELECT SUM(status IN ('NEW','FOLLOW_UP')) AS o, SUM(status = 'WON') AS w, SUM(status = 'LOST') AS l FROM acct_leads WHERE legal_business_id = ?${mine.sql}`, [b, ...mine.params]);
     counts = { open: Number(c[0]?.o ?? 0), won: Number(c[0]?.w ?? 0), lost: Number(c[0]?.l ?? 0) };
     const where = tab === "open" ? "status IN ('NEW','FOLLOW_UP')" : tab === "won" ? "status = 'WON'" : "status = 'LOST'";
     [leads] = await db.execute<RowDataPacket[]>(
       `SELECT id, full_name, phone, source, interest, status, note, customer_id,
               DATE_FORMAT(follow_up_on, '%Y-%m-%d') AS follow, DATE_FORMAT(created_at, '%d %b %Y') AS added
-         FROM acct_leads WHERE legal_business_id = ? AND ${where}
-        ORDER BY (follow_up_on IS NULL), follow_up_on, id DESC LIMIT 300`, [b]);
+         FROM acct_leads WHERE legal_business_id = ? AND ${where}${mine.sql}
+        ORDER BY (follow_up_on IS NULL), follow_up_on, id DESC LIMIT 300`, [b, ...mine.params]);
   } catch { notReady = true; }
 
   // People who wrote to us on WhatsApp but are not customers and not already leads.

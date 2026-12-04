@@ -1,4 +1,5 @@
 import { pointsBalance } from "@/lib/rewards-data";
+import { scopeOf, scopeSql } from "@/lib/scope";
 import { REWARDS_START_DATE } from "@/lib/rewards-math";
 import { Suspense } from "react";
 import Link from "next/link";
@@ -99,6 +100,9 @@ async function CustomerPage({ params, searchParams }: Props) {
     holder = others[0];
   }
 
+  // A branch login sees only its own branches' bills, and what is unpaid on them.
+  const wholeGroup = scopeOf(user).all;
+  const mine = scopeSql(user, "h.division_id", "h.branch_id");
   const [bills] = await db.execute<RowDataPacket[]>(
     `SELECT h.id, h.invoice_no, DATE_FORMAT(h.invoice_date, '%Y-%m-%d') AS invoice_date,
             ROUND(h.grand_total * 100) AS total_paise,
@@ -106,10 +110,10 @@ async function CustomerPage({ params, searchParams }: Props) {
                        WHERE p.legal_business_id = h.legal_business_id
                          AND p.sale_id = h.id AND p.status = 'RECORDED'), 0) AS paid_paise
        FROM acct_sales_headers h
-      WHERE h.legal_business_id = ? AND h.customer_id = ? AND h.status = 'POSTED'
+      WHERE h.legal_business_id = ? AND h.customer_id = ? AND h.status = 'POSTED'${mine.sql}
       ORDER BY h.invoice_date DESC, h.id DESC
       LIMIT 300`,
-    [businessId, customerId]
+    [businessId, customerId, ...mine.params]
   );
 
   const list = bills.map(b => ({
@@ -125,8 +129,8 @@ async function CustomerPage({ params, searchParams }: Props) {
   const dues = billed - paid;
   // One figure for this person: unpaid bills, less returns and credit we owe them, less what we owe them as a supplier.
   const balance = await customerBalance(db, businessId, customerId, canAccess(user, "both_sides"));
-  const net = Number(balance.net);
-  const breakdown = balanceBreakdown(balance, (p) => `₹${inr(Number(p))}`);
+  const net = wholeGroup ? Number(balance.net) : Math.max(0, dues);
+  const breakdown = wholeGroup ? balanceBreakdown(balance, (p) => `₹${inr(Number(p))}`) : null;
   const average = list.length ? Math.round(billed / list.length) : 0;
   const isOwner = user.role === "GROUP_OWNER";
 
@@ -155,10 +159,10 @@ async function CustomerPage({ params, searchParams }: Props) {
     `SELECT id, bank_name, account_number_last4 FROM acct_bank_accounts
       WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY bank_name, id`, [businessId]);
   [cashRows] = await db.execute<RowDataPacket[]>(
-    `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY cash_name, id`, [businessId]);
+    `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE'${scopeSql(user, "division_id", "branch_id").sql} ORDER BY cash_name, id`, [businessId, ...scopeSql(user, "division_id", "branch_id").params]);
   const today = new Date().toISOString().slice(0, 10);
   const msg = result ? MESSAGES[result] : undefined;
-  const timeline = await loadCustomerTimeline(db, businessId, customerId, c.phone ? String(c.phone) : null);
+  const timeline = await loadCustomerTimeline(db, businessId, customerId, c.phone ? String(c.phone) : null, mine);
 
   return (
     <div style={{ maxWidth: 1100 }}>

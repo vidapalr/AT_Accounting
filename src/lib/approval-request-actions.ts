@@ -1,5 +1,6 @@
 "use server";
 
+import { requesterScopeSql } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -33,6 +34,7 @@ async function audit(businessId: number, userId: number, action: string, id: num
 async function move(
   id: number,
   businessId: number,
+  who: Parameters<typeof requesterScopeSql>[0],
   decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
   apply: string,
   values: Array<string | number | null>
@@ -41,7 +43,8 @@ async function move(
   try {
     await conn.beginTransaction();
     const [rows] = await conn.execute<Row[]>(
-      `SELECT * FROM acct_approval_requests WHERE id = ? AND legal_business_id = ? FOR UPDATE`, [id, businessId]);
+      `SELECT * FROM acct_approval_requests r WHERE r.id = ? AND r.legal_business_id = ?${requesterScopeSql(who, "r.requested_by").sql} FOR UPDATE`,
+      [id, businessId, ...requesterScopeSql(who, "r.requested_by").params]);
     const r = rows[0];
     if (!r || !decide({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) })) {
       await conn.rollback();
@@ -63,7 +66,7 @@ async function move(
 export async function checkRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
-  const res = await move(id, user.legal_business_id, (r) => canCheck(user.role, user.id, r),
+  const res = await move(id, user.legal_business_id, user, (r) => canCheck(user.role, user.id, r),
     `UPDATE acct_approval_requests SET status = 'WAITING_FINAL', checked_by = ?, checked_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id]);
   if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_CHECKED", id, {});
   revalidatePath(PAGE);
@@ -74,7 +77,7 @@ export async function checkRequestAction(form: FormData): Promise<void> {
 export async function approveRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
-  const res = await move(id, user.legal_business_id, (r) => canFinalApprove(user.role, user.id, r),
+  const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r),
     `UPDATE acct_approval_requests SET status = 'APPROVED', final_by = ?, final_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id]);
   if (!res.ok || !res.row) {
     revalidatePath(PAGE);
@@ -100,7 +103,7 @@ export async function rejectRequestAction(form: FormData): Promise<void> {
   const id = idOf(form);
   const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
   if (!reason) redirect(`${PAGE}?result=reason-needed`);
-  const res = await move(id, user.legal_business_id, (r) => canReject(user.role, user.id, r),
+  const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r),
     `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason]);
   if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_REJECTED", id, { reason });
   revalidatePath(PAGE);
@@ -110,7 +113,7 @@ export async function rejectRequestAction(form: FormData): Promise<void> {
 export async function cancelRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
-  const res = await move(id, user.legal_business_id, (r) => canCancel(user.id, r),
+  const res = await move(id, user.legal_business_id, user, (r) => canCancel(user.id, r),
     `UPDATE acct_approval_requests SET status = 'CANCELLED', final_at = UTC_TIMESTAMP() WHERE id = ?`, []);
   if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_CANCELLED", id, {});
   revalidatePath(PAGE);

@@ -1,4 +1,5 @@
 import "server-only";
+import { canUseBranch, type ScopedUser } from "@/lib/scope";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { lockCustomer } from "@/lib/customer-credit";
@@ -15,7 +16,7 @@ export type ReceivingAccount = { bankId: number | null; cashId: number | null; a
  * Checks the account a sale payment went into ("CASH:3" or "BANK:5") against the way it was paid,
  * and returns the columns to store. Null when the account is not usable.
  */
-export async function receivingAccount(conn: PoolConnection, businessId: number, method: string, account: string): Promise<ReceivingAccount | null> {
+export async function receivingAccount(conn: PoolConnection, businessId: number, method: string, account: string, who?: ScopedUser): Promise<ReceivingAccount | null> {
   const [kind, rawId] = account.split(":");
   const id = Number(rawId);
   if (!MONEY_METHODS.has(method) || !Number.isSafeInteger(id) || id <= 0 || (method === "CASH") !== (kind === "CASH")) return null;
@@ -34,7 +35,9 @@ export async function receivingAccount(conn: PoolConnection, businessId: number,
   }
   if (kind !== "CASH") return null;
   const [cash] = await conn.execute<RowDataPacket[]>(
-    `SELECT id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, id]);
+    `SELECT id, division_id, branch_id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, id]);
+  // A branch login may only take cash into its own branches' drawers.
+  if (cash.length === 1 && who && !canUseBranch(who, Number(cash[0].division_id), cash[0].branch_id === null ? null : Number(cash[0].branch_id))) return null;
   return cash.length === 1 ? { bankId: null, cashId: id, accountType: "CASH", paymentAccount: "CASH" } : null;
 }
 
@@ -95,7 +98,7 @@ export type PaymentFix = { ok: true } | { ok: false; reason: "invalid" | "not-co
  * Used by the bill page (one payment) and the edit-bill screen (several at once).
  */
 export async function fixSalePayment(conn: PoolConnection, o: {
-  businessId: number; userId: number; saleId: number; invoiceNo: string; invoiceDate: string; paymentId: number;
+  businessId: number; userId: number; saleId: number; invoiceNo: string; invoiceDate: string; paymentId: number; who?: ScopedUser;
   op: "change" | "remove"; method?: string; account?: string; amount?: bigint; date?: string; reference?: string; why: string;
 }): Promise<PaymentFix> {
   const [pays] = await conn.execute<RowDataPacket[]>(
@@ -110,7 +113,7 @@ export async function fixSalePayment(conn: PoolConnection, o: {
   let acc: ReceivingAccount | null = null;
   if (o.op === "change") {
     if (!o.amount || o.amount <= 0n || !MONEY_METHODS.has(o.method ?? "")) return { ok: false, reason: "invalid" };
-    acc = await receivingAccount(conn, o.businessId, o.method!, o.account ?? "");
+    acc = await receivingAccount(conn, o.businessId, o.method!, o.account ?? "", o.who);
     if (!acc) return { ok: false, reason: "invalid-account" };
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     if (!o.date || !/^\d{4}-\d{2}-\d{2}$/.test(o.date) || o.date < o.invoiceDate || o.date > today) return { ok: false, reason: "invalid-date" };

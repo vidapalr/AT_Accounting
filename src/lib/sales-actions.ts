@@ -1283,14 +1283,14 @@ export async function updateSaleAction(
       if (header.status === "POSTED") {
         for (const e of payEdits) {
           const fixed = await fixSalePayment(conn, {
-            businessId, userId: user.id, saleId, invoiceNo: String(header.invoice_no), invoiceDate: String(header.invoice_date), paymentId: e.id,
+            businessId, userId: user.id, who: user, saleId, invoiceNo: String(header.invoice_no), invoiceDate: String(header.invoice_date), paymentId: e.id,
             op: e.op, method: e.method, account: e.account, amount: e.amount, date: e.date, reference: e.reference, why: "Changed while editing the bill",
           });
           if (!fixed.ok) { payProblem = `payment-${fixed.reason}`; break; }
         }
         const payDate = todayInIndia() < String(header.invoice_date) ? String(header.invoice_date) : todayInIndia();
         for (const p of payProblem ? [] : payNew) {
-          const acc = await receivingAccount(conn, businessId, p.method, p.account);
+          const acc = await receivingAccount(conn, businessId, p.method, p.account, user);
           if (!acc) { payProblem = "payment-invalid-account"; break; }
           await insertSalePayment(conn, { businessId, userId: user.id, divisionId: DIVISION_ID, saleId, date: payDate, method: p.method, acc, amount: p.amount, reference: p.reference });
         }

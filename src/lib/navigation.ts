@@ -61,6 +61,7 @@ export const NAVIGATION: NavSection[] = [
     icon: "home",
     module: "core",
     items: [
+      { label: "My home", href: "/home", hint: "Your details, today's work, your sales and your branch" },
       { label: "Dashboard", href: "/dashboard", hint: "Today's sales, profit and money at a glance" },
       { label: "Insights", href: "/accounting/insights", hint: "Best sellers, who owes, slow stock, what is about to run out" },
       { label: "Assistant", href: "/accounting/assistant", hint: "Ask about sales, stock, profit and dues, or have it prepare a bill, a purchase from a photo, a reorder, an advance or pay slips" },

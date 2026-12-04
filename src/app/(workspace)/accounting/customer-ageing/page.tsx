@@ -1,4 +1,5 @@
 import TableSearch from "@/components/TableSearch";
+import { scopeSql } from "@/lib/scope";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -39,8 +40,8 @@ async function AgeingContent({ searchParams }: Props) {
                        WHERE p.legal_business_id = s.legal_business_id AND p.sale_id = s.id
                          AND p.status = 'RECORDED'), 0) AS paid_paise
        FROM acct_sales_headers s
-      WHERE s.legal_business_id = ? AND s.status = 'POSTED' AND s.customer_id IS NOT NULL`,
-    [businessId]
+      WHERE s.legal_business_id = ? AND s.status = 'POSTED' AND s.customer_id IS NOT NULL${scopeSql(user, "s.division_id", "s.branch_id").sql}`,
+    [businessId, ...scopeSql(user, "s.division_id", "s.branch_id").params]
   );
   const [customers] = await db.execute<Row[]>(
     `SELECT id, full_name, phone FROM acct_customers WHERE legal_business_id = ?`,

@@ -93,8 +93,8 @@ async function StockCountContent({ searchParams }: Props) {
             (SELECT COUNT(*) FROM acct_stock_count_lines l WHERE l.count_id = c.id AND l.difference <> 0) AS gaps
        FROM acct_stock_counts c
        JOIN acct_inventory_locations w ON w.id = c.location_id AND w.legal_business_id = c.legal_business_id
-      WHERE c.legal_business_id = ? ORDER BY c.id DESC LIMIT 15`,
-    [businessId]
+      WHERE c.legal_business_id = ?${scopeSql(user, "w.division_id", "w.branch_id").sql} ORDER BY c.id DESC LIMIT 15`,
+    [businessId, ...scopeSql(user, "w.division_id", "w.branch_id").params]
   );
 
   const short = lines.filter((l) => Number(l.difference) < 0);

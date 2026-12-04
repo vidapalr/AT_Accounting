@@ -43,7 +43,7 @@ export const ROLE_LABELS: Record<string, string> = {
   GROUP_OWNER: "Group Owner (full access)",
   ACCOUNTANT: "Accountant",
   CASHIER: "Cashier / Billing",
-  DIVISION_MANAGER: "Manager (one division)",
+  DIVISION_MANAGER: "Manager",
   AUDITOR: "Auditor (view only)",
   INVESTOR: "Investor (own investment only)",
 };
@@ -54,7 +54,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
     "Dashboard, reports, sales, returns, purchases, suppliers, products, expenses and advances. Cannot post to the ledger, change opening balances, periods, investors, bank set-up or users.",
   CASHIER: "Sales and billing, sales returns and customers. Nothing else.",
   DIVISION_MANAGER:
-    "Runs the shop floor of one division: sales and billing, returns, customers, stock, stock count, cash closing, shop spending and free-stock requests. Division pages show only that division. No purchases, reports, profit, bank or user set-up.",
+    "Runs the shop floor of the branches (or divisions) chosen under Where they work: sales and billing, returns, customers, stock, stock count, cash closing, shop spending and free-stock requests. Every page shows only those places. No purchases, reports, profit, bank or user set-up.",
   INVESTOR:
     "Sees only their own investment: money put in and paid back, their profit share for any period, and their agreement terms. Nothing else in the portal.",
   AUDITOR:
@@ -275,7 +275,7 @@ export function featureForPath(path: string): Feature | null {
 }
 
 /** Pages for every staff login, about their own work (each page shows only the person's own things). */
-const SELF_SERVICE_PATHS = ["/accounting/requests", "/account"];
+const SELF_SERVICE_PATHS = ["/accounting/requests", "/account", "/home"];
 
 export function canOpenPath(who: Who, path: string): boolean {
   const role = roleOf(who);
@@ -293,8 +293,10 @@ export function canOpenPath(who: Who, path: string): boolean {
 export function homePath(who: Who): string {
   const role = roleOf(who);
   if (canAccess(who, "dashboard")) return "/dashboard";
-  if (canAccess(who, "sales")) return "/accounting/sales";
   if (role === "INVESTOR") return "/accounting/my-investment";
+  // Every other staff login starts on its own home page (owner, 4 Dec 2026).
+  if (role !== "AUDITOR" && LOGIN_ROLES.includes(role as Role)) return "/home";
+  if (canAccess(who, "sales")) return "/accounting/sales";
   if (canAccess(who, "reports")) return "/accounting/reports";
   // Otherwise the first part they were given, in menu order.
   const first = ACCESS_MODULES.find((m) => canAccess(who, m.feature));

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { requesterScopeSql } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -34,6 +35,8 @@ async function Content({ searchParams }: Props) {
   const user = await requireAccess("approval_requests");
   const { result = "" } = await searchParams;
 
+  // A branch login sees its own requests and those of people who work at its branches.
+  const theirs = requesterScopeSql(user, "r.requested_by");
   let rows: Row[] = [];
   try {
     [rows] = await db.execute<Row[]>(
@@ -43,8 +46,8 @@ async function Content({ searchParams }: Props) {
          LEFT JOIN acct_app_users q ON q.id = r.requested_by
          LEFT JOIN acct_app_users c ON c.id = r.checked_by
          LEFT JOIN acct_app_users f ON f.id = r.final_by
-        WHERE r.legal_business_id = ?
-        ORDER BY r.id DESC LIMIT 200`, [user.legal_business_id]);
+        WHERE r.legal_business_id = ?${theirs.sql}
+        ORDER BY r.id DESC LIMIT 200`, [user.legal_business_id, ...theirs.params]);
   } catch (e) {
     if (isMissingTable(e)) return <p role="alert" style={{ color: "#b91c1c" }}>Approvals are not set up yet. Run database step 081 (migrations/081_approval_requests.sql).</p>;
     throw e;

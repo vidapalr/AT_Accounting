@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { customerScopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
@@ -32,7 +33,8 @@ async function Content({ searchParams }: Props) {
               DATE_FORMAT(closed_on, '%d %b %Y') AS closed
          FROM acct_deals
         WHERE legal_business_id = ? AND (stage IN ('ENQUIRY','QUOTED','NEGOTIATING') OR closed_on >= (CURDATE() - INTERVAL 90 DAY))
-        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 400`, [user.legal_business_id]);
+          ${customerScopeSql(user, "customer_id", "created_by").sql}
+        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 400`, [user.legal_business_id, ...customerScopeSql(user, "customer_id", "created_by").params]);
   } catch { notReady = true; }
 
   const totals = stageTotals(deals.map(d => ({ stage: String(d.stage), valuePaise: BigInt(Math.round(Number(d.vp))) })));

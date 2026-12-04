@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeOf, scopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -57,10 +58,11 @@ async function Content({ searchParams }: Props) {
 
   const { items } = await stickersFor(businessId, divisionId, wanted);
   const pricing = await priceSettings(businessId);
-  const places = await stickerPlaces(businessId, divisionId);
+  // A branch login: only its own places.
+  const places = await stickerPlaces(businessId, divisionId, scopeSql(user, "division_id", "branch_id"));
   const placeId = places.some((pl) => String(pl.id) === q.location) ? Number(q.location) : null;
   const picking = q.pick === "1" || wanted.size === 0;
-  const inStock = picking ? await stockForStickers(businessId, divisionId, placeId) : [];
+  const inStock = picking ? await stockForStickers(businessId, divisionId, placeId, scopeOf(user).all ? null : places.map((pl) => pl.id)) : [];
   const word = pricing.codeWord ?? SUGGESTED_CODE_WORD;
   const back = `/accounting/products/stickers?${new URLSearchParams(Object.entries(q).filter(([k, v]) => v !== undefined && k !== "saved" && k !== "error") as [string, string][]).toString()}`;
 

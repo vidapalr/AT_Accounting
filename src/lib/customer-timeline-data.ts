@@ -6,7 +6,9 @@ type Q = Pool | PoolConnection;
 const inr = (p: unknown) => `₹${(Number(p) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** Everything that has happened with this customer in one list. Each source is read on its own, so a missing table only hides that source. */
-export async function loadCustomerTimeline(q: Q, businessId: number, customerId: number, phone: string | null): Promise<TimelineEvent[]> {
+export async function loadCustomerTimeline(q: Q, businessId: number, customerId: number, phone: string | null,
+  /** A branch login's limit on bills (scopeSql on columns h.division_id / h.branch_id); empty = every branch. */
+  billScope: { sql: string; params: number[] } = { sql: "", params: [] }): Promise<TimelineEvent[]> {
   const out: TimelineEvent[] = [];
   const add = async (sql: string, params: unknown[], map: (r: RowDataPacket) => TimelineEvent) => {
     try {
@@ -19,20 +21,20 @@ export async function loadCustomerTimeline(q: Q, businessId: number, customerId:
   const ten = last10(phone);
 
   await add(`SELECT id, invoice_no, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, ROUND(grand_total * 100) AS t
-               FROM acct_sales_headers WHERE legal_business_id = ? AND customer_id = ? AND status = 'POSTED' AND is_estimate = 0
-              ORDER BY invoice_date DESC, id DESC LIMIT 100`, [businessId, customerId],
+               FROM acct_sales_headers h WHERE legal_business_id = ? AND customer_id = ? AND status = 'POSTED' AND is_estimate = 0${billScope.sql}
+              ORDER BY invoice_date DESC, id DESC LIMIT 100`, [businessId, customerId, ...billScope.params],
     (r) => ev("BILL", r.d, `Bill ${r.invoice_no}`, inr(r.t), `/accounting/sales/${r.id}`));
 
   await add(`SELECT p.sale_id, p.payment_method, ROUND(p.amount * 100) AS a, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.invoice_no
                FROM acct_sales_payments p JOIN acct_sales_headers h ON h.id = p.sale_id AND h.legal_business_id = p.legal_business_id
-              WHERE p.legal_business_id = ? AND h.customer_id = ? AND p.status = 'RECORDED' AND h.status = 'POSTED'
-              ORDER BY p.payment_date DESC, p.id DESC LIMIT 100`, [businessId, customerId],
+              WHERE p.legal_business_id = ? AND h.customer_id = ? AND p.status = 'RECORDED' AND h.status = 'POSTED'${billScope.sql}
+              ORDER BY p.payment_date DESC, p.id DESC LIMIT 100`, [businessId, customerId, ...billScope.params],
     (r) => ev("PAYMENT", r.d, `Paid ${inr(r.a)}`, `${String(r.payment_method).replace(/_/g, " ").toLowerCase()} on bill ${r.invoice_no}`, `/accounting/sales/${r.sale_id}`));
 
   await add(`SELECT r.return_no, ROUND(r.refund_value * 100) AS v, DATE_FORMAT(r.return_date, '%Y-%m-%d') AS d, h.invoice_no, h.id AS sid
                FROM acct_sales_returns r JOIN acct_sales_headers h ON h.id = r.sale_id AND h.legal_business_id = r.legal_business_id
-              WHERE r.legal_business_id = ? AND h.customer_id = ? AND r.status = 'POSTED'
-              ORDER BY r.return_date DESC LIMIT 50`, [businessId, customerId],
+              WHERE r.legal_business_id = ? AND h.customer_id = ? AND r.status = 'POSTED'${billScope.sql}
+              ORDER BY r.return_date DESC LIMIT 50`, [businessId, customerId, ...billScope.params],
     (r) => ev("RETURN", r.d, `Return ${r.return_no}`, `${inr(r.v)} back on bill ${r.invoice_no}`, `/accounting/sales/${r.sid}`));
 
   if (ten) {

@@ -115,3 +115,27 @@ export function scopeRowsFromChoice(
   }
   return rows.length ? rows : null;
 }
+
+/**
+ * For records with no branch (leads, deals, customer notes, service tickets): a branch login sees those it made
+ * itself, or whose customer has a bill at one of its branches. Group-wide logins see all.
+ */
+export function customerScopeSql(user: ScopedUser & { id: number }, customerColumn: string, createdByColumn: string): { sql: string; params: number[] } {
+  const s = scopeOf(user);
+  if (s.all) return { sql: "", params: [] };
+  const inner = scopeSql(user, "xh.division_id", "xh.branch_id");
+  return {
+    sql: ` AND (${createdByColumn} = ? OR EXISTS (SELECT 1 FROM acct_sales_headers xh WHERE xh.legal_business_id = ? AND xh.customer_id = ${customerColumn} AND xh.status = 'POSTED'${inner.sql}))`,
+    params: [user.id, Number((user as { legal_business_id?: number }).legal_business_id ?? 0), ...inner.params],
+  };
+}
+
+/** Requests made by people: a branch login sees its own and those of people whose work places overlap its own. */
+export function requesterScopeSql(user: ScopedUser & { id: number }, requesterColumn: string): { sql: string; params: number[] } {
+  if (scopeOf(user).all) return { sql: "", params: [] };
+  const people = scopeSql(user, "us.division_id", "us.branch_id");
+  return {
+    sql: ` AND (${requesterColumn} = ? OR EXISTS (SELECT 1 FROM acct_user_scopes us WHERE us.user_id = ${requesterColumn}${people.sql}))`,
+    params: [user.id, ...people.params],
+  };
+}

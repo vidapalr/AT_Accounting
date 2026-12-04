@@ -77,7 +77,7 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
       );
       const outstanding = BigInt(sale.total_paise) - BigInt(paid[0].paid_paise);
 
-      const acc = await receivingAccount(conn, businessId, method, account);
+      const acc = await receivingAccount(conn, businessId, method, account, user);
       const bankId = acc?.bankId ?? null;
       const cashId = acc?.cashId ?? null;
 
@@ -260,7 +260,7 @@ export async function correctSalePaymentAction(form: FormData): Promise<void> {
       }
       if (result === "failed") {
         const fixed = await fixSalePayment(conn, {
-          businessId, userId: user.id, saleId, invoiceNo: String(sale.invoice_no), invoiceDate: String(sale.invoice_date), paymentId,
+          businessId, userId: user.id, who: user, saleId, invoiceNo: String(sale.invoice_no), invoiceDate: String(sale.invoice_date), paymentId,
           op: op as "change" | "remove", method: String(form.get("method") ?? ""), account: String(form.get("account") ?? ""),
           amount: newAmount, date: String(form.get("payment_date") ?? ""), reference: String(form.get("reference") ?? "").trim().slice(0, 150), why,
         });

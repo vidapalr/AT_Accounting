@@ -51,8 +51,8 @@ async function ReturnsContent({ searchParams }: Props) {
   );
 
   const [cashAccounts] = await db.execute<Row[]>(
-    `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY cash_name`,
-    [businessId]
+    `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE'${scopeNone.sql} ORDER BY cash_name`,
+    [businessId, ...scopeNone.params]
   );
   const [bankAccounts] = await db.execute<Row[]>(
     `SELECT id, account_label, ownership_type FROM acct_bank_accounts

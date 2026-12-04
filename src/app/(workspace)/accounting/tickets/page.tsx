@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { customerScopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -33,8 +34,8 @@ async function Content({ searchParams }: Props) {
     [rows] = await db.execute<RowDataPacket[]>(
       `SELECT id, ticket_no, kind, status, contact_name, summary, DATE_FORMAT(created_at, '%Y-%m-%d') AS made,
               DATE_FORMAT(follow_up_on, '%Y-%m-%d') AS follow
-         FROM acct_service_tickets WHERE legal_business_id = ? ${showAll ? "" : "AND status IN ('OPEN','WORKING')"}
-        ORDER BY (status IN ('OPEN','WORKING')) DESC, id DESC LIMIT 200`, [biz]);
+         FROM acct_service_tickets WHERE legal_business_id = ? ${showAll ? "" : "AND status IN ('OPEN','WORKING')"}${customerScopeSql(user, "customer_id", "created_by").sql}
+        ORDER BY (status IN ('OPEN','WORKING')) DESC, id DESC LIMIT 200`, [biz, ...customerScopeSql(user, "customer_id", "created_by").params]);
   } catch { ready = false; }
 
   let prefill = { name: "", phone: "" };

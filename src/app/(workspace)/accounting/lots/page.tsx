@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
@@ -19,6 +20,9 @@ async function Content({ searchParams }: Props) {
   const like = `%${q.replace(/[\\%_]/g, m => `\\${m}`)}%`;
   let received: RowDataPacket[] = [], sold: RowDataPacket[] = [];
   let notReady = false;
+  // A branch login: only stock received into its places and bills from its branches.
+  const inPlace = scopeSql(user, "rl.division_id", "rl.branch_id");
+  const inBill = scopeSql(user, "h.division_id", "h.branch_id");
   try {
     [received] = await db.execute<RowDataPacket[]>(
       `SELECT pl.lot_no, pl.purchase_id, ph.purchase_no, ph.supplier_invoice_no, DATE_FORMAT(ph.invoice_date, '%d %b %Y') AS d, s.supplier_name,
@@ -26,11 +30,12 @@ async function Content({ searchParams }: Props) {
          FROM acct_purchase_lines pl
          JOIN acct_purchase_headers ph ON ph.id = pl.purchase_id AND ph.legal_business_id = pl.legal_business_id
          LEFT JOIN acct_suppliers s ON s.id = ph.supplier_id
+         ${inPlace.sql ? "JOIN acct_inventory_locations rl ON rl.id = ph.receiving_location_id AND rl.legal_business_id = ph.legal_business_id" : ""}
          JOIN acct_product_variants v ON v.id = pl.variant_id
          JOIN acct_products p ON p.id = v.product_id
         WHERE pl.legal_business_id = ? AND pl.lot_no IS NOT NULL AND pl.lot_no <> '' AND ph.status = 'POSTED'
-          ${q ? "AND pl.lot_no LIKE ?" : ""}
-        ORDER BY ph.invoice_date DESC, pl.id DESC LIMIT 100`, q ? [b, like] : [b]);
+          ${q ? "AND pl.lot_no LIKE ?" : ""}${inPlace.sql}
+        ORDER BY ph.invoice_date DESC, pl.id DESC LIMIT 100`, [b, ...(q ? [like] : []), ...inPlace.params]);
     [sold] = await db.execute<RowDataPacket[]>(
       `SELECT sl.lot_no, h.id AS sale_id, h.invoice_no, h.customer_id, h.customer_name, h.customer_phone, DATE_FORMAT(h.invoice_date, '%d %b %Y') AS d,
               p.product_name, v.sku, CAST(sl.quantity AS CHAR) AS qty
@@ -39,8 +44,8 @@ async function Content({ searchParams }: Props) {
          JOIN acct_product_variants v ON v.id = sl.variant_id
          JOIN acct_products p ON p.id = v.product_id
         WHERE sl.legal_business_id = ? AND sl.lot_no IS NOT NULL AND sl.lot_no <> '' AND h.status = 'POSTED'
-          ${q ? "AND sl.lot_no LIKE ?" : ""}
-        ORDER BY h.invoice_date DESC, sl.id DESC LIMIT 200`, q ? [b, like] : [b]);
+          ${q ? "AND sl.lot_no LIKE ?" : ""}${inBill.sql}
+        ORDER BY h.invoice_date DESC, sl.id DESC LIMIT 200`, [b, ...(q ? [like] : []), ...inBill.params]);
   } catch { notReady = true; }
 
   return (

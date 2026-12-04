@@ -4,7 +4,7 @@ import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
-import { canUseBranch, locationInScope } from "@/lib/scope";
+import { canUseBranch, locationInScope, type ScopedUser } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -43,7 +43,8 @@ function fail(message: string): never {
 async function refundAccount(
   conn: PoolConnection,
   businessId: number,
-  value: string
+  value: string,
+  who?: ScopedUser
 ): Promise<{ bankId: number | null; cashId: number | null }> {
   const [kind, idText] = value.split(":");
   const id = Number(idText);
@@ -60,11 +61,13 @@ async function refundAccount(
   }
   if (kind === "cash") {
     const [rows] = await conn.execute<Row[]>(
-      `SELECT id FROM acct_cash_accounts
+      `SELECT id, division_id, branch_id FROM acct_cash_accounts
        WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`,
       [id, businessId]
     );
     if (rows.length !== 1) throw new UserError("That cash account is not available.");
+    // A branch login pays refunds only from its own branches' drawers.
+    if (who && !canUseBranch(who, Number(rows[0].division_id), rows[0].branch_id === null ? null : Number(rows[0].branch_id))) throw new UserError("That cash drawer is not at your branch.");
     return { bankId: null, cashId: id };
   }
   throw new UserError("Choose the account the refund was paid from.");
@@ -81,11 +84,12 @@ async function insertRefund(
     method: string;
     account: string;
     userId: number;
+    who?: ScopedUser;
     /** Notes counted when the refund is paid in cash (CashCounter). */
     cashNotes?: string;
   }
 ) {
-  const { bankId, cashId } = await refundAccount(conn, input.businessId, input.account);
+  const { bankId, cashId } = await refundAccount(conn, input.businessId, input.account, input.who);
   const method = ["CASH", "UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(input.method)
     ? input.method
     : cashId ? "CASH" : "BANK_TRANSFER";
@@ -278,7 +282,7 @@ export async function createSalesReturnAction(formData: FormData) {
         await insertRefund(conn, {
           businessId, divisionId: Number(sale.division_id), returnId, date,
           amountPaise: owedToCustomer, method: refundMethod, account: refundAccountValue,
-          userId: user.id, cashNotes: text("cash_notes"),
+          userId: user.id, who: user, cashNotes: text("cash_notes"),
         });
       }
 
@@ -544,7 +548,7 @@ export async function recordRefundAction(formData: FormData) {
 
       await insertRefund(conn, {
         businessId, divisionId: Number(ret.division_id), returnId, date,
-        amountPaise: amount, method: text("method"), account: text("account"), userId: user.id, cashNotes: text("cash_notes"),
+        amountPaise: amount, method: text("method"), account: text("account"), userId: user.id, who: user, cashNotes: text("cash_notes"),
       });
       await conn.execute(
         `INSERT INTO acct_audit_events
@@ -615,7 +619,7 @@ export async function editRefundAction(formData: FormData) {
       const room = credit.availablePaise + old;
       if (amount > room) throw new UserError(`At most ₹${money(room)} can be refunded for this return.`);
 
-      const { bankId, cashId } = await refundAccount(conn, businessId, text("account"));
+      const { bankId, cashId } = await refundAccount(conn, businessId, text("account"), user);
       const method = ["CASH", "UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(text("method"))
         ? text("method") : cashId ? "CASH" : "BANK_TRANSFER";
 

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { customerScopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -29,6 +30,8 @@ async function Content({ searchParams }: Props) {
   const user = await requireAccess("customers");
   const biz = user.legal_business_id;
   const query = await searchParams;
+  const mineL = customerScopeSql(user, "customer_id", "created_by");
+  const mineN = customerScopeSql(user, "n.customer_id", "n.created_by");
   const today = todayInIndia();
   const items: Item[] = [];
   const CAP = 1000;
@@ -38,7 +41,7 @@ async function Content({ searchParams }: Props) {
   try {
     const [leads] = await db.execute<RowDataPacket[]>(
       `SELECT id, full_name, phone, interest, note, DATE_FORMAT(follow_up_on, '%Y-%m-%d') AS d FROM acct_leads
-        WHERE legal_business_id = ? AND status IN ('NEW','FOLLOW_UP') AND follow_up_on IS NOT NULL ORDER BY follow_up_on LIMIT ${CAP}`, [biz]);
+        WHERE legal_business_id = ? AND status IN ('NEW','FOLLOW_UP') AND follow_up_on IS NOT NULL${mineL.sql} ORDER BY follow_up_on LIMIT ${CAP}`, [biz, ...mineL.params]);
     if (leads.length >= CAP) capped = true;
     for (const l of leads) items.push({ type: "LEAD", id: Number(l.id), day: String(l.d), name: String(l.full_name), what: `Lead: ${l.interest ?? l.note ?? "asked about our cloth"}`, phone: l.phone ? String(l.phone) : null, href: "/accounting/leads" });
   } catch (error) { if (!isMissingTable(error)) loadFailed = true; /* a missing table means migration 068 is not run */ }
@@ -47,7 +50,7 @@ async function Content({ searchParams }: Props) {
     const [notes] = await db.execute<RowDataPacket[]>(
       `SELECT n.id, n.customer_id, n.note, n.kind, c.full_name, c.phone, DATE_FORMAT(n.follow_up_on, '%Y-%m-%d') AS d
          FROM acct_customer_notes n JOIN acct_customers c ON c.legal_business_id = n.legal_business_id AND c.id = n.customer_id
-        WHERE n.legal_business_id = ? AND n.follow_up_on IS NOT NULL AND n.follow_done_at IS NULL ORDER BY n.follow_up_on LIMIT ${CAP}`, [biz]);
+        WHERE n.legal_business_id = ? AND n.follow_up_on IS NOT NULL AND n.follow_done_at IS NULL${mineN.sql} ORDER BY n.follow_up_on LIMIT ${CAP}`, [biz, ...mineN.params]);
     if (notes.length >= CAP) capped = true;
     for (const n of notes) items.push({ type: "NOTE", id: Number(n.id), day: String(n.d), name: String(n.full_name), what: String(n.note), phone: n.phone ? String(n.phone) : null, href: `/accounting/customers/${n.customer_id}#history` });
   } catch (error) { if (isMissingTable(error)) notesReady = false; else loadFailed = true; }
@@ -55,7 +58,7 @@ async function Content({ searchParams }: Props) {
   try {
     const [tickets] = await db.execute<RowDataPacket[]>(
       `SELECT id, ticket_no, summary, contact_name, contact_phone, DATE_FORMAT(follow_up_on, '%Y-%m-%d') AS d FROM acct_service_tickets
-        WHERE legal_business_id = ? AND status IN ('OPEN','WORKING') AND follow_up_on IS NOT NULL ORDER BY follow_up_on LIMIT ${CAP}`, [biz]);
+        WHERE legal_business_id = ? AND status IN ('OPEN','WORKING') AND follow_up_on IS NOT NULL${mineL.sql} ORDER BY follow_up_on LIMIT ${CAP}`, [biz, ...mineL.params]);
     if (tickets.length >= CAP) capped = true;
     for (const t of tickets) items.push({ type: "TICKET", id: Number(t.id), day: String(t.d), name: String(t.contact_name), what: `Ticket ${t.ticket_no}: ${t.summary}`, phone: t.contact_phone ? String(t.contact_phone) : null, href: `/accounting/tickets/${t.id}` });
   } catch (error) { if (!isMissingTable(error)) loadFailed = true; /* a missing table means migration 079 is not run */ }

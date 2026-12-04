@@ -58,12 +58,14 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
             (kind === "RECEIVED" ? ` AND verification_status = 'VERIFIED' AND can_receive = 1` : ``),
             [businessId, accountId])
         : await conn.execute<RowDataPacket[]>(
-            `SELECT id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`,
+            `SELECT id, division_id, branch_id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`,
             [businessId, accountId]);
+      // A branch login: cash only through its own branches' drawers.
+      const drawerOk = acctKind === "BANK" || (acc[0] !== undefined && canUseBranch(user, Number(acc[0].division_id), acc[0].branch_id === null ? null : Number(acc[0].branch_id)));
 
       if (!Number.isSafeInteger(divisionId) || !canUseDivision(user, divisionId)) {
         result = "credit-invalid";
-      } else if (acc.length !== 1) {
+      } else if (acc.length !== 1 || !drawerOk) {
         result = "credit-account";
       } else if (kind === "REFUNDED" && amount > (await customerCreditPaise(conn, businessId, customerId, { lock: true }))) {
         result = "credit-too-much";

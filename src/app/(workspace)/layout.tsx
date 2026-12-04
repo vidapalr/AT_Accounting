@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import ColumnFilters from "@/components/ColumnFilters";
 import { SeeOnlyNote } from "@/components/SeeOnlyNote";
 import { requireUser } from "@/lib/auth";
+import { scopeLabel } from "@/lib/scope-label";
 import { canOpenPath, ROLE_LABELS } from "@/lib/access";
 import { menuFor, parseModulesOff, PERSONAL_SECTION } from "@/lib/navigation";
 import SpaceSwitch from "@/components/SpaceSwitch";
@@ -37,6 +38,7 @@ async function WorkspaceContent({
   children: React.ReactNode;
 }) {
   const user = await requireUser();
+  const where = await scopeLabel(user);
   const brand = await getBrand(user.legal_business_id);
 
   const divisions = await divisionsFor(user);
@@ -78,7 +80,7 @@ async function WorkspaceContent({
             {divisions.length > 1 && user.role !== "INVESTOR" && (
               <DivisionSwitcher divisions={divisions} activeId={activeDivisionId} />
             )}
-            <a href="/account/password" title="Change my password" style={{ color: "inherit" }}>{user.full_name} · {ROLE_LABELS[user.role] ?? user.role}</a>
+            <a href="/account/password" title="Change my password" style={{ color: "inherit" }}>{user.full_name} · {ROLE_LABELS[user.role] ?? user.role}{where ? ` · ${where}` : ""}</a>
             <form action="/api/auth/logout" method="POST">
               <button type="submit">Logout</button>
             </form>

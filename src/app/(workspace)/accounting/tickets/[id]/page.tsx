@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { customerScopeSql } from "@/lib/scope";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -33,7 +34,7 @@ async function Content({ params, searchParams }: Props) {
   const [t] = await db.execute<RowDataPacket[]>(
     `SELECT t.*, DATE_FORMAT(t.created_at, '%d %b %Y') AS made, DATE_FORMAT(t.follow_up_on, '%Y-%m-%d') AS follow, s.invoice_no
        FROM acct_service_tickets t LEFT JOIN acct_sales_headers s ON s.id = t.sale_id AND s.legal_business_id = t.legal_business_id
-      WHERE t.legal_business_id = ? AND t.id = ?`, [biz, Number(id)]);
+      WHERE t.legal_business_id = ? AND t.id = ?${customerScopeSql(user, "t.customer_id", "t.created_by").sql}`, [biz, Number(id), ...customerScopeSql(user, "t.customer_id", "t.created_by").params]);
   if (!t[0]) notFound();
   const tk = t[0];
   const [log] = await db.execute<RowDataPacket[]>(

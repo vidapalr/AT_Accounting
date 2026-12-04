@@ -3,6 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
+import { locationInScope } from "@/lib/scope";
 
 export async function GET(request: NextRequest) {
   try {
@@ -17,6 +18,10 @@ export async function GET(request: NextRequest) {
     if (![locationId, variantId, page].every(n => Number.isSafeInteger(n) && n > 0) ||
         page > 10000 || !["CENTRAL", "BRANCH", "ALL"].includes(scope ?? "")) {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    // A branch login may only look at its own places.
+    if (!(await locationInScope(user, legalBusinessId, locationId))) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
     const locationRule = scope === "ALL"

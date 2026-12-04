@@ -354,9 +354,9 @@ async function InvoiceDetails({ params, searchParams }: Props) {
   );
   const [cashRows] = await db.execute<RowDataPacket[]>(
     `SELECT id, cash_name FROM acct_cash_accounts
-      WHERE legal_business_id = ? AND status = 'ACTIVE'
+      WHERE legal_business_id = ? AND status = 'ACTIVE'${scopeSql(user, "division_id", "branch_id").sql}
       ORDER BY cash_name, id`,
-    [businessId]
+    [businessId, ...scopeSql(user, "division_id", "branch_id").params]
   );
   const today = new Date().toISOString().slice(0, 10);
   const creditAvailable = invoice.customer_id && outstanding > 0

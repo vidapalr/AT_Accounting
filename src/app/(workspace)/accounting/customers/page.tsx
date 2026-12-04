@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { scopeOf, scopeSql } from "@/lib/scope";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -47,6 +48,9 @@ async function CustomerList({ searchParams }: Props) {
   const search = q.trim().slice(0, 60);
   const like = `%${search.replace(/[%_\\]/g, "")}%`;
 
+  // A branch login sees the customers who bought at its branches (or that it added), with only those bills counted.
+  const wholeGroup = scopeOf(user).all;
+  const mine = scopeSql(user, "h.division_id", "h.branch_id");
   const [rows] = await db.execute<RowDataPacket[]>(
     `SELECT c.id, c.customer_code, c.full_name, c.phone, c.customer_type, c.city,
             ROUND(c.credit_limit * 100) AS limit_paise,
@@ -60,17 +64,18 @@ async function CustomerList({ searchParams }: Props) {
        FROM acct_customers c
        LEFT JOIN acct_sales_headers h
          ON h.legal_business_id = c.legal_business_id
-        AND h.customer_id = c.id AND h.status = 'POSTED'
+        AND h.customer_id = c.id AND h.status = 'POSTED'${mine.sql}
       WHERE c.legal_business_id = ? AND c.status = 'ACTIVE'
         AND (c.full_name LIKE ? OR c.phone LIKE ? OR c.customer_code LIKE ?)
       GROUP BY c.id
+      ${wholeGroup ? "" : "HAVING COUNT(h.id) > 0 OR MAX(c.created_by) = ?"}
       ORDER BY MAX(h.invoice_date) IS NULL, MAX(h.invoice_date) DESC, c.id DESC
       LIMIT 500`,
-    [businessId, like, like, like]
+    wholeGroup ? [businessId, like, like, like] : [...mine.params, businessId, like, like, like, user.id]
   );
 
   // One figure per person: bills, less returns and credit we owe them, less what we owe them as a supplier.
-  const balances = await customerBalances(db, businessId, { includeSupplier: canAccess(user, "both_sides") });
+  const balances = wholeGroup ? await customerBalances(db, businessId, { includeSupplier: canAccess(user, "both_sides") }) : new Map();
 
   const customers = rows.map(r => ({
     id: Number(r.id),
@@ -82,7 +87,8 @@ async function CustomerList({ searchParams }: Props) {
     visits: Number(r.visits),
     billed_paise: Number(r.billed_paise),
     last_visit: r.last_visit ? String(r.last_visit) : null,
-    dues: Number(balances.get(Number(r.id))?.net ?? 0n),
+    // Branch logins: what is still unpaid on their own branches' bills only.
+    dues: wholeGroup ? Number(balances.get(Number(r.id))?.net ?? 0n) : Math.max(0, Number(r.billed_paise) - Number(r.paid_paise)),
   }));
   // dues > 0: they owe us (after setting off); dues < 0: we owe them.
   const shown = view === "dues" ? customers.filter(c => c.dues > 0) : customers;

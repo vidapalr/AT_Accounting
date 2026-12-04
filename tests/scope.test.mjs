@@ -18,3 +18,17 @@ test("a manager is limited to their own division", () => {
   assert.equal(canUseDivision(mgr, null), false);
   assert.equal(canUseDivision(mgr, undefined), false);
 });
+
+test("records with no branch: own or a customer who bought at my branch; requests: mine or my branch's people", async () => {
+  const { customerScopeSql, requesterScopeSql } = await import("../src/lib/scope.ts");
+  const owner = { id: 1, legal_business_id: 1, role: "GROUP_OWNER" };
+  assert.deepEqual(customerScopeSql(owner, "customer_id", "created_by"), { sql: "", params: [] });
+  assert.deepEqual(requesterScopeSql(owner, "r.requested_by"), { sql: "", params: [] });
+  const esha = { id: 4, legal_business_id: 1, role: "DIVISION_MANAGER", scope: { all: false, divisions: [], branches: [{ id: 31, divisionId: 1 }] } };
+  const c = customerScopeSql(esha, "customer_id", "created_by");
+  assert.match(c.sql, /created_by = \? OR EXISTS/);
+  assert.deepEqual(c.params, [4, 1, 31]);
+  const r = requesterScopeSql(esha, "r.requested_by");
+  assert.match(r.sql, /r.requested_by = \? OR EXISTS \(SELECT 1 FROM acct_user_scopes/);
+  assert.deepEqual(r.params, [4, 31]);
+});

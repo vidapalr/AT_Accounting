@@ -15,7 +15,7 @@ test("cashier gets sales and returns only", () => {
   for (const p of ["/dashboard", "/accounting/reports", "/accounting/purchases", "/accounting/expenses", "/users", "/accounting/journals"]) {
     assert.equal(canOpenPath("CASHIER", p), false, p);
   }
-  assert.equal(homePath("CASHIER"), "/accounting/sales");
+  assert.equal(homePath("CASHIER"), "/home"); // staff start on their own home page
 });
 
 test("accountant gets operations and reports but nothing that posts or sets up", () => {
@@ -50,7 +50,9 @@ test("lender cannot open anything yet; investor sees only their own page; manage
   for (const p of ["/dashboard", "/accounting/reports", "/accounting/purchases", "/accounting/journals", "/accounting/investor-shares", "/accounting/bank-accounts", "/users", "/accounting/both-sides", "/accounting/backup"]) {
     assert.equal(canOpenPath("DIVISION_MANAGER", p), false, p);
   }
-  assert.equal(homePath("DIVISION_MANAGER"), "/accounting/sales");
+  assert.equal(homePath("DIVISION_MANAGER"), "/home");
+  assert.equal(canOpenPath("DIVISION_MANAGER", "/home"), true);
+  assert.equal(canOpenPath("INVESTOR", "/home"), false);
   assert.deepEqual(ASSIGNABLE_ROLES, ["ACCOUNTANT", "CASHIER", "DIVISION_MANAGER", "AUDITOR", "INVESTOR"]);
 });
 
@@ -101,8 +103,8 @@ test("own access part by part: hidden, see only, see and change (tracker 1.22)",
   assert.equal(canAccess(who, "returns"), false); // the cashier's role has returns, but own access says hidden
   assert.equal(canOpenPath(who, "/accounting/stock"), false);
   assert.equal(canOpenPath(who, "/accounting/customers/4"), true);
-  assert.equal(homePath(who), "/accounting/sales");
-  assert.equal(homePath({ role: "CASHIER", access: { customers: "VIEW" } }), "/accounting/customers");
+  assert.equal(homePath(who), "/home");
+  assert.equal(homePath({ role: "CASHIER", access: { customers: "VIEW" } }), "/home");
   // no own access: the role's usual access, and the role string still works as before
   assert.equal(canAccess({ role: "CASHIER", access: null }, "returns", "EDIT"), true);
   assert.equal(canAccess("CASHIER", "returns", "EDIT"), true);

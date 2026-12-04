@@ -59,26 +59,28 @@ export async function stickersFor(businessId: number, divisionId: number, wanted
 }
 
 /** Places of a division, for choosing whose stock to print stickers for. */
-export async function stickerPlaces(businessId: number, divisionId: number): Promise<Array<{ id: number; name: string }>> {
+export async function stickerPlaces(businessId: number, divisionId: number, placeScope: { sql: string; params: number[] } = { sql: "", params: [] }): Promise<Array<{ id: number; name: string }>> {
   const [rows] = await db.execute<Row[]>(
-    `SELECT id, location_name FROM acct_inventory_locations WHERE legal_business_id = ? AND division_id = ? AND status = 'ACTIVE' ORDER BY location_name`,
-    [businessId, divisionId]
+    `SELECT id, location_name FROM acct_inventory_locations WHERE legal_business_id = ? AND division_id = ? AND status = 'ACTIVE'${placeScope.sql} ORDER BY location_name`,
+    [businessId, divisionId, ...placeScope.params]
   );
   return rows.map((r) => ({ id: Number(r.id), name: String(r.location_name) }));
 }
 
-/** Items in stock now (at one place, or all places of the division), with how many pieces are there. */
-export async function stockForStickers(businessId: number, divisionId: number, locationId: number | null) {
+/** Items in stock now (at one place, or all the given places of the division), with how many pieces are there. */
+export async function stockForStickers(businessId: number, divisionId: number, locationId: number | null, onlyPlaces: number[] | null = null) {
+  if (!locationId && onlyPlaces && onlyPlaces.length === 0) return [];
+  const among = !locationId && onlyPlaces ? ` AND m.location_id IN (${onlyPlaces.map(() => "?").join(",")})` : "";
   const [rows] = await db.execute<Row[]>(
     `SELECT v.id, v.sku, v.size_label, v.color_name, p.product_name, SUM(m.quantity_change) AS qty
        FROM acct_stock_movements m
        JOIN acct_product_variants v ON v.id = m.variant_id AND v.legal_business_id = m.legal_business_id
        JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
-      WHERE m.legal_business_id = ? AND m.division_id = ? ${locationId ? "AND m.location_id = ?" : ""}
+      WHERE m.legal_business_id = ? AND m.division_id = ? ${locationId ? "AND m.location_id = ?" : ""}${among}
       GROUP BY v.id, v.sku, v.size_label, v.color_name, p.product_name
      HAVING SUM(m.quantity_change) > 0
       ORDER BY p.product_name, v.size_label, v.color_name LIMIT 500`,
-    locationId ? [businessId, divisionId, locationId] : [businessId, divisionId]
+    locationId ? [businessId, divisionId, locationId] : [businessId, divisionId, ...(among ? onlyPlaces! : [])]
   );
   return rows.map((r) => ({
     variantId: Number(r.id), name: String(r.product_name), detail: [r.size_label, r.color_name].filter(Boolean).join(" / "),

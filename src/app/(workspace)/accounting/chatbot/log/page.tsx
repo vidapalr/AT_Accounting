@@ -7,6 +7,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { canAccess } from "@/lib/access";
+import { scopeOf, scopeSql } from "@/lib/scope";
 import { checkWaConnection } from "@/lib/bot/wa-connection";
 import { subscribeWabaAction } from "@/lib/bot/wa-connection-actions";
 import { explainWhatsAppError, maskPhone, stuckHint } from "@/lib/bot/wa-errors";
@@ -29,6 +30,9 @@ async function Content({ searchParams }: Props) {
   const host = (await headers()).get("host") ?? "your-site";
   const biz = user.legal_business_id;
   const entries: Entry[] = [];
+  // A branch login sees only its own branches' bills; new-stock messages go to the whole customer list, so only group-wide logins see them.
+  const mine = scopeSql(user, "s.division_id", "s.branch_id");
+  const wholeGroup = scopeOf(user).all;
 
   try {
     const [bills] = await db.execute<Row[]>(
@@ -36,8 +40,8 @@ async function Content({ searchParams }: Props) {
               s.invoice_no, JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.waId')) AS wa_id, JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.to')) AS sent_to,
               JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.template')) AS tpl, JSON_EXTRACT(e.details_json, '$.ok') AS ok,
               JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.reason')) AS reason, JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.code')) AS code
-         FROM acct_audit_events e LEFT JOIN acct_sales_headers s ON s.id = e.subject_id AND s.legal_business_id = e.legal_business_id
-        WHERE e.legal_business_id = ? AND e.action = 'BILL_AUTO_SEND' ORDER BY e.id DESC LIMIT 60`, [biz]);
+         FROM acct_audit_events e ${wholeGroup ? "LEFT " : ""}JOIN acct_sales_headers s ON s.id = e.subject_id AND s.legal_business_id = e.legal_business_id
+        WHERE e.legal_business_id = ? AND e.action = 'BILL_AUTO_SEND'${mine.sql} ORDER BY e.id DESC LIMIT 60`, [biz, ...mine.params]);
     for (const b of bills) {
       const waId = b.wa_id && b.wa_id !== "null" ? String(b.wa_id) : null;
       entries.push({
@@ -48,7 +52,7 @@ async function Content({ searchParams }: Props) {
     }
   } catch { /* audit table columns differ or empty */ }
 
-  try {
+  if (wholeGroup) try {
     const [recs] = await db.execute<Row[]>(
       `SELECT DATE_FORMAT(DATE_ADD(r.sent_at, INTERVAL ${IST_MIN} MINUTE), '%d %b %H:%i') AS at, UNIX_TIMESTAMP(r.sent_at) * 1000 AS ms,
               b.product_label, r.phone, r.wa_message_id, r.status, r.error_reason
