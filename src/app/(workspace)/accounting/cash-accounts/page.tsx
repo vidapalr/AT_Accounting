@@ -10,10 +10,12 @@ import {
   createCashAccountAction,
 } from "@/lib/cash-account-actions";
 import { getBrand } from "@/lib/brand";
+import { unlinkedAssetAccounts } from "@/lib/cash-drawers";
 
 type Props = {
   searchParams: Promise<{
     result?: string;
+    why?: string;
   }>;
 };
 
@@ -44,9 +46,8 @@ interface Branch extends RowDataPacket {
 }
 
 const messages: Record<string, string> = {
-  created: "Cash account and ledger created.",
-  duplicate: "Cash code or GL code already exists.",
-  invalid: "Review the cash-account details.",
+  created: "Cash drawer added, with its own ledger account.",
+  invalid: "Check the details: a name of at least 3 letters, and a branch for shop or petty cash (owner-held cash is group level).",
   "invalid-dimension":
     "The selected Division or Branch is invalid.",
   "not-found": "Legal business was not found.",
@@ -126,10 +127,12 @@ async function CashAccountsContent({
       [businessId]
     ),
   ]);
+  const freeAccounts = await unlinkedAssetAccounts(db, businessId);
+  const divisionName = new Map(divisions.map((d) => [Number(d.id), d.name]));
 
   return (
     <main className={accountingStyles.page}>
-      <h1>Cash Account Management</h1>
+      <h1>Cash drawers</h1>
 
       <p>
         Register physical cash locations and their
@@ -142,7 +145,7 @@ async function CashAccountsContent({
 
       {query.result && (
         <p role="status">
-          {messages[query.result] ??
+          {query.result === "problem" && query.why ? query.why.slice(0, 300) : messages[query.result] ??
             "Unable to process the request."}
         </p>
       )}
@@ -155,12 +158,10 @@ async function CashAccountsContent({
           marginTop: 22,
         }}
       >
-        <h2>Create Cash Account</h2>
+        <h2>Add a cash drawer</h2>
 
         <p>
-          A dedicated cash ledger will be created
-          automatically. No opening balance will
-          be entered at this stage.
+          Its own ledger account is made automatically. No opening balance is entered here.
         </p>
 
         <form
@@ -174,10 +175,10 @@ async function CashAccountsContent({
         >
 
           <label style={fieldStyle}>
-            Cash Account Name
+            Name
             <input
               name="cash_name"
-              placeholder="Main shop cash"
+              placeholder="Srujana boutique petty cash"
               maxLength={150}
               required
               style={inputStyle}
@@ -185,94 +186,43 @@ async function CashAccountsContent({
           </label>
 
           <label style={fieldStyle}>
-            GL Account Code
-            <input
-              name="gl_account_code"
-              placeholder="1001"
-              maxLength={6}
-              required
-              style={inputStyle}
-            />
-          </label>
-
-          <label style={fieldStyle}>
-            Cash Type
-            <select
-              name="cash_type"
-              defaultValue="SHOP_CASH"
-              style={inputStyle}
-              required
-            >
-              <option value="SHOP_CASH">
-                Shop Cash
-              </option>
-              <option value="PETTY_CASH">
-                Petty Cash
-              </option>
-              <option value="OWNER_HELD">
-                Owner-held Business Cash
-              </option>
-              <option value="OTHER">
-                Other Business Cash
-              </option>
+            Kind of cash
+            <select name="cash_type" defaultValue="SHOP_CASH" style={inputStyle} required>
+              <option value="SHOP_CASH">Shop cash drawer</option>
+              <option value="PETTY_CASH">Petty cash</option>
+              <option value="OWNER_HELD">Cash the owner holds</option>
+              <option value="OTHER">Other business cash</option>
             </select>
           </label>
 
           <label style={fieldStyle}>
-            Division
-            <select
-              name="division_id"
-              defaultValue=""
-              style={inputStyle}
-            >
-              <option value="">
-                Group Level
-              </option>
-
-              {divisions.map((division) => (
-                <option
-                  key={division.id}
-                  value={division.id}
-                >
-                  {division.code}
-                  {" — "}
-                  {division.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label style={fieldStyle}>
-            Branch
-            <select
-              name="branch_id"
-              defaultValue=""
-              style={inputStyle}
-            >
-              <option value="">
-                Not Applicable
-              </option>
-
+            Where
+            <select name="where" defaultValue={branches[0] ? `branch:${branches[0].id}` : "group"} style={inputStyle} required>
               {branches.map((branch) => (
-                <option
-                  key={branch.id}
-                  value={branch.id}
-                >
-                  {branch.branch_code}
-                  {" — "}
-                  {branch.branch_name}
+                <option key={branch.id} value={`branch:${branch.id}`}>
+                  {branch.branch_name} ({divisionName.get(Number(branch.division_id)) ?? "division"})
                 </option>
+              ))}
+              <option value="group">Group level (not a branch)</option>
+            </select>
+          </label>
+
+          <label style={fieldStyle}>
+            Ledger account
+            <select name="ledger" defaultValue="new" style={inputStyle}>
+              <option value="new">Make one automatically</option>
+              {freeAccounts.map((a) => (
+                <option key={a.id} value={a.id}>Use {a.code} — {a.name}</option>
               ))}
             </select>
           </label>
 
           <label style={fieldStyle}>
-            Cash Custodian
+            Who looks after it (optional)
             <input
               name="custodian_name"
               maxLength={150}
-              required
-              placeholder="Person responsible for the cash"
+              placeholder="Shop staff"
               style={inputStyle}
             />
           </label>
@@ -292,16 +242,14 @@ async function CashAccountsContent({
               type="submit"
               style={{ padding: "12px 20px" }}
             >
-              Save Cash Account
+              Add cash drawer
             </button>
           </div>
         </form>
 
         <p>
-          For Shop Cash and Petty Cash, select
-          both the Division and Branch. For
-          Owner-held Business Cash, leave both
-          fields at Group level.
+          Codes are made automatically. Every new branch gets its shop cash drawer by itself; use this for petty
+          cash or an extra drawer. If you already made a ledger account by hand for a drawer, choose it under Ledger account.
         </p>
       </section>
 
@@ -393,7 +341,7 @@ export default function CashAccountsPage(
     <Suspense
       fallback={
         <main style={{ padding: 24 }}>
-          <h1>Cash Account Management</h1>
+          <h1>Cash drawers</h1>
           <p>Loading cash accounts…</p>
         </main>
       }

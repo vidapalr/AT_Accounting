@@ -1,12 +1,14 @@
 
 "use server";
 
+import { branchDocCode, divisionDocCode, lettersInCode } from "@/lib/doc-numbers";
+import { ensureBranchCashDrawer } from "@/lib/cash-drawers";
+import { divisionBranchLetters } from "@/lib/readable-codes";
 import { ensureBranchShopPlace } from "@/lib/branch-places";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
-import { nextCode } from "@/lib/codes";
 import { requireGroupOwner } from "@/lib/auth";
 
 interface BranchRow extends RowDataPacket {
@@ -90,14 +92,9 @@ export async function createBranchAction(form: FormData) {
   const businessId = user.legal_business_id;
 
   const divisionText = read(form, "division_id");
-  const branchCode = await nextCode(db, { table: "acct_branches", column: "branch_code", prefix: "BR-", width: 3, where: "legal_business_id = ?", params: [businessId] });
   const data = validateInput(form);
 
-  if (
-    !validId(divisionText) ||
-    !/^[A-Z][A-Z0-9_-]{1,31}$/.test(branchCode) ||
-    !data
-  ) {
+  if (!validId(divisionText) || !data) {
     redirect("/branches?result=invalid");
   }
 
@@ -118,6 +115,18 @@ export async function createBranchAction(form: FormData) {
        FOR UPDATE`,
       [divisionId, businessId]
     );
+
+    // Readable code: division letters and branch letters from the name ("AT-SB"), unique in the division.
+    let branchCode = "";
+    if (divisions.length > 0) {
+      const [siblings] = await connection.execute<RowDataPacket[]>(
+        `SELECT id, branch_code, branch_name FROM acct_branches WHERE legal_business_id = ? AND division_id = ?`, [businessId, divisionId]);
+      const letters = divisionBranchLetters([
+        ...siblings.map((r) => ({ id: Number(r.id), name: String(r.branch_name), saved: lettersInCode(String(r.branch_code)) })),
+        { id: Number.MAX_SAFE_INTEGER, name: data.branchName },
+      ]).get(Number.MAX_SAFE_INTEGER)!;
+      branchCode = `${await divisionDocCode(connection, businessId, divisionId)}-${letters}`;
+    }
 
     if (divisions.length === 0) {
       outcome = "invalid-division";
@@ -169,6 +178,8 @@ export async function createBranchAction(form: FormData) {
 
         // Its shop-floor stock place, so it can bill and receive stock straight away.
         await ensureBranchShopPlace(connection, { businessId, divisionId, branchId: result.insertId, branchName: data.branchName, userId: user.id });
+        // And its shop cash drawer, so it can take cash and close the day.
+        await ensureBranchCashDrawer(connection, { businessId, divisionId, branchId: result.insertId, branchName: data.branchName, userId: user.id });
 
         await connection.execute(
           `INSERT INTO acct_audit_events
@@ -367,5 +378,47 @@ export async function updateBranchAction(form: FormData) {
     revalidatePath("/branches");
   }
 
+  redirect(`/branches?result=${outcome}`);
+}
+
+/**
+ * Finish a branch's set-up (owner, 4 Dec 2026): its stock place, its shop cash drawer, and a readable code
+ * ("AT-SB", the same letters its bills use). Safe to press again; does nothing that is already there.
+ */
+export async function completeBranchSetupAction(form: FormData) {
+  const user = await requireGroupOwner();
+  const businessId = user.legal_business_id;
+  const only = read(form, "branch_id");
+  const connection = await db.getConnection();
+  let outcome = "setup-failed";
+  try {
+    await connection.beginTransaction();
+    await connection.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    const [branches] = await connection.execute<RowDataPacket[]>(
+      `SELECT id, division_id, branch_code, branch_name FROM acct_branches WHERE legal_business_id = ? AND status = 'ACTIVE'${validId(only) ? " AND id = ?" : ""} ORDER BY id`,
+      validId(only) ? [businessId, Number(only)] : [businessId]);
+    for (const b of branches) {
+      const p = { businessId, divisionId: Number(b.division_id), branchId: Number(b.id), branchName: String(b.branch_name), userId: user.id };
+      if (!lettersInCode(String(b.branch_code))) {
+        // Letters first (from the name, unique in the division), so the drawer code uses them too.
+        const letters = await branchDocCode(connection, businessId, p.divisionId, p.branchId);
+        const code = `${await divisionDocCode(connection, businessId, p.divisionId)}-${letters}`;
+        await connection.execute(`UPDATE acct_branches SET branch_code = ? WHERE id = ? AND legal_business_id = ?`, [code, p.branchId, businessId]);
+      }
+      await ensureBranchShopPlace(connection, p);
+      await ensureBranchCashDrawer(connection, p);
+    }
+    await connection.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'BRANCH_SETUP_COMPLETED', 'BRANCH', ?, ?)`,
+      [businessId, user.id, validId(only) ? Number(only) : 0, JSON.stringify({ branches: branches.map((b) => Number(b.id)) })]);
+    await connection.commit();
+    outcome = "setup-done";
+  } catch (e) {
+    await connection.rollback().catch(() => {});
+    console.error("Branch set-up failed:", e);
+  } finally {
+    connection.release();
+  }
+  revalidatePath("/branches");
   redirect(`/branches?result=${outcome}`);
 }

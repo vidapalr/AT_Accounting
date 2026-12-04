@@ -64,7 +64,9 @@ async function CashClosingContent({ searchParams }: Props) {
       [businessId]
     );
   } catch { /* before migration 076 */ }
-  let body: React.ReactNode = <p>There is no cash drawer set up yet.</p>;
+  let body: React.ReactNode = user.role === "GROUP_OWNER"
+    ? <p>There is no cash drawer for this branch yet. Open <Link href="/branches">Branches</Link> and press Finish set-up: it adds a shop cash drawer for every branch that has none.</p>
+    : <p>There is no cash drawer for your branch yet. Ask the owner to open Branches and press Finish set-up.</p>;
   if (account) {
     const prev = await previousClosing(db, businessId, accountId, date);
     const lines = await loadCashMovements(db, businessId, accountId, prev ? prev.date : dayBefore(date), date, prev ? prev.since : null);

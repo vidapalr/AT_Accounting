@@ -29,3 +29,20 @@ test("readable SKUs from name, size, colour and supplier", () => {
   assert.equal(R.namePart("Grid Test Sandal Two"), "GRIDTESSANTW");
   assert.notEqual(R.namePart("Grid Test Sandal"), R.namePart("Grid Test Sandal Two"));
 });
+
+test("branch letters come from the name, oldest branch keeps its letters", async () => {
+  const { branchLetters, divisionBranchLetters, freeCashCode } = await import("../src/lib/readable-codes.ts");
+  assert.equal(branchLetters("Srujana boutique"), "SB");
+  assert.equal(branchLetters("Iland Villa, Prasanth Nagar, Kapra"), "IV");
+  assert.equal(branchLetters("Kapra"), "KA");
+  assert.equal(branchLetters("Sri Balaji", ["SB"]), "SR"); // first two letters when the initials are taken
+  assert.equal(branchLetters("", []), "BR");
+  const m = divisionBranchLetters([{ id: 2, name: "Srujana Boutique" }, { id: 1, name: "Sai Baba" }]);
+  assert.equal(m.get(1), "SB");
+  assert.notEqual(m.get(2), "SB");
+  const saved = divisionBranchLetters([{ id: 1, name: "Sai Baba" }, { id: 2, name: "Srujana Boutique", saved: "SB" }]);
+  assert.equal(saved.get(2), "SB");
+  assert.notEqual(saved.get(1), "SB");
+  assert.equal(freeCashCode(["1001", "1511"]), "1002");
+  assert.equal(freeCashCode([]), "1001");
+});

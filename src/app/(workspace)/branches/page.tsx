@@ -1,12 +1,16 @@
 
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { requireGroupOwner } from "@/lib/auth";
 import { getDivisions } from "@/lib/business-master";
 import { getBranches } from "@/lib/branch-master";
 import {
+  completeBranchSetupAction,
   createBranchAction,
   updateBranchAction,
 } from "@/lib/branch-actions";
+import { db } from "@/lib/db";
+import type { RowDataPacket } from "mysql2";
 
 import styles from "../funding/funding.module.css";
 import { getBrand } from "@/lib/brand";
@@ -27,6 +31,8 @@ const messages: Record<string, string> = {
     "This branch has open funding agreements and cannot be deactivated.",
   "not-found": "Branch record not found.",
   failed: "Unable to save the branch.",
+  "setup-done": "Branch set-up finished: each branch has its stock place, its shop cash drawer and a readable code.",
+  "setup-failed": "Branch set-up could not be finished. Nothing was changed. Try again.",
 };
 
 export default function BranchesPage({
@@ -46,6 +52,7 @@ export default function BranchesPage({
 async function BranchesContent({
   searchParams,
 }: PageProps) {
+  await connection();
   const user = await requireGroupOwner();
   const brand = await getBrand();
 
@@ -55,6 +62,16 @@ async function BranchesContent({
   ]);
 
   const params = await searchParams;
+
+  // What each branch still needs before it can sell: a stock place and a shop cash drawer.
+  const [ready] = await db.execute<RowDataPacket[]>(
+    `SELECT b.id,
+            EXISTS (SELECT 1 FROM acct_inventory_locations l WHERE l.legal_business_id = b.legal_business_id AND l.branch_id = b.id AND l.location_type = 'RETAIL' AND l.status = 'ACTIVE') AS place,
+            EXISTS (SELECT 1 FROM acct_cash_accounts c WHERE c.legal_business_id = b.legal_business_id AND c.branch_id = b.id AND c.cash_type = 'SHOP_CASH' AND c.status = 'ACTIVE') AS drawer
+       FROM acct_branches b WHERE b.legal_business_id = ?`, [user.legal_business_id]);
+  const setup = new Map(ready.map((r) => [Number(r.id), { place: Boolean(Number(r.place)), drawer: Boolean(Number(r.drawer)) }]));
+  const readable = (code: string) => /^[A-Z]{2,4}-[A-Z]{2,4}$/.test(code);
+  const needsSetup = branches.filter((b) => b.status === "ACTIVE" && (!setup.get(b.id)?.place || !setup.get(b.id)?.drawer || !readable(b.branch_code)));
 
   const message = params.result
     ? messages[params.result]
@@ -194,6 +211,27 @@ async function BranchesContent({
         )}
       </section>
 
+      {needsSetup.length > 0 && (
+        <section className={styles.card}>
+          <h2>Finish branch set-up</h2>
+          <ul className={styles.note}>
+            {needsSetup.map((b) => (
+              <li key={b.id}>
+                <strong>{b.branch_name}</strong> needs {[
+                  !setup.get(b.id)?.place ? "a stock place" : null,
+                  !setup.get(b.id)?.drawer ? "a shop cash drawer (to take cash and close the day)" : null,
+                  !readable(b.branch_code) ? `a readable code instead of ${b.branch_code} (the letters its bill numbers use)` : null,
+                ].filter(Boolean).join(", ")}
+              </li>
+            ))}
+          </ul>
+          <p className={styles.note}>One press does it all; nothing already there is changed.</p>
+          <form action={completeBranchSetupAction}>
+            <button type="submit">Finish set-up for {needsSetup.length === 1 ? needsSetup[0].branch_name : `all ${needsSetup.length} branches`}</button>
+          </form>
+        </section>
+      )}
+
       <section className={styles.card}>
         <h2>Branch Register</h2>
 
@@ -201,11 +239,12 @@ async function BranchesContent({
           <table className={styles.table}>
             <thead>
               <tr>
-                <th>Branch Code</th>
+                <th>Code</th>
                 <th>Branch</th>
                 <th>Division</th>
                 <th>Location</th>
                 <th>Funding Agreements</th>
+                <th>Ready to sell</th>
                 <th>Status</th>
                 <th>Action</th>
               </tr>
@@ -241,6 +280,12 @@ async function BranchesContent({
                     <small>
                       {branch.open_agreement_count} open
                     </small>
+                  </td>
+
+                  <td>
+                    {setup.get(branch.id)?.place && setup.get(branch.id)?.drawer ? "Yes" : (
+                      <small>Missing: {[!setup.get(branch.id)?.place ? "stock place" : null, !setup.get(branch.id)?.drawer ? "cash drawer" : null].filter(Boolean).join(", ")}</small>
+                    )}
                   </td>
 
                   <td>

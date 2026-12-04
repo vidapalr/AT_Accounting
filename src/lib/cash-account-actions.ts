@@ -1,301 +1,71 @@
-
 "use server";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type {
-  ResultSetHeader,
-  RowDataPacket,
-} from "mysql2";
+import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { nextCode } from "@/lib/codes";
 import { requireGroupOwner } from "@/lib/auth";
+import { createCashDrawer, DrawerError, type CashType } from "@/lib/cash-drawers";
 
 const PAGE = "/accounting/cash-accounts";
+const TYPES = new Set<CashType>(["SHOP_CASH", "PETTY_CASH", "OWNER_HELD", "OTHER"]);
 
-type CashType =
-  | "SHOP_CASH"
-  | "PETTY_CASH"
-  | "OWNER_HELD"
-  | "OTHER";
+const field = (form: FormData, key: string) => {
+  const v = form.get(key);
+  return typeof v === "string" ? v.trim() : "";
+};
 
-function field(form: FormData, key: string): string {
-  const input = form.get(key);
-  return typeof input === "string"
-    ? input.trim()
-    : "";
-}
-
-function parseOptionalId(
-  input: string
-): number | null | undefined {
-  if (input === "") return null;
-
-  if (!/^[1-9]\d*$/.test(input)) {
-    return undefined;
-  }
-
-  const id = Number(input);
-
-  return Number.isSafeInteger(id)
-    ? id
-    : undefined;
-}
-
-const types = new Set<CashType>([
-  "SHOP_CASH",
-  "PETTY_CASH",
-  "OWNER_HELD",
-  "OTHER",
-]);
-
-export async function createCashAccountAction(
-  form: FormData
-) {
+/**
+ * Add a cash drawer. Codes are automatic (owner's rule): the drawer code and its ledger code are made by the app, or
+ * an unused asset account made by hand can be linked. "Where" is one choice: a branch (its division follows) or group.
+ */
+export async function createCashAccountAction(form: FormData) {
   const user = await requireGroupOwner();
   const businessId = user.legal_business_id;
-
-  const cashCode = await nextCode(db, { table: "acct_cash_accounts", column: "cash_code", prefix: "CASH-", width: 3, where: "legal_business_id = ?", params: [businessId] });
-
-  const cashName = field(form, "cash_name");
-  const cashType = field(form, "cash_type") as CashType;
-  const glCode = field(form, "gl_account_code");
+  const name = field(form, "cash_name");
+  const type = field(form, "cash_type") as CashType;
+  const where = field(form, "where"); // "group" or "branch:<id>"
   const custodian = field(form, "custodian_name");
   const notes = field(form, "notes");
+  const ledger = field(form, "ledger"); // "new" or an account id
+  const branchId = /^branch:[1-9]\d*$/.test(where) ? Number(where.slice(7)) : null;
+  const useAccountId = /^[1-9]\d*$/.test(ledger) ? Number(ledger) : null;
 
-  const divisionId = parseOptionalId(
-    field(form, "division_id")
-  );
-
-  const branchId = parseOptionalId(
-    field(form, "branch_id")
-  );
-
-  const valid =
-    /^[A-Z0-9_-]{2,32}$/.test(cashCode) &&
-    cashName.length >= 3 &&
-    cashName.length <= 150 &&
-    types.has(cashType) &&
-    /^1\d{3,5}$/.test(glCode) &&
-    custodian.length >= 3 &&
-    custodian.length <= 150 &&
-    notes.length <= 1000 &&
-    divisionId !== undefined &&
-    branchId !== undefined &&
-    (branchId === null || divisionId !== null) &&
-    (
-      !["SHOP_CASH", "PETTY_CASH"].includes(cashType) ||
-      (divisionId !== null && branchId !== null)
-    ) &&
-    (
-      cashType !== "OWNER_HELD" ||
-      (divisionId === null && branchId === null)
-    );
-
-  if (!valid) {
+  if (name.length < 3 || name.length > 150 || !TYPES.has(type) || (where !== "group" && branchId === null) || custodian.length > 150 || notes.length > 1000
+      || (["SHOP_CASH", "PETTY_CASH"].includes(type) && branchId === null) || (type === "OWNER_HELD" && branchId !== null)) {
     redirect(`${PAGE}?result=invalid`);
   }
 
   const conn = await db.getConnection();
   let result = "failed";
-
+  let why = "";
   try {
     await conn.beginTransaction();
-
-    // Serialize setup operations for this legal business.
-    const [business] =
-      await conn.execute<RowDataPacket[]>(
-        `SELECT id
-         FROM acct_legal_businesses
-         WHERE id = ?
-         FOR UPDATE`,
-        [businessId]
-      );
-
-    if (business.length !== 1) {
-      result = "not-found";
-    } else {
-      const [existing] =
-        await conn.execute<RowDataPacket[]>(
-          `SELECT id
-           FROM acct_chart_of_accounts
-           WHERE legal_business_id = ?
-             AND account_code = ?
-           LIMIT 1`,
-          [businessId, glCode]
-        );
-
-      const [existingCash] =
-        await conn.execute<RowDataPacket[]>(
-          `SELECT id
-           FROM acct_cash_accounts
-           WHERE legal_business_id = ?
-             AND cash_code = ?
-           LIMIT 1`,
-          [businessId, cashCode]
-        );
-
-      if (existing.length || existingCash.length) {
-        result = "duplicate";
-      } else {
-        if (divisionId !== null) {
-          const [division] =
-            await conn.execute<RowDataPacket[]>(
-              `SELECT id
-               FROM acct_divisions
-               WHERE id = ?
-                 AND legal_business_id = ?
-               LIMIT 1`,
-              [divisionId, businessId]
-            );
-
-          if (division.length !== 1) {
-            result = "invalid-dimension";
-          }
-        }
-
-        if (
-          result !== "invalid-dimension" &&
-          branchId !== null
-        ) {
-          const [branch] =
-            await conn.execute<RowDataPacket[]>(
-              `SELECT id
-               FROM acct_branches
-               WHERE id = ?
-                 AND division_id = ?
-                 AND legal_business_id = ?
-                 AND status = 'ACTIVE'
-               LIMIT 1`,
-              [branchId, divisionId, businessId]
-            );
-
-          if (branch.length !== 1) {
-            result = "invalid-dimension";
-          }
-        }
-
-        if (result !== "invalid-dimension") {
-          const [glInserted] =
-            await conn.execute<ResultSetHeader>(
-              `INSERT INTO acct_chart_of_accounts
-               (
-                 legal_business_id,
-                 account_code,
-                 account_name,
-                 account_type,
-                 account_subtype,
-                 normal_balance,
-                 parent_account_id,
-                 is_posting_account,
-                 is_system_account,
-                 requires_division,
-                 requires_branch,
-                 status,
-                 description,
-                 created_by
-               )
-               VALUES (
-                 ?, ?, ?,
-                 'ASSET', 'CASH', 'DEBIT',
-                 NULL, 1, 1,
-                 ?, ?, 'ACTIVE', ?, ?
-               )`,
-              [
-                businessId,
-                glCode,
-                cashName,
-                divisionId !== null ? 1 : 0,
-                branchId !== null ? 1 : 0,
-                `Physical business cash: ${cashCode}`,
-                user.id,
-              ]
-            );
-
-          const [cashInserted] =
-            await conn.execute<ResultSetHeader>(
-              `INSERT INTO acct_cash_accounts
-               (
-                 legal_business_id,
-                 cash_code,
-                 cash_name,
-                 cash_type,
-                 division_id,
-                 branch_id,
-                 custodian_name,
-                 gl_account_id,
-                 status,
-                 notes,
-                 created_by
-               )
-               VALUES (
-                 ?, ?, ?, ?, ?, ?, ?, ?,
-                 'ACTIVE', ?, ?
-               )`,
-              [
-                businessId,
-                cashCode,
-                cashName,
-                cashType,
-                divisionId,
-                branchId,
-                custodian,
-                glInserted.insertId,
-                notes || null,
-                user.id,
-              ]
-            );
-
-          await conn.execute(
-            `INSERT INTO acct_audit_events
-             (
-               legal_business_id,
-               actor_user_id,
-               action,
-               subject_type,
-               subject_id,
-               details_json
-             )
-             VALUES (?, ?, ?, ?, ?, ?)`,
-            [
-              businessId,
-              user.id,
-              "CASH_ACCOUNT_CREATED",
-              "CASH_ACCOUNT",
-              cashInserted.insertId,
-              JSON.stringify({
-                cash_code: cashCode,
-                cash_type: cashType,
-                gl_account_id: glInserted.insertId,
-                gl_account_code: glCode,
-                division_id: divisionId,
-                branch_id: branchId,
-              }),
-            ]
-          );
-
-          await conn.commit();
-          result = "created";
-        }
-      }
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    let divisionId: number | null = null;
+    if (branchId !== null) {
+      const [b] = await conn.execute<RowDataPacket[]>(`SELECT division_id FROM acct_branches WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`, [branchId, businessId]);
+      if (!b[0]) throw new DrawerError("That branch is not active.");
+      divisionId = Number(b[0].division_id);
     }
-
-    if (result !== "created") {
-      await conn.rollback();
-    }
-  } catch {
+    await createCashDrawer(conn, { businessId, userId: user.id, name, type, divisionId, branchId, custodian: custodian || "Shop staff", notes, useAccountId });
+    await conn.commit();
+    result = "created";
+  } catch (e) {
     await conn.rollback().catch(() => {});
-    console.error("Cash account creation failed");
-    result = "failed";
+    if (e instanceof DrawerError) {
+      result = "problem";
+      why = e.message;
+    } else {
+      console.error("Cash account creation failed:", e);
+    }
   } finally {
     conn.release();
   }
-
   if (result === "created") {
     revalidatePath(PAGE);
     revalidatePath("/accounting/chart-of-accounts");
   }
-
-  redirect(`${PAGE}?result=${result}`);
+  redirect(`${PAGE}?result=${result}${why ? `&why=${encodeURIComponent(why)}` : ""}`);
 }

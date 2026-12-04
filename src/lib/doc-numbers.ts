@@ -10,7 +10,7 @@ import type { Connection, Pool, PoolConnection, RowDataPacket } from "mysql2/pro
  * Migration 087 keeps the first company's existing numbers (AB_AT_...) running on.
  */
 
-import { PAPER_SUFFIX, paperBase, paperNumber, paperPattern, SERIAL_WIDTH, type PaperKind } from "./readable-codes.ts";
+import { divisionBranchLetters, PAPER_SUFFIX, paperBase, paperNumber, paperPattern, SERIAL_WIDTH, type PaperKind } from "./readable-codes.ts";
 
 type Queryable = Pool | PoolConnection | Connection;
 
@@ -59,15 +59,25 @@ export async function divisionDocCode(conn: Queryable, businessId: number, divis
   return twoLetters(String(rows[0].name));
 }
 
+/** A branch code made by the app ("AT-SB") carries the branch letters after the dash. */
+export function lettersInCode(code: string | null | undefined): string | null {
+  const m = /^[A-Z]{2,4}-([A-Z]{2,4})$/.exec(String(code ?? "").toUpperCase());
+  return m ? m[1] : null;
+}
+
+/**
+ * The branch's letters for paper numbers: from its readable code, else from its name, unique in the division
+ * (owner, 4 Dec 2026: old codes gave "AT" from "ATX-ILAND..." and "BR" for every new branch).
+ */
 export async function branchDocCode(conn: Queryable, businessId: number, divisionId: number, branchId: number): Promise<string> {
   const [rows] = await (conn as Pool).query<RowDataPacket[]>(
-    `SELECT branch_code FROM acct_branches WHERE legal_business_id = ? AND division_id = ? AND id = ? AND status = 'ACTIVE'`,
-    [businessId, divisionId, branchId]
+    `SELECT id, branch_code, branch_name, status FROM acct_branches WHERE legal_business_id = ? AND division_id = ?`,
+    [businessId, divisionId]
   );
-  if (!rows[0]) throw new DocNumberError("That branch is not available.");
-  const letters = String(rows[0].branch_code).toUpperCase().replace(/[^A-Z]/g, "");
-  if (letters.length < 2) throw new DocNumberError("The branch code needs two letters for numbering.");
-  return letters.slice(0, 2);
+  const me = rows.find((r) => Number(r.id) === branchId);
+  if (!me || me.status !== "ACTIVE") throw new DocNumberError("That branch is not available.");
+  const letters = divisionBranchLetters(rows.map((r) => ({ id: Number(r.id), name: String(r.branch_name), saved: lettersInCode(String(r.branch_code)) })));
+  return letters.get(branchId)!;
 }
 
 /** The number prefix for a paper, e.g. AB_AT_KA_SA (group level: AB_GP_HQ_EX). */
