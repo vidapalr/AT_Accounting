@@ -40,6 +40,8 @@ import ShareBillButton from "@/components/ShareBillButton";
 import { autoSendSettings } from "@/lib/wa-auto";
 import { normalizePhone } from "@/lib/whatsapp/core";
 import { scopeSql } from "@/lib/scope";
+import CashCounter from "@/components/accounting/CashCounter";
+import { changeBanks } from "@/lib/cash-handover-data";
 import { explainWhatsAppError } from "@/lib/bot/wa-errors";
 
 type Props = {
@@ -65,6 +67,7 @@ const PAY_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   "return-none": { ok: false, text: "This customer has no return value left to use." },
   "return-setup": { ok: false, text: "Returns are not fully set up yet (database file 044_exchange is missing). Nothing was saved." },
   "ok-credit": { ok: true, text: "Payment saved. The bill is settled and the extra money is kept as credit we owe this customer (see the customer's page)." },
+  "cash-notes": { ok: false, text: "The notes counted do not match the amount. Check the notes given, the change and any change paid by UPI. Nothing was saved." },
   "credit-setup": { ok: false, text: "Customer credit is not set up yet (database file 082_customer_credit is missing). Nothing was saved." },
   "not-posted": { ok: false, text: "Confirm the sale before taking payment." },
   "discount-ok": { ok: true, text: "Discount given. It counts as paid on this bill." },
@@ -340,6 +343,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
       ? Math.max(0, total - collected)
       : 0;
 
+  const changeBankList = await changeBanks(db, businessId);
   const [bankRows] = await db.execute<RowDataPacket[]>(
     `SELECT id, bank_name, account_number_last4
        FROM acct_bank_accounts
@@ -888,6 +892,16 @@ async function InvoiceDetails({ params, searchParams }: Props) {
               Reference (optional)
               <input name="reference" maxLength={150} placeholder="UPI ref, cheque no." style={{ width: "100%" }} />
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <CashCounter
+                direction="IN"
+                person="customer"
+                banks={changeBankList}
+                amountField="amount"
+                cashWhen={{ field: "account", prefix: "CASH:" }}
+                name="cash_notes"
+              />
+            </div>
             <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", justifyContent: "center" }}>
               Save payment
             </button>

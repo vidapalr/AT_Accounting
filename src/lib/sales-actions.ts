@@ -1,5 +1,7 @@
 
 "use server";
+import { checkHandover, parseHandover } from "@/lib/cash-handover";
+import { saveCashHandover } from "@/lib/cash-handover-data";
 import { parseHelper, parseSoldBy } from "@/lib/sold-by-rules";
 import { saveHelper, saveSoldBy, soldByIsValid } from "@/lib/sold-by";
 import { after } from "next/server";
@@ -55,6 +57,8 @@ type PaymentInput = {
   account: string;
   notes_in?: unknown;
   notes_out?: unknown;
+  /** Notes counted with CashCounter (change in notes or by UPI). */
+  cash_notes?: string;
 };
 
 const PAYMENT_METHODS = new Set([
@@ -211,6 +215,13 @@ export async function createSaleAction(
     payments.length > 10
   ) {
     errorRedirect("invalid-lines");
+  }
+  // Counted notes must add up to each cash payment (checked again when saved).
+  for (const p of payments) {
+    if (p && p.method === "CASH" && typeof p.cash_notes === "string" && p.cash_notes) {
+      const amt = BigInt(Math.round((Number(p.amount) || 0) * 100));
+      if (checkHandover(parseHandover(p.cash_notes), "IN", amt).kind === "ERROR") errorRedirect("cash-notes");
+    }
   }
 
   type PreparedLine = {
@@ -888,6 +899,14 @@ export async function createSaleAction(
             // Which notes came in and went back as change, for the day-end note count. Never blocks the bill.
             for (const payment of resolvedPayments) {
               if (payment.method !== "CASH" || !payment.cashAccountId) continue;
+              if (typeof payment.cash_notes === "string" && payment.cash_notes) {
+                await saveCashHandover(conn, {
+                  businessId, cashAccountId: payment.cashAccountId, date: saleDate, direction: "IN",
+                  amountPaise: BigInt(Math.round((Number(payment.amount) || 0) * 100)), json: payment.cash_notes,
+                  source: "SALE", sourceId: createdId, saleId: createdId, userId: user.id,
+                });
+                continue;
+              }
               const nin = cleanNotes(payment.notes_in);
               const nout = cleanNotes(payment.notes_out);
               if (notesValue(nin) === 0 && notesValue(nout) === 0) continue;

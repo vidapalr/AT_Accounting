@@ -103,6 +103,7 @@ export type SourceType =
   | "CUSTOMER_CREDIT_REFUND"
   | "OWNER_MONEY"
   | "CASH_TAKEN"
+  | "CHANGE_SETTLEMENT"
   | "FUNDING_RECEIPT"
   | "GST_PAYMENT";
 
@@ -426,6 +427,23 @@ export function cashTakenEntry(a: {
     debit(toAccount, amount, toDims, memo),
     credit(settlementAccount(a.cash), amount, lineDims(a.cash, a.dims), memo),
   ]);
+}
+
+/**
+ * Change settled by UPI or bank on a cash payment (owner, 4 Dec 2026): CASH_TO_BANK when the drawer gave more notes
+ * and the person sent the change to our bank; BANK_TO_CASH when the drawer kept a bigger note and the bank sent the
+ * change. Only money moving between our own drawer and bank: no profit or loss.
+ */
+export function changeSettlementEntry(a: {
+  id: number; date: string; amount: string; direction: "CASH_TO_BANK" | "BANK_TO_CASH"; dims: Dimensions; cash: Settlement; bank: Settlement; ref: string;
+}): JournalDraft {
+  const amount = parseMoney(a.amount);
+  const memo = a.direction === "CASH_TO_BANK" ? `Change sent back to the bank by UPI (${a.ref})` : `Change paid from the bank by UPI (${a.ref})`;
+  const cashLine = (fn: typeof debit) => fn(settlementAccount(a.cash), amount, lineDims(a.cash, a.dims), memo);
+  const bankLine = (fn: typeof debit) => fn(settlementAccount(a.bank), amount, lineDims(a.bank, a.dims), memo);
+  return makeDraft("CHANGE_SETTLEMENT", a.id, a.date, memo, a.direction === "CASH_TO_BANK"
+    ? [bankLine(debit), cashLine(credit)]
+    : [cashLine(debit), bankLine(credit)]);
 }
 
 /**

@@ -37,6 +37,7 @@ const messages: Record<string, string> = {
   "invalid-division": "The selected division is unavailable.",
   "invalid-branch": "The selected branch is unavailable.",
   failed: "Unable to save the expense. Check server logs.",
+  "cash-notes": "Not saved: the counted notes do not add up to the amount paid. Check the notes and the change (in notes or by UPI).",
   "sent-for-approval": "This is above your approval limit, so it was not posted. It has been sent for approval. Follow it on the Approvals page.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
 };

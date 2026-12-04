@@ -1,4 +1,5 @@
 
+import CashCounter from "@/components/accounting/CashCounter";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -191,6 +192,8 @@ async function Content({ params, searchParams }: Props) {
             : result === "already-in-books" ? "This cost is already in the books, so its branch cannot be changed here."
             : result === "recorded"
             ? "Payment recorded successfully."
+            : result === "cash-notes"
+            ? "Payment not saved: the counted notes do not add up to the amount. Check the notes and the change (in notes or by UPI)."
             : `Payment not saved: ${result}`}
         </p>
       )}
@@ -266,6 +269,7 @@ async function Content({ params, searchParams }: Props) {
               ))}
             </select>
           </label>
+          <CashCounter direction="OUT" banks={banks.filter(b => b.ownership_type === "BUSINESS").map(b => ({ id: Number(b.id), label: `${b.bank_name} ••${b.account_number_last4}` }))} amountField="amount" cashWhen={{ field: "account_id", prefix: "CASH:" }} name="cash_notes" />
 
           <label>
             Investor (only for Investor Cash)

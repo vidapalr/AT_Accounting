@@ -78,6 +78,7 @@ const messages: Record<string, string> = {
   "exchange-gone": "The exchange credit could not be found. Nothing was saved.",
   "serial-invalid": "A piece code was wrong or that piece is already sold. Pick a code from the list of pieces in stock and save again.",
   "sold-by-missing": "Choose who sold it (Sold by: the owner or a staff member) and save again.",
+  "cash-notes": "The counted notes do not add up to the cash amount. Check the notes and the change (in notes or by UPI), or clear the note counting.",
   "helper-invalid": "The helper must be another staff member working now, not the person who sold it. Choose again and save.",
   "rewards-invalid": "The points or coupon could not be used any more (already used, not enough points, or the discount was removed). Check them and save again.",
   "invalid-payment": "A payment on the screen was not filled in properly (method, account and amount). Nothing was changed.",

@@ -1,4 +1,6 @@
 import { Suspense } from "react";
+import CashCounter from "@/components/accounting/CashCounter";
+import { changeBanks } from "@/lib/cash-handover-data";
 import { scopeSql } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
@@ -24,6 +26,7 @@ async function SpendingContent({ searchParams }: Props) {
   const query = await searchParams;
 
   const drawerScope = scopeSql(user, "division_id", "branch_id");
+  const changeBankList = await changeBanks(db, businessId);
   const [drawers] = await db.execute<Row[]>(
     `SELECT id, cash_name FROM acct_cash_accounts
      WHERE legal_business_id = ? AND status = 'ACTIVE'${drawerScope.sql} ORDER BY cash_type, cash_name`,
@@ -85,6 +88,7 @@ async function SpendingContent({ searchParams }: Props) {
             {drawers.map((d) => <option key={String(d.id)} value={String(d.id)}>{d.cash_name}</option>)}
           </select>
         </label>
+        <CashCounter direction="OUT" banks={changeBankList} amountField="amount" name="cash_notes" />
         <SubmitButton label="Note this spending" />
         {user.role === "CASHIER" && (
           <p style={{ color: "#64748b", margin: 0 }}>Up to ₹{CASHIER_SPENDING_LIMIT.toLocaleString("en-IN")} at a time. For more, ask the owner.</p>

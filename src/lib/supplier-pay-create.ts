@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
@@ -227,9 +228,10 @@ export async function paySupplierCore(
         outcome = "duplicate-reference";
       } else {
         batchNo = "ATX-BATCH-" + randomBytes(6).toString("hex").toUpperCase();
+        let firstPaymentId = 0;
         for (const part of parts) {
           const paymentNo = "ATX-PAY-" + randomBytes(8).toString("hex").toUpperCase();
-          await conn.execute(
+          const [made] = await conn.execute(
             `INSERT INTO acct_purchase_payments (
                legal_business_id, division_id, purchase_id, payment_no, payment_date, amount,
                payment_method, payment_source, funding_treatment, source_bank_account_id,
@@ -244,6 +246,14 @@ export async function paySupplierCore(
               user.id, batchNo,
             ]
           );
+          if (!firstPaymentId) firstPaymentId = (made as { insertId: number }).insertId;
+        }
+        // Notes counted when paid from a cash drawer (change in notes or sent back by UPI), once for the whole payment.
+        if (cashId) {
+          await saveCashHandover(conn, {
+            businessId, cashAccountId: Number(cashId), date, direction: "OUT", amountPaise: amount!, json: field(form, "cash_notes"),
+            source: "SUPPLIER_PAYMENT", sourceId: firstPaymentId, userId: user.id,
+          });
         }
         if (ownerAccountId !== null) {
           await conn.execute(
@@ -266,7 +276,7 @@ export async function paySupplierCore(
   } catch (error) {
     await conn.rollback().catch(() => {});
     console.error("Supplier payment failed", error);
-    outcome = "failed";
+    outcome = error instanceof HandoverError ? "cash-notes" : "failed";
   } finally {
     conn.release();
   }

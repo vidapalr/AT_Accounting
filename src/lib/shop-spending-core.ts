@@ -1,4 +1,5 @@
 import "server-only";
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
@@ -10,7 +11,7 @@ import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
 export type ShopSpendUser = { id: number; legal_business_id: number; scope_division_id?: number | null; role?: string; scope?: WorkScope | null };
-export type ShopSpendInput = { kind: string; note: string; payee: string; amount: string; drawerId: number };
+export type ShopSpendInput = { kind: string; note: string; payee: string; amount: string; drawerId: number; cashNotes?: string };
 export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolean };
 
 /** Notes a cash payment from a shop drawer as a proper expense. Throws QuickExpenseError with a plain message. */
@@ -55,6 +56,15 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       branchId: drawers[0].branch_id === null ? null : Number(drawers[0].branch_id),
       pay: { source: "BUSINESS_CASH", accountId: input.drawerId, method: "CASH" },
     });
+    // Notes counted (change in notes or sent back by UPI).
+    if (input.cashNotes) {
+      try {
+        await saveCashHandover(conn, { businessId, cashAccountId: input.drawerId, date: todayIst(), direction: "OUT", amountPaise: BigInt(Math.round(Number(input.amount) * 100)), json: input.cashNotes, source: "EXPENSE", sourceId: saved.id, userId: user.id });
+      } catch (e) {
+        if (e instanceof HandoverError) throw new QuickExpenseError(e.message);
+        throw e;
+      }
+    }
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
        VALUES (?, ?, 'SHOP_SPENDING_NOTED', 'EXPENSE', ?, ?)`,

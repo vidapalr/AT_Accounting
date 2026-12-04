@@ -60,7 +60,7 @@ export async function recordShopSpendingAction(formData: FormData) {
   }
 
   try {
-    const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId });
+    const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId, cashNotes: text("cash_notes") });
     revalidatePath(PAGE);
     revalidatePath("/accounting/cash-closing");
     if (saved.duplicate) go("saved", "Already noted. Nothing was added twice.");

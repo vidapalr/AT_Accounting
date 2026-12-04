@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import CashCounter from "@/components/accounting/CashCounter";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -31,6 +32,7 @@ const MESSAGES: Record<string, string> = {
   "part-too-big": "One bill has more typed against it than is still due on it.",
   "duplicate-reference": "A payment with this reference was already saved for this supplier.",
   failed: "The payment could not be saved. Nothing was changed.",
+  "cash-notes": "Not saved: the counted notes do not add up to the amount. Check the notes and the change (in notes or by UPI).",
   "sent-for-approval": "This is above your approval limit, so it was not recorded. It has been sent for approval. Follow it on the Approvals page.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
 };
@@ -147,6 +149,9 @@ async function Content({ searchParams }: Props) {
           </label>
           <div style={{ marginTop: 12 }}>
             <PaidFromPicker options={options} agreements={agreements.map((a) => ({ id: Number(a.id), label: String(a.agreement_no), partyId: Number(a.party_id) }))} />
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <CashCounter direction="OUT" person="supplier" banks={options.filter((o) => o.source === "BUSINESS_BANK" && o.bankId).map((o) => ({ id: o.bankId!, label: o.label }))} amountField="amount" cashWhen={{ field: "source_cash_account_id", nonEmpty: true }} name="cash_notes" />
           </div>
           <label style={{ display: "block", marginTop: 12 }}>Bank reference or cheque number (as on your bank statement)
             <input name="payment_reference" maxLength={120} style={input} />

@@ -1,5 +1,6 @@
 "use server";
 
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -78,6 +79,15 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'STAFF_ADVANCE_GIVEN', 'EMPLOYEE', ?, ?)`,
       [businessId, user.id, employeeId, JSON.stringify({ advanceNo: no, advanceId: ins.insertId, amount: rupees(amount) })]
     );
+    // Notes counted when given from a cash drawer (change in notes or sent back by UPI).
+    if (cashId) {
+      try {
+        await saveCashHandover(conn, { businessId, cashAccountId: cashId, date, direction: "OUT", amountPaise: amount, json: text("cash_notes"), source: "STAFF_ADVANCE", sourceId: ins.insertId, userId: user.id });
+      } catch (e) {
+        if (e instanceof HandoverError) throw new Stop(e.message);
+        throw e;
+      }
+    }
     // Given for an approved request (Requests and approvals): mark it given, so it is not given twice.
     const requestId = Number(text("request_id")) || 0;
     if (requestId > 0) {

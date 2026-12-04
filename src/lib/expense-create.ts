@@ -1,4 +1,5 @@
 import { revalidatePath } from "next/cache";
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
@@ -86,6 +87,7 @@ export async function createExpenseCore(
     form.get("initial_payment_account") ?? ""
   );
 
+  const cashNotes = String(form.get("cash_notes") ?? "");
   const paidAmount = String(
     form.get("initial_paid_amount") ?? ""
   ).trim();
@@ -390,7 +392,7 @@ export async function createExpenseCore(
           throw new Error("Owner personal is not a Group account");
         }
 
-        await conn.execute(
+        const [paymentMade] = await conn.execute(
           `INSERT INTO acct_expense_payments (
              legal_business_id,
              division_id,
@@ -424,6 +426,13 @@ export async function createExpenseCore(
             user.id,
           ]
         );
+        // Notes counted when paid in cash (change in notes or sent back by UPI).
+        if (cashId && cashNotes) {
+          await saveCashHandover(conn, {
+            businessId, cashAccountId: Number(cashId), date: paymentDate, direction: "OUT", amountPaise: BigInt(Math.round(Number(paidAmount) * 100)),
+            json: cashNotes, source: "EXPENSE_PAYMENT", sourceId: (paymentMade as { insertId: number }).insertId, userId: user.id,
+          });
+        }
       }
 
       await conn.commit();
@@ -434,7 +443,7 @@ export async function createExpenseCore(
   } catch (error) {
     await conn.rollback().catch(() => {});
     console.error("Create expense failed:", error);
-    outcome = "failed";
+    outcome = error instanceof HandoverError ? "cash-notes" : "failed";
   } finally {
     conn.release();
   }

@@ -1,6 +1,7 @@
 
 "use server";
 
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -282,6 +283,13 @@ export async function recordExpensePaymentAction(
               [ownerAccountId, insertedPayment.insertId]
             );
           }
+          // Notes counted when paid in cash (change in notes or sent back by UPI).
+          if (cashId) {
+            await saveCashHandover(conn, {
+              businessId, cashAccountId: Number(cashId), date, direction: "OUT", amountPaise: amount,
+              json: String(form.get("cash_notes") ?? ""), source: "EXPENSE_PAYMENT", sourceId: insertedPayment.insertId, userId: user.id,
+            });
+          }
 
           await conn.commit();
           result = "recorded";
@@ -295,7 +303,7 @@ export async function recordExpensePaymentAction(
   } catch (error) {
     await conn.rollback().catch(() => {});
     console.error("Expense payment failed:", error);
-    result = "failed";
+    result = error instanceof HandoverError ? "cash-notes" : "failed";
   } finally {
     conn.release();
   }

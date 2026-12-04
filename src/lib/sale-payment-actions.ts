@@ -1,5 +1,6 @@
 "use server";
 
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { canUseBranch } from "@/lib/scope";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -106,6 +107,13 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
              bankId, cashId, reference || null, saleId, user.id]
           );
         }
+        // Notes counted for a cash payment (change in notes or paid by UPI), on the whole amount received.
+        if (cashId) {
+          await saveCashHandover(conn, {
+            businessId, cashAccountId: cashId, date, direction: "IN", amountPaise: amount, json: String(form.get("cash_notes") ?? ""),
+            source: "SALE_PAYMENT", sourceId: saleId, saleId, userId: user.id,
+          });
+        }
         await conn.commit();
         result = split.toCredit > 0n ? "ok-credit" : "ok";
       }
@@ -113,7 +121,9 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
     if (result !== "ok" && result !== "ok-credit") await conn.rollback();
   } catch (error) {
     await conn.rollback().catch(() => {});
-    if (isMissingTable(error)) {
+    if (error instanceof HandoverError) {
+      result = "cash-notes";
+    } else if (isMissingTable(error)) {
       result = "credit-setup";
     } else {
       console.error("Receive sale payment failed:", error);

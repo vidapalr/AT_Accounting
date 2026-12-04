@@ -1,5 +1,6 @@
 "use server";
 
+import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
@@ -80,6 +81,8 @@ async function insertRefund(
     method: string;
     account: string;
     userId: number;
+    /** Notes counted when the refund is paid in cash (CashCounter). */
+    cashNotes?: string;
   }
 ) {
   const { bankId, cashId } = await refundAccount(conn, input.businessId, input.account);
@@ -87,7 +90,7 @@ async function insertRefund(
     ? input.method
     : cashId ? "CASH" : "BANK_TRANSFER";
 
-  await conn.execute(
+  const [made] = await conn.execute(
     `INSERT INTO acct_sales_refunds
        (legal_business_id, division_id, return_id, refund_date, amount,
         payment_method, bank_account_id, cash_account_id, created_by)
@@ -97,6 +100,17 @@ async function insertRefund(
       money(input.amountPaise), method, bankId, cashId, input.userId,
     ]
   );
+  if (cashId && input.cashNotes) {
+    try {
+      await saveCashHandover(conn, {
+        businessId: input.businessId, cashAccountId: cashId, date: input.date, direction: "OUT", amountPaise: input.amountPaise,
+        json: input.cashNotes, source: "SALE_REFUND", sourceId: (made as { insertId: number }).insertId, userId: input.userId,
+      });
+    } catch (e) {
+      if (e instanceof HandoverError) throw new UserError(e.message);
+      throw e;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- return
@@ -264,7 +278,7 @@ export async function createSalesReturnAction(formData: FormData) {
         await insertRefund(conn, {
           businessId, divisionId: Number(sale.division_id), returnId, date,
           amountPaise: owedToCustomer, method: refundMethod, account: refundAccountValue,
-          userId: user.id,
+          userId: user.id, cashNotes: text("cash_notes"),
         });
       }
 
@@ -530,7 +544,7 @@ export async function recordRefundAction(formData: FormData) {
 
       await insertRefund(conn, {
         businessId, divisionId: Number(ret.division_id), returnId, date,
-        amountPaise: amount, method: text("method"), account: text("account"), userId: user.id,
+        amountPaise: amount, method: text("method"), account: text("account"), userId: user.id, cashNotes: text("cash_notes"),
       });
       await conn.execute(
         `INSERT INTO acct_audit_events

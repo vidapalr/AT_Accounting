@@ -1,4 +1,5 @@
 import { todayInIndia } from "@/lib/format";
+import CashCounter from "@/components/accounting/CashCounter";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -91,6 +92,7 @@ async function Content({ searchParams }: Props) {
           </label>
           <label>Take off each month (₹, optional)<input name="instalment" inputMode="decimal" placeholder="empty = all at once" style={field} /></label>
           <label>Note (optional)<input name="note" maxLength={300} style={field} /></label>
+          <CashCounter direction="OUT" person="staff member" banks={banks.map((b) => ({ id: Number(b.id), label: `${String(b.bank_name)}${b.account_number_last4 ? ` ••${b.account_number_last4}` : ""}` }))} amountField="amount" cashWhen={{ field: "account", prefix: "CASH:" }} name="cash_notes" />
           <div><SubmitButton label="Give advance" question="Give this advance? Money leaves the chosen cash drawer or bank now." /></div>
         </form>
       </section>

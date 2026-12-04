@@ -1,4 +1,5 @@
 import "server-only";
+import { liveChangeSql } from "./cash-handover.ts";
 import type { RowDataPacket } from "mysql2";
 import type { Pool, PoolConnection } from "mysql2/promise";
 
@@ -92,6 +93,18 @@ export async function loadCashMovements(
       "IN", (r) => `Cash handed over from ${String(r.cash_name)}`
     );
   } catch { /* before migration 076 */ }
+  // Change settled by UPI (116): the drawer gave extra notes (CASH_TO_BANK) or kept a bigger note (BANK_TO_CASH).
+  for (const [dir, way, text] of [["CASH_TO_BANK", "OUT", "Extra notes given; change came back by UPI"], ["BANK_TO_CASH", "IN", "Bigger note kept; change sent by UPI"]] as const) {
+    try {
+      await run(
+        `SELECT DATE_FORMAT(moved_on, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise
+           FROM acct_change_settlements cs
+          WHERE legal_business_id = ? AND cash_account_id = ? AND ${liveChangeSql("cs")} AND direction = '${dir}'
+            AND ((moved_on > ? AND moved_on <= ?) OR (moved_on <= ? AND created_at > ?))`,
+        way, () => text
+      );
+    } catch { /* before migration 116 */ }
+  }
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 

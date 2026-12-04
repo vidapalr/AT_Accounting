@@ -17,6 +17,7 @@ import type {
 } from "mysql2/promise";
 
 import { isMissingTable } from "../db-errors.ts";
+import { liveChangeSql } from "../cash-handover.ts";
 import {
   ACCOUNT,
   parseMoney,
@@ -40,6 +41,7 @@ import {
   fixedAssetPurchaseEntry,
   ownerMoneyEntry,
   cashTakenEntry,
+  changeSettlementEntry,
   fundingReceiptEntry,
   gstPaymentEntry,
   assetDepreciationEntry,
@@ -110,6 +112,7 @@ const SOURCE_ORDER: SourceType[] = [
   "CUSTOMER_CREDIT_REFUND",
   "OWNER_MONEY",
   "CASH_TAKEN",
+  "CHANGE_SETTLEMENT",
   "FUNDING_RECEIPT",
   "GST_PAYMENT",
 ];
@@ -797,6 +800,23 @@ export async function buildLedgerDrafts(
       const drawer = cashAccounts.get(Number(t.cash_account_id));
       return cashTakenEntry({
         id: Number(t.id), date: str(t.d), amount: str(t.taken_out), to, dims: dims(drawer?.division_id, drawer?.branch_id), cash, target,
+      });
+    });
+  }
+
+  // ------------------------------------- change settled by UPI on a cash payment (116)
+  for (const c of await selectOptional(conn,
+    `SELECT id, cash_account_id, bank_account_id, direction, amount, source_type, source_id, DATE_FORMAT(moved_on, '%Y-%m-%d') AS d
+       FROM acct_change_settlements cs WHERE legal_business_id = ? AND ${liveChangeSql("cs")} ORDER BY moved_on, id`, [businessId])) {
+    const label = `Change by UPI ${str(c.d)}`;
+    add(label, () => {
+      const cash = settle(label, "BUSINESS_CASH", null, c.cash_account_id);
+      const bank = settle(label, "BUSINESS_BANK", c.bank_account_id, null);
+      if (!cash || !bank) return null;
+      const drawer = cashAccounts.get(Number(c.cash_account_id));
+      return changeSettlementEntry({
+        id: Number(c.id), date: str(c.d), amount: str(c.amount), direction: str(c.direction) === "BANK_TO_CASH" ? "BANK_TO_CASH" : "CASH_TO_BANK",
+        dims: dims(drawer?.division_id, drawer?.branch_id), cash, bank, ref: `${str(c.source_type).toLowerCase().replace(/_/g, " ")} ${str(c.source_id)}`,
       });
     });
   }

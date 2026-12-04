@@ -521,3 +521,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Set when making a staff login ("Where they work": own branch (default), whole division, whole group) and on Users > Access ("Where they work": whole group or ticked divisions/branches).
 - Change my password (`/account/password`, every login; the name in the top bar links to it): present password, new twice (8+, letters and a number, not the old one); other sessions signed out. The owner's "Make a new password" on the staff record stays for forgotten passwords.
 - New branches get their shop-floor stock place automatically (`ensureBranchShopPlace`); 115 gives one to every existing branch without (LOC-B<id>). Before this a new branch could not bill or receive stock.
+
+## Note counting on every cash payment; change by UPI (4 Dec 2026; migration 116)
+
+- One shared counter (`src/components/accounting/CashCounter.tsx`, rules in `src/lib/cash-handover.ts`) on: new bill, take payment on a bill, refunds (Pay refund), expenses (new and pay), pay supplier, staff advance, shop spending. Tap notes given, see the change, tap notes back, or "rest of the change by UPI" with the bank. Optional: nothing counted = nothing saved.
+- Server re-checks (given − back − UPI = amount); a mismatch refuses the whole payment with a plain message.
+- Change by UPI is saved in `acct_change_settlements` as a drawer↔bank move linked to the payment (CASH_TO_BANK when the customer sent change back, BANK_TO_CASH when we sent it). It shows in the day's cash closing and posts as CHANGE_SETTLEMENT (bank vs cash).
+- Edge cases: a cancelled bill or voided refund/expense/supplier payment takes its change move with it (`liveChangeSql`, posted entry reversed by "Put these right"); no business bank = UPI option disabled; migration not run = notes still saved without source, UPI change refused with a message to run 116; card/UPI payments hide the counter; extra paid on a bill counts on the full amount received; refund at return time points to Pay refund for counting.

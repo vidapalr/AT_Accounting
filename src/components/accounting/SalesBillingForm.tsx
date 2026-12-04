@@ -1,6 +1,6 @@
 
 "use client";
-import CashNotesPanel from "@/components/accounting/CashNotesPanel";
+import CashCounter from "@/components/accounting/CashCounter";
 import type { NoteCounts } from "@/lib/cash-notes";
 
 import RewardsGuide from "@/components/RewardsGuide";
@@ -70,6 +70,8 @@ type PaymentRow = {
   account: string;
   notesIn?: NoteCounts;
   notesOut?: NoteCounts;
+  /** Notes counted for this cash payment, with change in notes or by UPI (CashCounter). */
+  cashNotes?: string;
 };
 
 type PaymentAccountOption = {
@@ -419,11 +421,12 @@ export default function SalesBillingForm({
                   />
                 </label>
                 {payment.method === "CASH" && !editing && (
-                  <CashNotesPanel
+                  <CashCounter
+                    direction="IN"
+                    person="customer"
                     amount={payment.amount}
-                    notesIn={payment.notesIn ?? {}}
-                    notesOut={payment.notesOut ?? {}}
-                    onChange={patch => updatePayment(payment.key, patch)}
+                    banks={paymentAccounts.filter(a => a.value.startsWith("BANK:")).map(a => ({ id: Number(a.value.slice(5)), label: a.label }))}
+                    onChange={json => { if ((payment.cashNotes ?? "") !== json) updatePayment(payment.key, { cashNotes: json }); }}
                   />
                 )}
                 <button
@@ -604,7 +607,7 @@ export default function SalesBillingForm({
               amount: p.amount,
               reference: p.reference,
               account: p.account,
-              ...(p.method === "CASH" && (p.notesIn || p.notesOut) ? { notes_in: p.notesIn ?? {}, notes_out: p.notesOut ?? {} } : {}),
+              ...(p.method === "CASH" && p.cashNotes ? { cash_notes: p.cashNotes } : {}),
             }))
         )}
       />

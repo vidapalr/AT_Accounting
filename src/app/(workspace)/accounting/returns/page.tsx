@@ -1,6 +1,8 @@
 import TableSearch from "@/components/TableSearch";
 import { Suspense } from "react";
 import { divisionSql, scopeSql } from "@/lib/scope";
+import CashCounter from "@/components/accounting/CashCounter";
+import { changeBanks } from "@/lib/cash-handover-data";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -33,6 +35,7 @@ async function ReturnsContent({ searchParams }: Props) {
   const user = await requireAccess("returns");
   const businessId = user.legal_business_id;
   const scopeNone = scopeSql(user, "division_id", "branch_id");
+  const changeBankList = await changeBanks(db, businessId);
   const scopeR = scopeSql(user, "r.division_id", "s.branch_id");
   const scopeV = divisionSql(user, "v.division_id");
   const scopeD = divisionSql(user, "d.division_id");
@@ -340,6 +343,7 @@ async function ReturnsContent({ searchParams }: Props) {
               <label>Paid from<br /><select name="refund_account" defaultValue="">{accountOptions}</select></label>
               <label>Method<br /><select name="refund_method" defaultValue="CASH">{methodOptions}</select></label>
             </p>
+            <p style={{ color: "#64748b", marginTop: 0 }}>Paying cash and need to count notes or change (for example a ₹100 note and ₹30 back by UPI)? Choose &quot;Not paid yet&quot; here, then use Pay refund in the list below.</p>
             <button type="submit">Save return only</button>{" "}
             <button type="submit" name="exchange" value="1" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16, padding: "10px 18px" }}>
               Exchange: save the return, then choose the new items
@@ -386,6 +390,7 @@ async function ReturnsContent({ searchParams }: Props) {
                         <select name="account" defaultValue="">{accountOptions}</select>
                         <select name="method" defaultValue="CASH">{methodOptions}</select>
                         <button type="submit">Pay</button>
+                        <CashCounter direction="OUT" person="customer" banks={changeBankList} amountField="amount" cashWhen={{ field: "account", prefix: "cash:" }} name="cash_notes" />
                       </form>
                     </>) : "Settled"}
                   </td>

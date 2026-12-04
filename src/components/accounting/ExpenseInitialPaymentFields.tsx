@@ -1,6 +1,8 @@
 
 "use client";
 
+import CashCounter from "@/components/accounting/CashCounter";
+
 import { useState } from "react";
 
 type Bank = {
@@ -179,6 +181,13 @@ export default function ExpenseInitialPaymentFields({
               maxLength={150}
             />
           </label>
+          <CashCounter
+            direction="OUT"
+            banks={banks.filter(b => b.ownership === "BUSINESS").map(b => ({ id: b.id, label: b.label }))}
+            amountField="initial_paid_amount"
+            cashWhen={{ field: "initial_payment_account", prefix: "CASH:" }}
+            name="cash_notes"
+          />
         </>
       )}
     </fieldset>
