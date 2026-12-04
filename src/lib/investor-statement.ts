@@ -1,8 +1,7 @@
 import "server-only";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
-import { allocate, buildSegments } from "@/lib/investor-shares/engine";
-import { loadShares, profitLookupFor } from "@/lib/investor-shares/data";
+import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const paise = (v: unknown) => BigInt(Math.round(Number(v ?? 0) * 100));
@@ -47,9 +46,7 @@ export async function loadInvestorStatement(db: Pool, businessId: number, partyI
 
   const { versions } = await loadShares(db, businessId);
   const mine = versions.filter((v) => v.partyId === partyId);
-  const segments = buildSegments(mine, from, to);
-  const lookup = await profitLookupFor(db, businessId, [{ from, to }, ...segments.map((s) => ({ from: s.segFrom, to: s.segTo }))]);
-  const { rows, totals } = allocate(segments, lookup);
+  const { rows, totals } = await shareAllocation(db, businessId, versions, from, to, { mine, ranges: [{ from, to }] });
 
   const current = new Map<number, (typeof mine)[number]>();
   for (const v of mine) {

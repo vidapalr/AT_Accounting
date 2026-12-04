@@ -528,3 +528,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Server re-checks (given − back − UPI = amount); a mismatch refuses the whole payment with a plain message.
 - Change by UPI is saved in `acct_change_settlements` as a drawer↔bank move linked to the payment (CASH_TO_BANK when the customer sent change back, BANK_TO_CASH when we sent it). It shows in the day's cash closing and posts as CHANGE_SETTLEMENT (bank vs cash).
 - Edge cases: a cancelled bill or voided refund/expense/supplier payment takes its change move with it (`liveChangeSql`, posted entry reversed by "Put these right"); no business bank = UPI option disabled; migration not run = notes still saved without source, UPI change refused with a message to run 116; card/UPI payments hide the counter; extra paid on a bill counts on the full amount received; refund at return time points to Pay refund for counting.
+
+## Investor profit flows up; branch investor up to 100% (4 Dec 2026; no migration)
+
+- Owner's decision: branch investors are paid first; division investors share the division's profit less what its branch investors took; group investors share the group's profit less every division and branch share (`waterfallBase` in `investor-shares/engine.ts`). Nothing is shared twice, so the 100% cap is now per place and profit basis; the group limit (owner keeps 51%) is unchanged.
+- `shareAllocation()` in `investor-shares/data.ts` is the one way to work shares out (investor page, investor statement, WhatsApp statement); it loads every date range the waterfall reads.
+- A refused activation now names the agreements at that place.
+- Edge cases: a branch loss is borne first by its investor at their %, only the rest reaches the group; an investor's own statement still deducts other investors' shares; agreements starting mid-period are split by date as before; shares already paid for closed periods are not recalculated here.

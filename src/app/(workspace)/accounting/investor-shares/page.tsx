@@ -7,15 +7,13 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { inr, isDate, todayInIndia } from "@/lib/reports/money";
 import {
-  allocate,
-  buildSegments,
   checkCapacity,
   formatUnits,
   placeLevel,
   type CapacityIssue,
   type Place,
 } from "@/lib/investor-shares/engine";
-import { loadShares, profitLookupFor } from "@/lib/investor-shares/data";
+import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
 import styles from "../accounting.module.css";
 
 type Props = { searchParams: Promise<{ from?: string; to?: string }> };
@@ -46,12 +44,7 @@ async function Content({ searchParams }: Props) {
   const to = isDate(query.to) ? query.to! : today;
 
   const { versions, ownerMinUnits, names, problems } = await loadShares(db, businessId);
-  const segments = buildSegments(versions, from, to);
-  const lookup = await profitLookupFor(db, businessId, [
-    { from, to },
-    ...segments.map((s) => ({ from: s.segFrom, to: s.segTo })),
-  ]);
-  const { rows, totals } = allocate(segments, lookup);
+  const { lookup, rows, totals } = await shareAllocation(db, businessId, versions, from, to, { ranges: [{ from, to }] });
   const issues = checkCapacity(versions, ownerMinUnits);
 
   const group = lookup({ divisionId: null, branchId: null }, from, to);
@@ -118,6 +111,7 @@ async function Content({ searchParams }: Props) {
       )}
 
       <h2>By agreement</h2>
+      <p style={{ color: "#64748b" }}>Branch investors are paid first. Division investors share what is left of their division, and group investors what is left of the whole group, so no profit is shared twice.</p>
       {rows.length === 0 ? (
         <p>No profit-linked investor agreements apply in this period.</p>
       ) : (
@@ -125,7 +119,7 @@ async function Content({ searchParams }: Props) {
           <thead>
             <tr>
               <th>Agreement</th><th>Investor</th><th>Shares profit of</th><th>Profit basis</th>
-              <th>Share</th><th>Dates</th><th>Profit in those dates</th><th>Investor&apos;s part</th>
+              <th>Share</th><th>Dates</th><th>Profit shared</th><th>Investor&apos;s part</th>
             </tr>
           </thead>
           <tbody>

@@ -24,8 +24,8 @@ const key = (i: CapacityIssue) =>
 
 /**
  * Would this agreement (or new version of one) fit alongside the others?
- * Applies the shared 100% cap per profit basis across group, division and
- * branch, and the owner's minimum at group level. Problems that already
+ * Applies the 100% cap per place and profit basis (lower places' investors
+ * are paid first, see engine.ts) and the owner's minimum at group level. Problems that already
  * exist without the proposal do not block it.
  */
 export async function checkAgreementFit(
@@ -79,12 +79,10 @@ export async function checkAgreementFit(
   return { valid: false, message };
 }
 
-/** Names every share counted, so the owner sees which agreement takes the room (group and division investors share each branch too). */
+/** Names every share counted at the place, so the owner sees which agreement takes the room. */
 function overMessage(issue: Extract<CapacityIssue, { kind: "OVER_100" }>, all: AgreementVersion[]): string {
-  const where = { GROUP: "whole group", DIVISION: "division", BRANCH: "this branch" } as const;
   const parts = sharesOnPlace(all, issue.place, issue.basis, issue.date).map((i) =>
-    `${i.agreementNo === "proposed" ? "this agreement" : `${i.agreementNo} ${i.partyName}`} (${where[placeLevel(i)]}) ${formatUnits(i.units)}`);
+    `${i.agreementNo === "proposed" ? "this agreement" : `${i.agreementNo} ${i.partyName}`} ${formatUnits(i.units)}`);
   const basis = { GROSS: "Gross Profit", OPERATING: "Operating Profit", NET: "Net Profit" }[issue.basis];
-  return `From ${issue.date}, shares of this place's ${basis} would total ${formatUnits(issue.totalUnits)}, above 100%: ${parts.join(", ")}. ` +
-    "Investors on the whole group or a division also take their share of every branch in it.";
+  return `From ${issue.date}, investors of this ${placeLevel(issue.place).toLowerCase()} on ${basis} would total ${formatUnits(issue.totalUnits)}, above 100%: ${parts.join(", ")}.`;
 }

@@ -236,7 +236,7 @@ async function AgreementDetailsContent({
               "invalid-share":
                 "The original profit-sharing percentage is missing.",
               "share-exceeded":
-                `Not activated. ${query.why ? query.why.slice(0, 400) : "Profit shares on the same profit basis would pass 100% for this place, or group-level investors would pass the group limit."} A branch investor may hold up to 100% of a branch; the owner's 51% applies only to investors on the whole group.`,
+                `Not activated. ${query.why ? query.why.slice(0, 400) : "Investors of this one place on the same profit basis would pass 100%, or group-level investors would pass the group limit."} A branch investor may hold up to 100% of a branch; the owner's 51% applies only to investors on the whole group.`,
               failed:
                 "Agreement activation failed. Review the server logs.",
             } as Record<string, string>)[query.activation] ??
@@ -953,7 +953,7 @@ async function AgreementDetailsContent({
               "evidence-mismatch":
                 "The signed document no longer matches its verified SHA-256 fingerprint.",
               overallocated:
-                "Approval rejected. Profit shares on the same profit basis would pass 100% for this place, or group-level investors would pass the limit that keeps the owner at 51%. See Accounting → Investor Profit Shares.",
+                "Approval rejected. Investors of this one place on the same profit basis would pass 100%, or group-level investors would pass the limit that keeps the owner at 51%. See Accounting → Investor Profit Shares.",
               failed:
                 "Approval could not be completed. Check the server logs.",
             } as Record<string, string>)[query.approval] ??

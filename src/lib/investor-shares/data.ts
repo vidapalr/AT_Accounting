@@ -8,6 +8,9 @@ import { getProfitReport } from "@/lib/reports/report-data";
 import {
   DEFAULT_OWNER_MIN_UNITS,
   SHARE_SCALE,
+  allocate,
+  buildSegments,
+  waterfallRanges,
   parseBasis,
   parseUnits,
   type AgreementVersion,
@@ -149,6 +152,17 @@ export async function profitLookupFor(
     );
     return hit ? { gross: hit.figures.gross, operating: hit.figures.operating, net: hit.figures.net } : zero;
   };
+}
+
+/**
+ * Shares for `mine` (default: every agreement) over a period, with lower places' investors paid first.
+ * Always use this rather than allocate() directly, so the shares of other investors are known.
+ */
+export async function shareAllocation(db: Pool, businessId: number, versions: AgreementVersion[], from: string, to: string, opts: { mine?: AgreementVersion[]; ranges?: Array<{ from: string; to: string }> } = {}) {
+  const all = buildSegments(versions, from, to);
+  const segments = opts.mine ? buildSegments(opts.mine, from, to) : all;
+  const lookup = await profitLookupFor(db, businessId, [...(opts.ranges ?? []), ...waterfallRanges(segments, all)]);
+  return { segments, lookup, ...allocate(segments, lookup, all) };
 }
 
 export { SHARE_SCALE };

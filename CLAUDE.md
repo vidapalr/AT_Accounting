@@ -47,7 +47,7 @@ The app will be sold to other companies, adapted to new kinds of business and tu
 
 - Money is exact (paise/bigint). Posted journals are immutable; fix by reversal.
 - Profit levels: gross, operating, net, shown separately for branch, division and group. Set-up costs are an asset, not a loss.
-- Investor shares: shared 100% cap per profit basis across group, division and branch; group-level investors at most 49% (owner keeps at least 51%, configurable); changes split the period at the effective date; each agreement calculated once.
+- Investor shares: profit flows up (owner, 4 Dec 2026): branch investors are paid first, division investors share what is left of the division, group investors what is left of the group; 100% cap per place and profit basis (a branch investor may hold up to 100%); group-level investors at most 49% (owner keeps at least 51%, configurable); changes split the period at the effective date; each agreement calculated once.
 - Customers buy both on credit and paid. Wholesale/GST is future: keep fields ready, do not switch it on yet.
 - Reports to staff and investors go by WhatsApp tap-to-send (free). Automatic paid WhatsApp API is optional and not wanted for now.
 - Future goals: ecommerce site, Instagram auto-posts with videos, one-click new-stock share to customers, employees updating stock through WhatsApp (as drafts to approve), many divisions and branches.

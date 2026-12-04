@@ -7,8 +7,8 @@ import { getAccountPositions, getCashByPlace, getExpenseBreakdown, getProfitRepo
 import { getSyncStatus } from "@/lib/ledger/sync-status";
 import { loadSupplierBalances } from "@/lib/supplier-ledger";
 import { unusualDay } from "@/lib/ai/briefing";
-import { allocate, buildSegments, formatUnits } from "@/lib/investor-shares/engine";
-import { loadShares, profitLookupFor } from "@/lib/investor-shares/data";
+import { formatUnits } from "@/lib/investor-shares/engine";
+import { loadShares, profitLookupFor, shareAllocation } from "@/lib/investor-shares/data";
 import { cleanParam, reportPeriod, type ReportContent, type ReportType } from "./core";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -475,9 +475,7 @@ async function investorStatement({ db, businessId, today, investor }: BuildInput
 
   const { versions } = await loadShares(db, businessId);
   const mine = versions.filter((v) => v.partyId === investor.partyId);
-  const segments = buildSegments(mine, period.from, period.to);
-  const lookup = await profitLookupFor(db, businessId, segments.map((s) => ({ from: s.segFrom, to: s.segTo })));
-  const { rows, totals } = allocate(segments, lookup);
+  const { rows, totals } = await shareAllocation(db, businessId, versions, period.from, period.to, { mine });
   const total = totals.reduce((s, t) => s + t.payable, 0n);
 
   const [names] = await Promise.all([db.execute<Row[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ?`, [businessId])]);

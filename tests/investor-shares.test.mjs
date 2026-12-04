@@ -73,11 +73,15 @@ test("rounding never loses a paisa across the split", () => {
   assert.equal(rows[0].share, 330n);
 });
 
-test("group + division + branch on the same basis may not pass 100%", () => {
-  const issues = checkCapacity([
+test("levels stack because lower investors are paid first; one place may not pass 100%", () => {
+  assert.deepEqual(checkCapacity([
     v({ agreementId: 1, units: 40 * SHARE_SCALE }),
     v({ agreementId: 2, divisionId: 1, units: 40 * SHARE_SCALE }),
     v({ agreementId: 3, divisionId: 1, branchId: 5, units: 30 * SHARE_SCALE }),
+  ]), []);
+  const issues = checkCapacity([
+    v({ agreementId: 3, divisionId: 1, branchId: 5, units: 60 * SHARE_SCALE }),
+    v({ agreementId: 4, divisionId: 1, branchId: 5, units: 50 * SHARE_SCALE }),
   ]);
   assert.ok(issues.some((i) => i.kind === "OVER_100"));
 });
@@ -118,16 +122,32 @@ test("a change date is checked: old version ends the day before so there is no o
   assert.equal(issues.length, 0);
 });
 
-test("a branch investor may hold 99% of a branch; the owner's 51% is only for the whole group", async () => {
-  const { sharesOnPlace } = await import("../src/lib/investor-shares/engine.ts");
+test("a branch investor may hold 99% of a branch; group investors share only what is left", () => {
   const branch99 = v({ agreementId: 9, agreementNo: "AGR-0009", divisionId: 1, branchId: 2, units: 99 * SHARE_SCALE });
-  assert.deepEqual(checkCapacity([branch99]), []);
-  // A 10% investor on the whole group also shares branch 2, so the two together pass 100% there.
+  const div20 = v({ agreementId: 5, agreementNo: "AGR-0005", divisionId: 1, units: 20 * SHARE_SCALE });
   const group10 = v({ agreementId: 1, agreementNo: "AGR-0001", units: 10 * SHARE_SCALE });
-  const issues = checkCapacity([group10, branch99]);
-  assert.equal(issues[0].kind, "OVER_100");
-  const names = sharesOnPlace([group10, branch99], { divisionId: 1, branchId: 2 }, "NET", "2026-10-01").map((i) => i.agreementNo).sort();
-  assert.deepEqual(names, ["AGR-0001", "AGR-0009"]);
-  // On another basis they do not meet.
-  assert.deepEqual(checkCapacity([group10, { ...branch99, basis: "GROSS" }]), []);
+  assert.deepEqual(checkCapacity([branch99, div20, group10]), []);
+  // Branch 2 makes 1,00,000; branch 3 (same division) makes 50,000; the group is just this division.
+  const profit = { "1/2": 100000n, "1/null": 150000n, "null/null": 150000n };
+  const lookup = (p) => { const n = profit[`${p.divisionId}/${p.branchId}`] ?? 0n; return { gross: n, operating: n, net: n }; };
+  const segs = buildSegments([branch99, div20, group10], "2026-10-01", "2026-10-31");
+  const pay = Object.fromEntries(allocate(segs, lookup).totals.map((t) => [t.agreementNo, t.payable]));
+  assert.equal(pay["AGR-0009"], 99000n); // 99% of branch 2
+  assert.equal(pay["AGR-0005"], 10200n); // 20% of (1,50,000 - 99,000)
+  assert.equal(pay["AGR-0001"], 4080n); // 10% of (1,50,000 - 99,000 - 10,200)
+  // Never more than the profit made.
+  assert.ok(pay["AGR-0009"] + pay["AGR-0005"] + pay["AGR-0001"] <= 150000n);
+  // Only one investor's statement: the others still come off first.
+  const mine = buildSegments([group10], "2026-10-01", "2026-10-31");
+  assert.equal(allocate(mine, lookup, segs).totals[0].payable, 4080n);
+});
+
+test("waterfall loads every range it reads; refusal names the agreements at the place", async () => {
+  const { sharesOnPlace, waterfallRanges } = await import("../src/lib/investor-shares/engine.ts");
+  const branch = v({ agreementId: 9, divisionId: 1, branchId: 2, units: 99 * SHARE_SCALE, from: "2026-10-10" });
+  const group = v({ agreementId: 1, units: 10 * SHARE_SCALE });
+  const all = buildSegments([branch, group], "2026-10-01", "2026-10-31");
+  const ranges = waterfallRanges(all, all).map((r) => `${r.from}|${r.to}`);
+  assert.ok(ranges.includes("2026-10-10|2026-10-31"));
+  assert.equal(sharesOnPlace([branch, group], { divisionId: 1, branchId: 2 }, "NET", "2026-10-15").length, 1);
 });

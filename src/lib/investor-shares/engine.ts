@@ -6,8 +6,13 @@
  *  - An agreement shares the profit of one place: the whole Group, a Division
  *    (including its branches) or a single Branch.
  *  - It names the profit it shares: GROSS, OPERATING or NET.
- *  - For one branch, the Group + its Division + the Branch agreements that use
- *    the same profit basis may not add up to more than 100%.
+ *  - Profit flows up (owner, 4 Dec 2026): branch investors take their share of
+ *    the branch first; division investors share the division's profit less
+ *    what its branch investors took; group investors share the group's profit
+ *    less what every division and branch investor took. So a branch investor
+ *    may hold up to 100% of a branch and nothing is ever paid twice.
+ *  - Agreements at the same place on the same profit basis may not add up to
+ *    more than 100%.
  *  - Group-level agreements, across all profit bases, may not add up to more
  *    than 100% minus the owner's minimum (51% unless changed).
  *  - A change takes effect on its date. The period is split there and each
@@ -161,13 +166,62 @@ function roundDiv(numerator: bigint, denominator: bigint): bigint {
   return sign * ((abs * 2n + denominator) / (denominator * 2n));
 }
 
+type Range = { from: string; to: string };
+
+/** Is `lower` inside `higher` and below it (branch in a division or the group, division in the group)? */
+function below(higher: Place, lower: Place): boolean {
+  const h = placeLevel(higher);
+  const l = placeLevel(lower);
+  if (h === "GROUP") return l !== "GROUP";
+  if (h === "DIVISION") return l === "BRANCH" && lower.divisionId === higher.divisionId;
+  return false;
+}
+
+function overlap(a: Range, b: Range): Range | null {
+  const from = a.from > b.from ? a.from : b.from;
+  const to = a.to < b.to ? a.to : b.to;
+  return from <= to ? { from, to } : null;
+}
+
+const pick = (f: Figures, basis: Basis) => (basis === "GROSS" ? f.gross : basis === "OPERATING" ? f.operating : f.net);
+
+/** Every date range whose profit the waterfall reads, so the caller can load them all first. */
+export function waterfallRanges(targets: Segment[], all: Segment[]): Range[] {
+  const out: Range[] = [];
+  const walk = (place: Place, basis: Basis, r: Range) => {
+    out.push(r);
+    for (const l of all) {
+      if (l.basis !== basis || !below(place, l)) continue;
+      const o = overlap(r, { from: l.segFrom, to: l.segTo });
+      if (o) walk(l, basis, o);
+    }
+  };
+  for (const s of targets) walk(s, s.basis, { from: s.segFrom, to: s.segTo });
+  return out;
+}
+
+/** The profit a place's investors share: its own profit less what investors of places below it took. */
+export function waterfallBase(place: Place, basis: Basis, r: Range, all: Segment[], lookup: ProfitLookup): bigint {
+  let base = pick(lookup({ divisionId: place.divisionId, branchId: place.branchId }, r.from, r.to), basis);
+  for (const l of all) {
+    if (l.basis !== basis || !below(place, l)) continue;
+    const o = overlap(r, { from: l.segFrom, to: l.segTo });
+    if (o) base -= roundDiv(waterfallBase(l, basis, o, all, lookup) * BigInt(l.units), BigInt(FULL_SHARE));
+  }
+  return base;
+}
+
+/**
+ * Works out each segment's share. `all` = the segments of every agreement over the same period (default: these),
+ * so shares taken lower down come off first; load `waterfallRanges(segments, all)` into the lookup.
+ */
 export function allocate(
   segments: Segment[],
-  lookup: ProfitLookup
+  lookup: ProfitLookup,
+  all: Segment[] = segments
 ): { rows: AllocationRow[]; totals: AgreementTotal[] } {
   const rows: AllocationRow[] = segments.map((s) => {
-    const figures = lookup({ divisionId: s.divisionId, branchId: s.branchId }, s.segFrom, s.segTo);
-    const profitBase = s.basis === "GROSS" ? figures.gross : s.basis === "OPERATING" ? figures.operating : figures.net;
+    const profitBase = waterfallBase(s, s.basis, { from: s.segFrom, to: s.segTo }, all, lookup);
     return {
       agreementId: s.agreementId,
       agreementNo: s.agreementNo,
@@ -247,12 +301,7 @@ export function checkCapacity(
       for (const basis of ["GROSS", "OPERATING", "NET"] as Basis[]) {
         const total = active
           .filter((i) => i.basis === basis)
-          .filter((i) => {
-            const level = placeLevel(i);
-            if (level === "GROUP") return true;
-            if (level === "DIVISION") return i.divisionId === node.divisionId;
-            return i.branchId === node.branchId;
-          })
+          .filter((i) => i.divisionId === node.divisionId && i.branchId === node.branchId)
           .reduce((s, i) => s + i.units, 0);
         if (total > FULL_SHARE) {
           issues.push({
@@ -270,16 +319,10 @@ export function checkCapacity(
 }
 
 /**
- * The agreements that take a share of one place's profit on one basis on a date: the group ones, the place's
- * division ones and the branch's own. Used to explain an "above 100%" refusal by name.
+ * The agreements at one place on one basis on a date. Used to explain an "above 100%" refusal by name.
  */
 export function sharesOnPlace(versions: AgreementVersion[], place: Place, basis: Basis, date: string): Interval[] {
   return resolveIntervals(versions)
     .filter((i) => i.basis === basis && i.from <= date && (i.end === null || i.end >= date))
-    .filter((i) => {
-      const level = placeLevel(i);
-      if (level === "GROUP") return true;
-      if (level === "DIVISION") return i.divisionId === place.divisionId;
-      return i.branchId === place.branchId;
-    });
+    .filter((i) => i.divisionId === place.divisionId && i.branchId === place.branchId);
 }

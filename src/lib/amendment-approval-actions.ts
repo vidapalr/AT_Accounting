@@ -510,7 +510,7 @@ async function changeAmendmentStatus(
                           evidence.signed_document_id,
                         verified_sha256: actualHash,
                         capacity_rule:
-                          "shared 100% per profit basis; group 49%",
+                          "100% per place and profit basis, lower places paid first; group 49%",
                         capacity_result: capacity.message,
                       }),
                     ]
