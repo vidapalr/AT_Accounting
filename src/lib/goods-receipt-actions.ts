@@ -7,8 +7,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { refreshOrderForPurchase } from "@/lib/purchase-order-progress";
-import { requireAccess } from "@/lib/auth";
-import { getActiveDivisionId } from "@/lib/division-context";
+import { mayBuyInto, requireBuyer } from "@/lib/buying-access";
 import { applyPurchaseGst } from "@/lib/gst/data";
 import { unitCost4 } from "@/lib/gst/engine";
 import { toPaise } from "@/lib/reports/money";
@@ -93,8 +92,9 @@ interface LineRow extends RowDataPacket {
 export async function postGoodsReceiptAction(
   form: FormData
 ): Promise<void> {
-  const user = await requireAccess("purchases");
-  const DIVISION_ID = await getActiveDivisionId(user);
+  const buyer = await requireBuyer();
+  const user = buyer.user;
+  const DIVISION_ID = buyer.divisionId;
   const businessId = user.legal_business_id;
 
   const purchaseId = positiveId(form.get("purchase_id"));
@@ -167,7 +167,7 @@ export async function postGoodsReceiptAction(
       } else if (purchase.status !== "DRAFT") {
         outcome = "not-draft";
       } else if (
-        purchase.location_type !== "CENTRAL_WAREHOUSE" ||
+        !mayBuyInto(buyer, { id: Number(purchase.receiving_location_id), location_type: String(purchase.location_type) }) ||
         purchase.location_status !== "ACTIVE" ||
         purchase.supplier_status !== "ACTIVE"
       ) {

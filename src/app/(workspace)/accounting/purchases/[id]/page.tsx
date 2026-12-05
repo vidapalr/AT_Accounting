@@ -6,7 +6,7 @@ import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { requireBuyer } from "@/lib/buying-access";
 import { matchOrder, MATCH_WORDS, TOLERANCE_PERCENT, type MatchLine, type MatchRow } from "@/lib/order-match";
 import {
   postGoodsReceiptAction,
@@ -60,13 +60,13 @@ const cell: React.CSSProperties = {
 
 const messages: Record<string, string> = {
   "from-order": "Purchase draft made from the order with what is still to come. Change the quantities to what really arrived, then receive the goods below. The order counts them once received.",
-  "draft-saved": "Purchase saved. When the goods arrive at the warehouse, receive them below. Selling prices typed on the lines are already in use.",
-  posted: "Goods received. Warehouse stock is updated. Next: move it to the shop, and pay the supplier.",
+  "draft-saved": "Purchase saved. When the goods arrive, press Goods received below. Selling prices typed on the lines are already in use.",
+  posted: "Goods received. The stock is updated.",
   edited: "Purchase changed. The old entry was reversed and the new one will be posted.",
   invalid: "Select a valid received date and confirm receipt.",
   "not-found": "Purchase was not found.",
   "not-draft": "Only draft purchases can be posted.",
-  "master-invalid": "Supplier or central warehouse is not active.",
+  "master-invalid": "The supplier or the place for the stock is not active, or this login cannot receive stock there.",
   "date-invalid": "Received date cannot be earlier than invoice date.",
   "already-received": "Stock movements already exist for this purchase.",
   "lines-invalid": "Purchase lines or purchase costs failed validation.",
@@ -91,7 +91,9 @@ async function PurchaseDetailContent({
   params,
   searchParams,
 }: Props) {
-  const user = await requireAccess("purchases");
+  const buyer = await requireBuyer();
+  const user = buyer.user;
+  const shopsOnly = buyer.shopsOnly;
   const brand = await getBrand();
   const { id } = await params;
   const query = await searchParams;
@@ -116,6 +118,8 @@ async function PurchaseDetailContent({
          AS received_date,
        w.location_name,
        w.location_code,
+       w.location_type,
+       h.receiving_location_id,
        h.status,
        h.remarks,
        DATE_FORMAT(h.posted_at, '%Y-%m-%d %H:%i')
@@ -134,7 +138,9 @@ async function PurchaseDetailContent({
   );
 
   const purchase = headers[0];
-  if (!purchase) notFound();
+  // A branch login sees only purchases for its own shops.
+  if (!purchase || (shopsOnly && !buyer.shopIds.includes(Number(purchase.receiving_location_id)))) notFound();
+  const atShop = String(purchase.location_type) === "RETAIL";
 
   const lotOf = new Map<number, string>();
   try {
@@ -219,14 +225,14 @@ async function PurchaseDetailContent({
       padding: 24,
     }}>
       <Link className="btn-link" href="/accounting/purchases">
-        ← Purchase List
+        ← {shopsOnly ? "Stock bought" : "Purchase List"}
       </Link>
 
       <h1>{purchase.purchase_no}</h1>
 
       <p>
         Status: <strong>{purchase.status}</strong>
-        {purchase.status === "POSTED" && (
+        {purchase.status === "POSTED" && !shopsOnly && (
           <>
             {" "}
             <Link className="btn-link" href={`/accounting/purchases?edit=${purchase.id}#purchase-entry`}>
@@ -263,7 +269,7 @@ async function PurchaseDetailContent({
               <td style={cell}>{purchase.invoice_date}</td>
             </tr>
             <tr>
-              <td style={cell}>Receiving Warehouse</td>
+              <td style={cell}>Stock goes to</td>
               <td style={cell}>
                 {purchase.location_code}
                 {" — "}
@@ -381,15 +387,23 @@ async function PurchaseDetailContent({
         {purchase.status === "POSTED" ? (
           <>
             <p>
-              Goods received on {purchase.posted_at ?? "—"}. The stock is in the warehouse.
+              Goods received on {purchase.posted_at ?? "—"}. The stock is in {atShop ? `the shop (${purchase.location_name}), ready to sell` : "the warehouse"}.
             </p>
-            <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <Link className="btn-link btn-link-primary" href="/accounting/stock-transfers">Move to the shop</Link>
-              <Link className="btn-link" href="/accounting/purchase-management">Pay the supplier</Link>
-              <Link className="btn-link" href="/accounting/catalogue">Add photos / put on website</Link>
-              <Link className="btn-link" href="/accounting/catalogue/new-stock">Tell customers</Link>
-              <Link className="btn-link" href={`/accounting/products/stickers?purchase=${purchase.id}`}>Print price stickers</Link>
-            </p>
+            {shopsOnly ? (
+              <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Link className="btn-link btn-link-primary" href="/accounting/sales">Start selling</Link>
+                <Link className="btn-link" href="/accounting/purchases">Enter another bill</Link>
+                <span style={{ color: "#64748b" }}>A mistake on this bill? Ask the head office to correct it. Paying the supplier is done by the head office.</span>
+              </p>
+            ) : (
+              <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {!atShop && <Link className="btn-link btn-link-primary" href="/accounting/stock-transfers">Move to the shop</Link>}
+                <Link className="btn-link" href="/accounting/purchase-management">Pay the supplier</Link>
+                <Link className="btn-link" href="/accounting/catalogue">Add photos / put on website</Link>
+                <Link className="btn-link" href="/accounting/catalogue/new-stock">Tell customers</Link>
+                <Link className="btn-link" href={`/accounting/products/stickers?purchase=${purchase.id}`}>Print price stickers</Link>
+              </p>
+            )}
           </>
         ) : purchase.status !== "DRAFT" ? (
           <p>
@@ -399,9 +413,8 @@ async function PurchaseDetailContent({
         ) : (
           <>
             <p>
-              Confirm the goods have physically arrived
-              at the central warehouse. Posting will
-              increase inventory and cannot be repeated.
+              Confirm the goods have arrived at {purchase.location_name}.
+              This adds them to its stock and cannot be repeated.
             </p>
 
             <form action={postGoodsReceiptAction}>
@@ -437,7 +450,7 @@ async function PurchaseDetailContent({
                 />
                 {" "}
                 I confirm that all listed quantities
-                were received at the selected warehouse.
+                were received.
               </label>
 
               <div style={{ marginTop: 20 }}>
@@ -445,7 +458,7 @@ async function PurchaseDetailContent({
                   type="submit"
                   style={{ padding: "12px 20px" }}
                 >
-                  Post Goods Receipt
+                  Goods received
                 </button>
               </div>
             </form>
@@ -453,7 +466,7 @@ async function PurchaseDetailContent({
         )}
       </section>
 
-      <section style={card}>
+      {!shopsOnly && <section style={card}>
         <h2>Supplier Payments</h2>
 
         <p>
@@ -467,7 +480,7 @@ async function PurchaseDetailContent({
         >
           View / Record Purchase Payments →
         </Link>
-      </section>
+      </section>}
     </main>
   );
 }

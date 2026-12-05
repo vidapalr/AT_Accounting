@@ -5,14 +5,14 @@ import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { buyingPlaces, requireBuyer } from "@/lib/buying-access";
 import { loadGstConfig } from "@/lib/gst/data";
 import PurchaseDraftForm, {
   type PurchaseDraft,
   type Prefill,
 } from "./PurchaseDraftForm";
 import styles from "./purchases.module.css";
-import { divisionTrade, getActiveDivisionId } from "@/lib/division-context";
+import { divisionTrade } from "@/lib/division-context";
 import { asTrade, tradeParts } from "@/lib/trade-types";
 import { loadPriceOverrides } from "@/lib/selling-price-data";
 
@@ -79,7 +79,8 @@ const messages: Record<string, string> = {
   updated: "Purchase draft updated successfully.",
   invalid: "Check the invoice details and purchase lines.",
   "business-not-found": "Legal business was not found.",
-  "master-invalid": "Select an active supplier and central warehouse.",
+  "master-invalid": "Choose an active supplier and a place to keep the stock (main store, or your shop).",
+  "see-only": "You can look at purchases but not enter them. Ask the owner for access.",
   "variant-invalid":
     "One or more SKUs are inactive or have invalid quantities.",
   "duplicate-invoice":
@@ -97,8 +98,10 @@ const messages: Record<string, string> = {
 };
 
 async function PurchaseContent({ searchParams }: Props) {
-  const user = await requireAccess("purchases");
-  const DIVISION_ID = await getActiveDivisionId(user);
+  const buyer = await requireBuyer();
+  const user = buyer.user;
+  const DIVISION_ID = buyer.divisionId;
+  const shopsOnly = buyer.shopsOnly;
   const tradeType = asTrade(await divisionTrade(user.legal_business_id, DIVISION_ID));
   const trade = tradeParts(tradeType);
   const query = await searchParams;
@@ -113,16 +116,11 @@ async function PurchaseContent({ searchParams }: Props) {
     [businessId]
   );
 
-  const [locations] = await db.execute<Location[]>(
-    `SELECT id, location_code, location_name
-     FROM acct_inventory_locations
-     WHERE legal_business_id = ?
-       AND division_id = ?
-       AND location_type = 'CENTRAL_WAREHOUSE'
-       AND status = 'ACTIVE'
-     ORDER BY location_name`,
-    [businessId, DIVISION_ID]
-  );
+  // Main store first, then the shops: a branch that bought stock itself takes it straight into its shop.
+  const locations = (await buyingPlaces(user, DIVISION_ID, shopsOnly)).map((l) => ({
+    ...l,
+    location_name: l.location_type === "RETAIL" ? `${l.location_name} (shop)` : l.location_name,
+  }));
 
   const [skus] = await db.execute<SKU[]>(
     `SELECT
@@ -200,6 +198,7 @@ async function PurchaseContent({ searchParams }: Props) {
       AND l.division_id = h.division_id
      WHERE h.legal_business_id = ?
        AND h.division_id = ?
+       ${shopsOnly ? `AND h.receiving_location_id IN (${buyer.shopIds.map(() => "?").join(",") || "NULL"})` : ""}
      GROUP BY
        h.id,
        h.purchase_no,
@@ -210,7 +209,7 @@ async function PurchaseContent({ searchParams }: Props) {
        h.status
      ORDER BY h.id DESC
      LIMIT 100`,
-    [businessId, DIVISION_ID]
+    [businessId, DIVISION_ID, ...(shopsOnly ? buyer.shopIds : [])]
   );
 
   const selectedPurchaseId = Number(query.purchase);
@@ -321,12 +320,14 @@ async function PurchaseContent({ searchParams }: Props) {
 
   return (
     <main className={styles.page}>
-      <Link
-        href="/accounting/suppliers"
-        className={`${styles.backLink} btn-link`}
-      >
-        ← Supplier Master
-      </Link>
+      {!shopsOnly && (
+        <Link
+          href="/accounting/suppliers"
+          className={`${styles.backLink} btn-link`}
+        >
+          ← Supplier Master
+        </Link>
+      )}
 
       <header className={styles.pageHeader}>
         <p>Buy stock · Step 1 of 2</p>
@@ -338,13 +339,21 @@ async function PurchaseContent({ searchParams }: Props) {
         </p>
       </header>
 
-      <p>
-        After saving, go to{" "}
-        <Link className="btn-link btn-link-primary" href="/accounting/purchase-management">
-          Supplier Bills and Payments
-        </Link>{" "}
-        to receive the goods and pay the supplier.
-      </p>
+      {shopsOnly ? (
+        <p>
+          Stock your shop bought: choose the supplier (or add a new one), type the bill number, date and items, and save.
+          Then press <strong>Goods received</strong> and the items are in your shop&apos;s stock, ready to sell.
+          Paying the supplier is done by the head office.
+        </p>
+      ) : (
+        <p>
+          After saving, go to{" "}
+          <Link className="btn-link btn-link-primary" href="/accounting/purchase-management">
+            Supplier Bills and Payments
+          </Link>{" "}
+          to receive the goods and pay the supplier. Stock a branch bought itself can go straight into its shop: choose the shop as the place.
+        </p>
+      )}
 
       {query.result && (
         <p role="status" className={styles.status}>
@@ -372,19 +381,21 @@ async function PurchaseContent({ searchParams }: Props) {
           <h2>Setup Required</h2>
           <p>
             Before entering a purchase, register at least
-            one supplier, active SKU and central warehouse.
+            one supplier, active item and a place to keep the stock.
           </p>
           <p>
             Suppliers: {suppliers.length}
             {" · "}
             SKUs: {skus.length}
             {" · "}
-            Central warehouses: {locations.length}
+            {shopsOnly ? "Your shops" : "Stock places"}: {locations.length}
           </p>
           <p style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            {suppliers.length === 0 && <Link href="/accounting/suppliers">Add a supplier</Link>}
-            {skus.length === 0 && <Link href="/accounting/products">Add an item</Link>}
-            {locations.length === 0 && <Link href="/branches">No main store for this division: open Branches and press Finish set-up</Link>}
+            {suppliers.length === 0 && (shopsOnly ? <span>Add the supplier with &quot;New supplier&quot; in the form below.</span> : <Link href="/accounting/suppliers">Add a supplier</Link>)}
+            {skus.length === 0 && !shopsOnly && <Link href="/accounting/products">Add an item</Link>}
+            {locations.length === 0 && (shopsOnly
+              ? <span>Your branch has no shop yet. Ask the owner to open Branches and press Finish set-up.</span>
+              : <Link href="/branches">No main store for this division: open Branches and press Finish set-up</Link>)}
           </p>
         </section>
       )}
@@ -438,7 +449,7 @@ async function PurchaseContent({ searchParams }: Props) {
                   "Supplier",
                   "Supplier Invoice",
                   "Invoice Date",
-                  "Warehouse",
+                  "Place",
                   "SKUs",
                   "Total",
                   "Status",

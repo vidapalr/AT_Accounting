@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
+import { requireBuyer } from "@/lib/buying-access";
 
 type SupplierType =
   | "MANUFACTURER"
@@ -49,7 +49,7 @@ const TYPES: SupplierType[] = [
 export async function quickCreateSupplierAction(
   input: QuickSupplierInput
 ): Promise<QuickSupplierResult> {
-  const user = await requireAccess("purchases");
+  const { user } = await requireBuyer();
   const businessId = user.legal_business_id;
 
   const name = input.supplierName?.trim() ?? "";

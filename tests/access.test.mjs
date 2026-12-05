@@ -44,10 +44,15 @@ test("lender cannot open anything yet; investor sees only their own page; manage
   assert.equal(homePath("INVESTOR"), "/accounting/my-investment");
   assert.equal(canOpenPath("CASHIER", "/accounting/my-investment"), false);
   assert.equal(canOpenPath("ACCOUNTANT", "/accounting/my-investment"), false);
-  for (const p of ["/accounting/sales", "/accounting/returns", "/accounting/customers", "/accounting/stock-count", "/accounting/cash-closing", "/accounting/shop-spending", "/accounting/free-stock"]) {
+  for (const p of ["/accounting/sales", "/accounting/returns", "/accounting/customers", "/accounting/stock-count", "/accounting/cash-closing", "/accounting/shop-spending", "/accounting/free-stock", "/accounting/purchases", "/accounting/purchases/12"]) {
     assert.equal(canOpenPath("DIVISION_MANAGER", p), true, p);
   }
-  for (const p of ["/dashboard", "/accounting/reports", "/accounting/purchases", "/accounting/journals", "/accounting/investor-shares", "/accounting/bank-accounts", "/users", "/accounting/both-sides", "/accounting/backup"]) {
+  // A branch enters stock it bought (owner, 5 Dec 2026) but does not pay suppliers or order.
+  for (const p of ["/accounting/purchases/12/payments", "/accounting/purchase-management", "/accounting/purchase-orders", "/accounting/suppliers", "/accounting/pay-supplier"]) {
+    assert.equal(canOpenPath("DIVISION_MANAGER", p), false, p);
+  }
+  assert.equal(canOpenPath("CASHIER", "/accounting/purchases"), false);
+  for (const p of ["/dashboard", "/accounting/reports", "/accounting/journals", "/accounting/investor-shares", "/accounting/bank-accounts", "/users", "/accounting/both-sides", "/accounting/backup"]) {
     assert.equal(canOpenPath("DIVISION_MANAGER", p), false, p);
   }
   assert.equal(homePath("DIVISION_MANAGER"), "/home");
