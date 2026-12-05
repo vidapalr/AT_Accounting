@@ -100,6 +100,7 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "114_user_work_scope", table: "acct_user_scopes" },
   { file: "116_cash_handover", table: "acct_change_settlements" },
   { file: "117_staff_photo", table: "acct_employees", column: "photo_key" },
+  // 118 only removes a check constraint, which this list cannot see; Payroll names it when it is missing.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
   { file: "084_letter_templates", table: "acct_letter_templates" },
