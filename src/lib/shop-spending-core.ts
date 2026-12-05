@@ -11,7 +11,11 @@ import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
 export type ShopSpendUser = { id: number; legal_business_id: number; scope_division_id?: number | null; role?: string; scope?: WorkScope | null };
-export type ShopSpendInput = { kind: string; note: string; payee: string; amount: string; drawerId: number; cashNotes?: string };
+export type ShopSpendInput = {
+  kind: string; note: string; payee: string; amount: string; drawerId: number; cashNotes?: string;
+  /** Paid with an investor's money instead of the drawer (drawerId is then 0): their bank, or they paid directly. */
+  investor?: { source: "INVESTOR_BANK" | "INVESTOR_CASH"; accountId: number; divisionId: number; branchId: number | null; method: "UPI" | "BANK_TRANSFER" | "CASH" | "CHEQUE" | "OTHER" };
+};
 export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolean };
 
 /** Notes a cash payment from a shop drawer as a proper expense. Throws QuickExpenseError with a plain message. */
@@ -23,12 +27,17 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
-    const [drawers] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, branch_id FROM acct_cash_accounts
-       WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,
-      [businessId, input.drawerId]
-    );
-    if (drawers.length !== 1 || !canUseBranch(user, Number(drawers[0].division_id), drawers[0].branch_id === null ? null : Number(drawers[0].branch_id))) throw new QuickExpenseError("That cash drawer is not available.");
+    const inv = input.investor;
+    const [drawers] = inv
+      ? [[{ id: 0, division_id: inv.divisionId, branch_id: inv.branchId }] as unknown as RowDataPacket[]]
+      : await conn.execute<RowDataPacket[]>(
+          `SELECT id, division_id, branch_id FROM acct_cash_accounts
+           WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,
+          [businessId, input.drawerId]
+        );
+    if (drawers.length !== 1 || !canUseBranch(user, Number(drawers[0].division_id), drawers[0].branch_id === null ? null : Number(drawers[0].branch_id))) {
+      throw new QuickExpenseError(inv ? "That place is not one you work in." : "That cash drawer is not available.");
+    }
 
     // The same person sending the same entry twice within a minute is a double tap, not two payments.
     if (!opts.skipDuplicateCheck) {
@@ -54,10 +63,10 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       amount: input.amount,
       divisionId: drawers[0].division_id === null ? null : Number(drawers[0].division_id),
       branchId: drawers[0].branch_id === null ? null : Number(drawers[0].branch_id),
-      pay: { source: "BUSINESS_CASH", accountId: input.drawerId, method: "CASH" },
+      pay: inv ? { source: inv.source, accountId: inv.accountId, method: inv.method } : { source: "BUSINESS_CASH", accountId: input.drawerId, method: "CASH" },
     });
     // Notes counted (change in notes or sent back by UPI).
-    if (input.cashNotes) {
+    if (input.cashNotes && !inv) {
       try {
         await saveCashHandover(conn, { businessId, cashAccountId: input.drawerId, date: todayIst(), direction: "OUT", amountPaise: BigInt(Math.round(Number(input.amount) * 100)), json: input.cashNotes, source: "EXPENSE", sourceId: saved.id, userId: user.id });
       } catch (e) {

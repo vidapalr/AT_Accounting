@@ -28,6 +28,7 @@ import {
   setupCapitalisationEntry,
   salesReturnEntry,
   stockDamageEntry,
+  openingStockEntry,
   stockFindEntry,
   supplierReturnEntry,
   supplierRefundEntry,
@@ -100,6 +101,7 @@ const SOURCE_ORDER: SourceType[] = [
   "SALES_REFUND",
   "STOCK_DAMAGE",
   "STOCK_FIND",
+  "OPENING_STOCK",
   "SUPPLIER_RETURN",
   "SUPPLIER_REFUND",
   "FREE_STOCK",
@@ -533,6 +535,19 @@ export async function buildLedgerDrafts(
   for (const f of finds) {
     add(`Stock found ${str(f.id)}`, () =>
       stockFindEntry({ id: Number(f.id), date: str(f.d), cost: str(f.total_cost), dims: dims(f.division_id, f.branch_id) })
+    );
+  }
+
+  // Opening stock without bills (migration 122; none before it is run). A zero-value entry has nothing to post.
+  const openings = await selectOptional(
+    conn,
+    `SELECT id, entry_no, division_id, branch_id, brought_by, CAST(total_cost AS CHAR) AS total_cost, DATE_FORMAT(entry_date, '%Y-%m-%d') AS d
+       FROM acct_opening_stock WHERE legal_business_id = ? AND status = 'POSTED' AND total_cost > 0 ORDER BY entry_date, id`,
+    [businessId]
+  );
+  for (const o of openings) {
+    add(`Opening stock ${str(o.entry_no)}`, () =>
+      openingStockEntry({ id: Number(o.id), entryNo: str(o.entry_no), date: str(o.d), cost: str(o.total_cost), byInvestor: str(o.brought_by) === "INVESTOR", dims: dims(o.division_id, o.branch_id) })
     );
   }
 

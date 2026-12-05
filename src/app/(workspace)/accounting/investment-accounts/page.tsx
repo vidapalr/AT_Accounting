@@ -155,6 +155,24 @@ async function InvestmentAccountsContent() {
       [businessId]
     );
 
+  // Stock investors brought in with no bill (Opening stock, migration 122): counts as money they put in.
+  let stockIn: RowDataPacket[] = [];
+  try {
+    [stockIn] = await db.execute<RowDataPacket[]>(
+      `SELECT o.entry_no, DATE_FORMAT(o.entry_date, '%Y-%m-%d') AS d, CAST(o.total_cost AS CHAR) AS total,
+              p.full_name, a.agreement_no, l.location_name
+         FROM acct_opening_stock o
+         JOIN acct_funding_parties p ON p.id = o.funding_party_id AND p.legal_business_id = o.legal_business_id
+         LEFT JOIN acct_funding_agreements a ON a.id = o.funding_agreement_id
+         JOIN acct_inventory_locations l ON l.id = o.location_id
+        WHERE o.legal_business_id = ? AND o.status = 'POSTED' AND o.brought_by = 'INVESTOR'
+        ORDER BY o.entry_date DESC, o.id DESC`,
+      [businessId]
+    );
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
+  }
+
   const totalInvested = balances.reduce(
     (sum, r) => sum + Number(r.investment_amount),
     0
@@ -376,6 +394,22 @@ async function InvestmentAccountsContent() {
         Investment returns and profit distributions
         are not interchangeable.
       </p>
+      {stockIn.length > 0 && (
+        <section style={{ marginTop: 28 }}>
+          <h2>Stock brought in by investors (no bill)</h2>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>{["Date", "Investor", "Agreement", "Place", "Entry", "Value"].map((h) => <th key={h} style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #e2e8f0" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {stockIn.map((r) => (
+                <tr key={String(r.entry_no)}>
+                  {[r.d, r.full_name, r.agreement_no ?? "—", r.location_name, r.entry_no].map((v, k) => <td key={k} style={{ padding: 8, borderBottom: "1px solid #e2e8f0" }}>{String(v)}</td>)}
+                  <td style={{ padding: 8, borderBottom: "1px solid #e2e8f0", textAlign: "right" }}>₹{inr(Number(r.total))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
     </main>
   );
 }
