@@ -106,6 +106,7 @@ export type HomeData = {
   requests: { mine: number; waitingForMe: number; ready: boolean };
   team: Array<{ id: number; name: string; job: string; branch: string; dayStatus: string | null; inTime: string | null; openRequests: number }>;
   branches: BranchCard[]; wholeGroup: boolean;
+  payslips: Array<{ id: number; month: string; net: bigint; paidOn: string }>;
 };
 
 /** Everything the home page shows for this login. */
@@ -123,8 +124,15 @@ export async function loadHome(user: HomeUser, today: string, isOwner: boolean):
   const req = await loadRequests(biz, working, isOwner);
   const team = working ? await myTeam(biz, working.id, today) : [];
 
+  // The person's own paid payslips (the WhatsApp message links to one of these).
+  const payslips = me ? await db.execute<Row[]>(
+    `SELECT id, salary_month, net_pay, DATE_FORMAT(paid_on, '%d %b %Y') AS paid FROM acct_payslips
+      WHERE legal_business_id = ? AND employee_id = ? AND status = 'PAID' ORDER BY salary_month DESC LIMIT 6`, [biz, me.id])
+    .then(([r]) => r.map((x) => ({ id: Number(x.id), month: String(x.salary_month), net: paise(x.net_pay), paidOn: x.paid ? String(x.paid) : "" })))
+    .catch((e) => { if (missing(e)) return []; throw e; }) : [];
+
   return {
-    me, today: day,
+    me, today: day, payslips,
     month: me ? {
       label: month.label, sales: mine?.score.netSales ?? 0n, bills: mine?.score.bills ?? 0,
       target: mine?.target ?? null, daysPresent: (mine?.attendance.present ?? 0) + (mine?.attendance.half ?? 0) / 2,

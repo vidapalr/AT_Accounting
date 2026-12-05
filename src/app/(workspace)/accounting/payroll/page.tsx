@@ -145,6 +145,10 @@ async function Content({ searchParams }: Props) {
                             </>
                           ) : null}
                           <Link className="btn-link btn-link-small" href={`/accounting/payroll/payslip/${s.id}`}>Payslip</Link>
+                          {s.status === "PAID" && (
+                            // Tap-to-send: opens WhatsApp with the payslip ready for this person; you press send.
+                            <a className="btn-link btn-link-small" href={`/api/payslip-whatsapp/${s.id}`} target="_blank" rel="noopener">WhatsApp</a>
+                          )}
                         </div>
                       </td>
                     </tr>
