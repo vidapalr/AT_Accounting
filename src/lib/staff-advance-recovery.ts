@@ -28,7 +28,9 @@ export async function takeBackAdvance(
   const rupees = (x: bigint) => `${x / 100n}.${String(x % 100n).padStart(2, "0")}`;
   const paymentId = await recordExpensePayment(conn, {
     businessId: p.businessId, divisionId: p.divisionId, expenseId: p.expenseId, date: p.date,
-    method: "ADVANCE", source: "BUSINESS_CASH", bankId: null, cashId: null, amount: rupees(p.amount),
+    // No drawer or bank moves. The source is not "cash": the live table allows a cash payment only by cash
+    // (chk_exp_pay_method). The books, reports and money-flow pages skip ADVANCE rows whatever the source says.
+    method: "ADVANCE", source: "BUSINESS_BANK", bankId: null, cashId: null, amount: rupees(p.amount),
     remarks: "Taken off salary against advance", userId: p.userId,
   });
   for (const share of shares) {
