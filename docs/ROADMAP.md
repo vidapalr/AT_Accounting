@@ -598,3 +598,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Actual year from posted entries only (`src/lib/bank-report/data.ts`): last 12 months, scaled when the books are younger; position on today. Set-up costs paid once are left out of yearly running costs; investor return cost counts as interest.
 - Pure engine `src/lib/bank-report/engine.ts` (tests in tests/bank-report.test.mjs): EMI and month-by-month repayment, operating statement (CMA II), balance sheet (CMA III, cash is the balancing figure so it always balances and equals the cash flow), funds flow (CMA VI), ratios (DSCR, current ratio, debt-equity, TOL/TNW, net margin, break-even), working capital gap and MPBF second method (CMA IV/V). Warnings: short history, no sales, loan + own money ≠ project cost, cash short, net worth negative, average DSCR < 1.25.
 - Saved in acct_bank_reports (migration 121); "I have checked these figures" marks it reviewed; any saved change takes the tick off. PDF/Excel come from the page download buttons; print hides the forms.
+
+## Branch enters stock it bought (5 Dec 2026; no migration; tracker 1.36)
+
+- New access part `shop_buying` ("Stock bought by their shop"): owner, accountant and manager by default (people on a custom access form need it ticked). Not group-wide.
+- `src/lib/buying-access.ts`: `requireBuyer()` (full buyer = purchases access; branch buyer = only RETAIL places of branches in their scope), `buyingPlaces()`, `mayBuyInto()`.
+- Purchases page, purchase detail, draft save, goods receipt, quick supplier and quick item now use it. A purchase can be received straight into a shop (RETAIL) as well as a main store; owner/accountant can do the same. Branch login: list and detail limited to its shops; no edit of received bills, no payments, no orders, no supplier master; selling price typed on a line is set only for items with no price yet (owner's prices never changed from a branch).
+- Home page button "Stock we bought".

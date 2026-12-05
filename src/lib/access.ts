@@ -54,7 +54,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
     "Dashboard, reports, sales, returns, purchases, suppliers, products, expenses and advances. Cannot post to the ledger, change opening balances, periods, investors, bank set-up or users.",
   CASHIER: "Sales and billing, sales returns and customers. Nothing else.",
   DIVISION_MANAGER:
-    "Runs the shop floor of the branches (or divisions) chosen under Where they work: sales and billing, returns, customers, stock, stock count, cash closing, shop spending and free-stock requests. Every page shows only those places. No purchases, reports, profit, bank or user set-up.",
+    "Runs the shop floor of the branches (or divisions) chosen under Where they work: sales and billing, returns, customers, stock, stock bought by their shop, stock count, cash closing, shop spending and free-stock requests. Every page shows only those places. No paying suppliers, reports, profit, bank or user set-up.",
   INVESTOR:
     "Sees only their own investment: money put in and paid back, their profit share for any period, and their agreement terms. Nothing else in the portal.",
   AUDITOR:
@@ -67,6 +67,7 @@ export type Feature =
   | "sales"
   | "returns"
   | "purchases"
+  | "shop_buying"
   | "products"
   | "expenses"
   | "stock"
@@ -92,6 +93,8 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   sales: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
   returns: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
   purchases: ["GROUP_OWNER", "ACCOUNTANT"],
+  // Stock bought by a branch for its own shop (owner, 5 Dec 2026): the purchase page shows only their shops.
+  shop_buying: ["GROUP_OWNER", "ACCOUNTANT", "DIVISION_MANAGER"],
   products: ["GROUP_OWNER", "ACCOUNTANT"],
   expenses: ["GROUP_OWNER", "ACCOUNTANT"],
   stock: ["GROUP_OWNER", "ACCOUNTANT", "DIVISION_MANAGER"],
@@ -175,6 +178,7 @@ export const ACCESS_MODULES: { feature: Feature; name: string; hint: string }[] 
   { feature: "approval_requests", name: "Money waiting for approval", hint: "Large entries waiting for a check" },
   { feature: "products", name: "Products and prices", hint: "Items, prices, photos, offers" },
   { feature: "purchases", name: "Buying stock", hint: "Purchases, orders, suppliers, moving stock" },
+  { feature: "shop_buying", name: "Stock bought by their shop", hint: "Enter a supplier bill for stock bought by their own branch" },
   { feature: "supplier_returns", name: "Returns to suppliers", hint: "Send goods back, supplier statements" },
   { feature: "both_sides", name: "Customers who are also suppliers", hint: "Set one amount off against the other" },
   { feature: "expenses", name: "Expenses and assets", hint: "Bills for rent, power, assets, deposits" },
@@ -286,6 +290,8 @@ export function canOpenPath(who: Who, path: string): boolean {
   // "My investment" is only for investor logins; for everyone else it just bounced to the dashboard.
   if (featureForPath(path) === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;
+  // The purchase entry and its detail page also serve a branch entering stock it bought itself.
+  if (/^\/accounting\/purchases(\/\d+)?$/.test(clean) && canAccess(who, "shop_buying")) return true;
   const feature = featureForPath(path);
   return feature !== null && canAccess(who, feature);
 }

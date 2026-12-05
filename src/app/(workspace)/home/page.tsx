@@ -23,6 +23,7 @@ const ACTIONS: Array<{ href: string; label: string }> = [
   { href: "/accounting/returns", label: "Customer return" },
   { href: "/accounting/stock", label: "Stock on hand" },
   { href: "/accounting/stock-count", label: "Count stock" },
+  { href: "/accounting/purchases", label: "Stock we bought" },
   { href: "/accounting/shop-spending", label: "Shop spending" },
   { href: "/accounting/cash-closing", label: "Close the day" },
   { href: "/accounting/requests", label: "Leave and requests" },

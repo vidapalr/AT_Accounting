@@ -215,7 +215,7 @@ export default function PurchaseDraftForm({
         </label>
 
         <label className={styles.field}>
-          Receiving Warehouse
+          Stock goes to
           <select
             name="location_id"
             required
@@ -230,7 +230,7 @@ export default function PurchaseDraftForm({
             }
             className={styles.control}
           >
-            <option value="">Select Warehouse</option>
+            <option value="">Choose the place</option>
             {locations.map((location) => (
               <option
                 key={location.id}

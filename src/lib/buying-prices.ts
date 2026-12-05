@@ -11,10 +11,11 @@ const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`
  * The selling price typed on a purchase line becomes the item's price everywhere (bills, stock moves,
  * website unless it has its own price): usual price as typed, minimum and maximum worked out from this
  * purchase's cost (see pricing-rules). Lines with no price typed leave the item's prices as they are.
- * Inside the purchase's transaction.
+ * Inside the purchase's transaction. onlyNew (a branch login): only items with no price yet get one; prices the
+ * owner set are never changed from a branch (owner, 4 Dec 2026: prices are changed only by the owner).
  */
 export async function saveBuyingPrices(conn: PoolConnection, businessId: number, userId: number,
-  lines: Array<{ variantId: number; unitCost: string; pricePaise: bigint | null }>): Promise<void> {
+  lines: Array<{ variantId: number; unitCost: string; pricePaise: bigint | null }>, onlyNew = false): Promise<void> {
   if (!lines.some((l) => l.pricePaise !== null && l.pricePaise > 0n)) return;
   const { roundStep, markups } = await priceSettings(businessId);
   for (const l of lines) {
@@ -22,10 +23,13 @@ export async function saveBuyingPrices(conn: PoolConnection, businessId: number,
     const band = priceBand(cost4ToPaise(l.unitCost), l.pricePaise, roundStep, markups);
     try {
       await conn.execute(
-        `INSERT INTO acct_selling_prices (legal_business_id, variant_id, min_price, max_price, suggested_price, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE min_price = VALUES(min_price), max_price = VALUES(max_price),
-                                 suggested_price = VALUES(suggested_price), updated_by = VALUES(updated_by)`,
+        onlyNew
+          ? `INSERT IGNORE INTO acct_selling_prices (legal_business_id, variant_id, min_price, max_price, suggested_price, updated_by)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          : `INSERT INTO acct_selling_prices (legal_business_id, variant_id, min_price, max_price, suggested_price, updated_by)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE min_price = VALUES(min_price), max_price = VALUES(max_price),
+                                     suggested_price = VALUES(suggested_price), updated_by = VALUES(updated_by)`,
         [businessId, l.variantId, rupees(band.min), rupees(band.max), rupees(band.usual), userId]
       );
     } catch (e) {

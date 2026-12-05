@@ -10,6 +10,7 @@ import type { PoolConnection } from "mysql2/promise";
 import { db } from "@/lib/db";
 import { refreshOrderForPurchase } from "@/lib/purchase-order-progress";
 import { requireAccess } from "@/lib/auth";
+import { mayBuyInto, requireBuyer } from "@/lib/buying-access";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { applyPurchaseGst, netCost, purchaseLineCredits } from "@/lib/gst/data";
@@ -179,8 +180,9 @@ async function savePurchaseDraft(
   form: FormData,
   purchaseId?: number
 ): Promise<void> {
-  const user = await requireAccess("purchases");
-  const DIVISION_ID = await getActiveDivisionId(user);
+  const buyer = await requireBuyer();
+  const user = buyer.user;
+  const DIVISION_ID = buyer.divisionId;
   const businessId = user.legal_business_id;
 
   const supplierId = positiveId(field(form, "supplier_id"));
@@ -231,7 +233,7 @@ async function savePurchaseDraft(
       if (purchaseId !== undefined) {
         const [existingPurchase] =
           await conn.execute<RowDataPacket[]>(
-            `SELECT id, purchase_no
+            `SELECT id, purchase_no, receiving_location_id
              FROM acct_purchase_headers
              WHERE id = ?
                AND legal_business_id = ?
@@ -241,7 +243,9 @@ async function savePurchaseDraft(
             [purchaseId, businessId, DIVISION_ID]
           );
 
-        editable = existingPurchase.length === 1;
+        // A branch login may only change drafts for its own shops.
+        editable = existingPurchase.length === 1 &&
+          (!buyer.shopsOnly || buyer.shopIds.includes(Number(existingPurchase[0].receiving_location_id)));
         purchaseNo =
           String(existingPurchase[0]?.purchase_no ?? "");
       }
@@ -267,20 +271,23 @@ async function savePurchaseDraft(
         );
 
         const [locations] = await conn.execute<RowDataPacket[]>(
-          `SELECT id
+          `SELECT id, location_type
            FROM acct_inventory_locations
            WHERE legal_business_id = ?
              AND division_id = ?
              AND id = ?
-             AND location_type = 'CENTRAL_WAREHOUSE'
              AND status = 'ACTIVE'`,
           [businessId, DIVISION_ID, locationId]
         );
 
+        // Main store, or a shop (a branch that bought its own stock); a branch login only its own shops.
+        const placeAllowed = mayBuyInto(buyer, locations[0] as { id: number; location_type: string } | undefined);
+
         if (
           division.length !== 1 ||
           suppliers.length !== 1 ||
-          locations.length !== 1
+          locations.length !== 1 ||
+          !placeAllowed
         ) {
           outcome = "master-invalid";
         } else {
@@ -469,7 +476,7 @@ async function savePurchaseDraft(
                 );
                 await saveLot(conn, lineInsert.insertId, line.lot);
               }
-              await saveBuyingPrices(conn, businessId, user.id, lines);
+              await saveBuyingPrices(conn, businessId, user.id, lines, buyer.shopsOnly);
               await savePurchaseGst(conn, businessId, savedPurchaseId, billTax);
 
               await conn.execute(

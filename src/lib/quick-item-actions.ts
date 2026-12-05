@@ -4,8 +4,7 @@ import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
-import { getActiveDivisionId } from "@/lib/division-context";
+import { requireBuyer } from "@/lib/buying-access";
 import type { PoolConnection } from "mysql2/promise";
 
 import { insertProduct, insertVariant } from "@/lib/product-master-core";
@@ -22,8 +21,7 @@ export type QuickItemResult =
  * size / colour (or adds it), with codes and barcode given automatically. Returns the item to put on the line.
  */
 export async function quickCreateItemAction(input: QuickItemInput): Promise<QuickItemResult> {
-  const user = await requireAccess("purchases");
-  const divisionId = await getActiveDivisionId(user);
+  const { user, divisionId } = await requireBuyer();
   const businessId = user.legal_business_id;
   const name = String(input.productName ?? "").trim().replace(/\s+/g, " ");
   const size = String(input.size ?? "").trim().slice(0, 40);
@@ -91,8 +89,7 @@ export type GridResult =
  * go, and gives back the lines to put on the purchase. Nothing is bought here: the purchase is saved as usual.
  */
 export async function gridItemsAction(input: GridInput): Promise<GridResult> {
-  const user = await requireAccess("purchases");
-  const divisionId = await getActiveDivisionId(user);
+  const { user, divisionId } = await requireBuyer();
   const businessId = user.legal_business_id;
   const name = String(input.productName ?? "").trim().replace(/\s+/g, " ");
   const unit = ["PCS", "SET", "METER"].includes(input.unit) ? input.unit : "PCS";
