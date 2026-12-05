@@ -573,3 +573,11 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Payroll: a "WhatsApp" button on each paid payslip (and "Send on WhatsApp" on the payslip page) opens WhatsApp with the payslip message ready for the employee (tap-to-send, free): month, days paid, gross, what was taken off (only lines that are not zero), paid amount and date, and a link to the full payslip. `/api/payslip-whatsapp/[id]` (salary access) builds it (`payslipMessage` in `src/lib/payroll/payslip-message.ts`, `payslipWhatsapp` in `src/lib/payslip-send.ts`) and notes PAYSLIP_WHATSAPP_OPENED in the audit log.
 - The link opens `/home/payslip/[id]`: only that employee after logging in (or staff managers); My home lists the person's last six paid payslips.
 - Edge cases: unpaid slip cannot be sent; no WhatsApp number falls back to the phone number, and with neither Payroll says to add one; a person who left still has the number on record and gets it; only that person's own figures are in their message.
+
+## Electronic signatures (5 Dec 2026; migration 119)
+
+- Set-up > Signature (`/accounting/signature`, owner only): draw the signature (finger or mouse) or choose a picture, plus name and title. Stored as a media file (trimmed PNG, sharp) with settings `esign_image_key`, `esign_name`, `esign_title`.
+- Printed by `ESignatureBlock` (screen) and in PDFs (`letterPackToPdf(..., mark)`, `paperToPdf({ signature })`) on: paid payslips (`PayslipView`, both the staff and the employee page, and the kept PDF), staff letters (preview without code; the kept PDF is signed with a code), paid vouchers ("Approved by"). Drafts and cancelled vouchers keep a plain line.
+- Each signed paper gets one check code, made the first time it is shown and kept (`signDocument` in `src/lib/esign.ts`, table `acct_document_signatures`, readable codes like PS-7KQ4-9M2X from `esign-core.ts`). Public `/verify/<code>` (noindex) shows kind, title, masked name, company, signer and date, never amounts.
+- Edge cases: no signature saved = plain line as before; before 119 the signature shows without a code; two people opening a paper at once share one code (unique key, retry); changing the signature later does not change papers already signed (their signer name and date are kept); removing it keeps old codes checkable.
+- Not yet: funding agreement Word drafts, investor statements.

@@ -1,5 +1,7 @@
 import Letterhead from "@/components/Letterhead";
 import type { LetterPack, MoneyRow, PackBlock } from "@/lib/letter-pack";
+import type { SignedMark } from "@/lib/esign";
+import ESignatureBlock from "@/components/ESignatureBlock";
 import { inr } from "@/lib/reports/money";
 
 const NAVY = "#142c50";
@@ -28,7 +30,7 @@ function Money({ rows }: { rows: MoneyRow[] }) {
   );
 }
 
-function Block({ b, pack, compact }: { b: PackBlock; pack: LetterPack; compact: boolean }) {
+function Block({ b, pack, compact, mark }: { b: PackBlock; pack: LetterPack; compact: boolean; mark: SignedMark | null }) {
   if (b.kind === "p") return <p style={{ textAlign: "justify", margin: compact ? "0 0 6px" : "0 0 10px" }}>{b.text}</p>;
   if (b.kind === "h") return <h3 style={{ color: NAVY, fontSize: compact ? 13 : 14.5, margin: compact ? "8px 0 2px" : "14px 0 4px" }}>{b.text}</h3>;
   if (b.kind === "note") return <p style={{ color: "#64748b", fontSize: 12 }}>{b.text}</p>;
@@ -45,8 +47,7 @@ function Block({ b, pack, compact }: { b: PackBlock; pack: LetterPack; compact: 
     return (
       <div style={{ marginTop: 18 }}>
         <div>Yours sincerely,</div>
-        <div style={{ fontWeight: 700 }}>For {pack.employer}</div>
-        <div style={{ marginTop: 44, borderTop: "1px solid #0f172a", width: 220, paddingTop: 4 }}>Authorised Signatory</div>
+        <ESignatureBlock mark={mark} company={pack.employer} />
       </div>
     );
   }
@@ -65,7 +66,7 @@ function Block({ b, pack, compact }: { b: PackBlock; pack: LetterPack; compact: 
  * A staff letter on screen, one A4 sheet per page of the pack, ready to print. Draws the same
  * LetterPack as the PDF (src/lib/letter-pack-pdf.ts).
  */
-export default function LetterPackView({ pack, address }: { pack: LetterPack; address: string }) {
+export default function LetterPackView({ pack, address, mark = null }: { pack: LetterPack; address: string; mark?: SignedMark | null }) {
   const total = pack.pages.length;
   return (
     <>
@@ -87,7 +88,7 @@ export default function LetterPackView({ pack, address }: { pack: LetterPack; ad
           ) : (
             <h2 style={{ textAlign: "center", color: NAVY, margin: "18px 0 14px", fontSize: 18 }}>{page.title}</h2>
           )}
-          {page.blocks.map((b, j) => <Block key={j} b={b} pack={pack} compact={page.compact === true} />)}
+          {page.blocks.map((b, j) => <Block key={j} b={b} pack={pack} compact={page.compact === true} mark={mark} />)}
           <div style={{ display: "flex", justifyContent: "space-between", borderTop: `1px solid ${LINE}`, marginTop: 22, paddingTop: 6, color: "#64748b", fontSize: 11 }}>
             <span>Ref: {pack.ref}</span><span>Page {i + 1} of {total}</span><span>{total > 1 && i > 0 ? "Employee's initials: ________" : pack.employer}</span>
           </div>

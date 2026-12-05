@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { previewMark } from "@/lib/esign";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -103,7 +104,7 @@ async function Content({ params, searchParams }: Props) {
         </p>
       </div>
 
-      {pack && <LetterPackView pack={pack} address={address} />}
+      {pack && <LetterPackView pack={pack} address={address} mark={await previewMark(user.legal_business_id)} />}
       {!pack && <section data-print-sheet style={{ border: "1px solid #cbd5e1", padding: 28, background: "#fff", color: "#0f172a", lineHeight: 1.6 }}>
         <Letterhead address={address} />
 

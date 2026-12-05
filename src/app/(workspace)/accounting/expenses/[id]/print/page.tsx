@@ -1,4 +1,7 @@
 import { Suspense } from "react";
+import ESignatureBlock from "@/components/ESignatureBlock";
+import { signDocument } from "@/lib/esign";
+import { requestOrigin } from "@/lib/tenant";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -76,6 +79,10 @@ async function Content({ params, searchParams }: Props) {
   const paymentId = isVoucher ? Number(paymentText) : 0;
   const printedBefore = await printCount(businessId, isVoucher ? "VOUCHER" : "EXPENSE_RECORD", isVoucher ? paymentId : expenseId);
   const amount = isVoucher ? voucher!.amount : e.amount;
+  // A paid voucher (not cancelled) is approved with the owner's electronic signature (owner, 5 Dec 2026).
+  const mark = isVoucher && voucher!.status !== "VOID"
+    ? await signDocument({ businessId, kind: "VOUCHER", docId: paymentId, title: `${String(voucher!.voucher_no)}, ${String(voucher!.pay_date)}`, person: String(e.payee_name ?? "") || null, origin: await requestOrigin() })
+    : null;
   const title = isVoucher
     ? voucher!.voucher_type === "BPV" ? "BANK PAYMENT VOUCHER" : voucher!.voucher_type === "CPV" ? "CASH PAYMENT VOUCHER"
       : voucher!.voucher_type === "OPV" ? "PAYMENT VOUCHER (PAID BY OWNER)" : "PAYMENT VOUCHER (PAID BY INVESTOR)"
@@ -156,11 +163,18 @@ async function Content({ params, searchParams }: Props) {
           </p>
         )}
 
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 56, fontSize: 13 }}>
-          <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Prepared by</div>
-          <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Approved by</div>
-          {isVoucher && <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Received by (signature)</div>}
-        </div>
+        {mark ? (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, marginTop: 24, fontSize: 13, flexWrap: "wrap" }}>
+            <ESignatureBlock mark={mark} role="Approved by" />
+            <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Received by (signature)</div>
+          </div>
+        ) : (
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 56, fontSize: 13 }}>
+            <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Prepared by</div>
+            <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Approved by</div>
+            {isVoucher && <div style={{ borderTop: "1px solid #334155", paddingTop: 4, width: "28%" }}>Received by (signature)</div>}
+          </div>
+        )}
       </section>
     </main>
   );

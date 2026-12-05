@@ -1,6 +1,10 @@
 import type { RowDataPacket } from "mysql2";
 
 import { getBrand } from "@/lib/brand";
+import { signDocument } from "@/lib/esign";
+import { requestOrigin } from "@/lib/tenant";
+import { monthWords } from "@/lib/payroll/payslip-message";
+import ESignatureBlock from "@/components/ESignatureBlock";
 
 type Earning = { code: string; name: string; full: string; earned: string };
 const inr = (v: unknown) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -13,6 +17,10 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
  */
 export default async function PayslipView({ p }: { p: RowDataPacket }) {
   const brand = await getBrand();
+  // A paid payslip is signed electronically (owner, 5 Dec 2026); a draft keeps a plain line.
+  const mark = p.status === "PAID"
+    ? await signDocument({ businessId: Number(p.legal_business_id), kind: "PAYSLIP", docId: Number(p.id), title: `Salary for ${monthWords(String(p.salary_month))}`, person: String(p.full_name), origin: await requestOrigin() })
+    : null;
   const detail = JSON.parse(String(p.detail_json ?? "{}")) as { earnings?: Earning[]; notes?: string[] };
   const [yy, mm] = String(p.salary_month).split("-");
   const deductions: Array<[string, unknown]> = [
@@ -54,7 +62,7 @@ export default async function PayslipView({ p }: { p: RowDataPacket }) {
       <p style={{ fontSize: 18, fontWeight: 800, margin: "14px 0" }}>Net pay: {inr(p.net_pay)}{p.paid_on ? <span style={{ fontWeight: 400, fontSize: 14 }}> · paid on {new Date(String(p.paid_on)).toLocaleDateString("en-GB")}</span> : <span style={{ fontWeight: 400, fontSize: 14, color: "#b45309" }}> · not paid yet</span>}</p>
       {employer > 0 ? <p style={{ fontSize: 13, color: "#475569" }}>Paid by {brand.groupName} on top of your salary: PF and pension {inr(Number(p.er_epf) + Number(p.er_eps))}, ESI {inr(p.er_esi)}.</p> : null}
       {(detail.notes ?? []).map((n, i) => <p key={i} style={{ fontSize: 13, color: "#b45309" }}>{n}</p>)}
-      <p style={{ marginTop: 32 }}>For {brand.groupName.toUpperCase()}<br /><br />_____________________________<br />Authorised signatory</p>
+      <ESignatureBlock mark={mark} company={brand.groupName.toUpperCase()} />
     </div>
   );
 }

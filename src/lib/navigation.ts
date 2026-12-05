@@ -281,6 +281,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "GST settings", href: "/accounting/gst-settings", hint: "GST registration: not registered, regular or composition" },
       { label: "Registrations and portal logins", href: "/accounting/registrations", hint: "PF, ESI, GST, income tax numbers, logins and passwords (encrypted)" },
       { label: "Bill terms", href: "/accounting/bill-terms", hint: "Terms and conditions printed on every bill" },
+      { label: "Signature", href: "/accounting/signature", hint: "Your electronic signature on payslips, letters and vouchers" },
       { label: "Two-step login", href: "/accounting/security", hint: "Authenticator code after your password" },
       { label: "Backup", href: "/accounting/backup", hint: "Download a full copy of your accounting data" },
     ],
