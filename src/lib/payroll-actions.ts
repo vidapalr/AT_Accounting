@@ -191,8 +191,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
         console.error("Payroll payment failed:", error);
         // Say what went wrong in a few words, so it can be pasted back and fixed (no figures, no personal data).
         const why = error && typeof error === "object" ? String((error as { sqlMessage?: string; message?: string }).sqlMessage ?? (error as Error).message ?? "").slice(0, 120) : "";
-        if (why.includes("chk_exp_pay_source")) problems.push("taking back the advance needs the database file 118_advance_taken_off_salary to be run first");
-        else problems.push(`one payment could not be saved${why ? ` (${why})` : ""}`);
+        problems.push(`one payment could not be saved${why ? ` (${why})` : ""}`);
       }
     } finally {
       conn.release();
