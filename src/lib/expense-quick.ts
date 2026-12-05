@@ -25,6 +25,8 @@ export type QuickExpense = {
   pay: {
     source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK";
     accountId: number;
+    /** Any active drawer may pay (salary: the staff are the group's; the drawer's own branch is kept on the cash line). */
+    anyDrawer?: boolean;
     method: "CASH" | "UPI" | "BANK_TRANSFER" | "CARD" | "CHEQUE" | "OTHER";
     reference?: string;
   };
@@ -58,8 +60,8 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
     const [rows] = await conn.execute<RowDataPacket[]>(
       `SELECT id FROM acct_cash_accounts
        WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'
-         AND (division_id IS NULL OR division_id <=> ?) AND (branch_id IS NULL OR branch_id <=> ?)`,
-      [e.businessId, e.pay.accountId, e.divisionId, e.branchId]
+         ${e.pay.anyDrawer ? "" : "AND (division_id IS NULL OR division_id <=> ?) AND (branch_id IS NULL OR branch_id <=> ?)"}`,
+      e.pay.anyDrawer ? [e.businessId, e.pay.accountId] : [e.businessId, e.pay.accountId, e.divisionId, e.branchId]
     );
     if (rows.length !== 1) throw new QuickExpenseError("That cash drawer cannot be used here.");
     cashId = e.pay.accountId;

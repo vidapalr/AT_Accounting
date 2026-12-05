@@ -142,7 +142,7 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       const division = salaryParts[0].divisionId;
       const branch = salaryParts[0].branchId;
       const today = todayInIndia();
-      const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : kind === "INVESTOR" ? "INVESTOR_BANK" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE" };
+      const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : kind === "INVESTOR" ? "INVESTOR_BANK" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE", anyDrawer: true };
 
       const salary = await recordQuickExpense(conn, {
         businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "SALARY",
@@ -187,7 +187,12 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       await conn.rollback().catch(() => {});
       if (isRedirect(error)) throw error;
       if (error instanceof QuickExpenseError) problems.push(error.message);
-      else { console.error("Payroll payment failed:", error); problems.push("one payment could not be saved"); }
+      else {
+        console.error("Payroll payment failed:", error);
+        // Say what went wrong in a few words, so it can be pasted back and fixed (no figures, no personal data).
+        const why = error && typeof error === "object" ? String((error as { sqlMessage?: string; message?: string }).sqlMessage ?? (error as Error).message ?? "").slice(0, 120) : "";
+        problems.push(`one payment could not be saved${why ? ` (${why})` : ""}`);
+      }
     } finally {
       conn.release();
     }
