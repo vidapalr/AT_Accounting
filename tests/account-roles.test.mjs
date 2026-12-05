@@ -33,3 +33,16 @@ test("two roles on one account, or taking another role's standard code, is refus
   assert.equal(mappingProblems(buildCodeMap([{ role: "SALES", code: ACCOUNT.DELIVERY_INCOME }])).length, 1);
   assert.equal(mappingProblems(buildCodeMap([{ role: "SALES", code: "4100" }])).length, 0);
 });
+
+test("missing role accounts and the kind of account they are made as", async () => {
+  const { missingRoleAccounts, roleAccountKind, buildCodeMap: build, ACCOUNT_ROLES: roles } = await import("../src/lib/ledger/account-roles.ts");
+  const all = new Set(roles.map((r) => r.standardCode));
+  assert.deepEqual(missingRoleAccounts(build([]), all), []);
+  all.delete("3200");
+  assert.deepEqual(missingRoleAccounts(build([]), all).map((r) => r.standardCode), ["3200"]);
+  // Mapped to another account that exists: not missing.
+  all.add("3900");
+  assert.deepEqual(missingRoleAccounts(build([{ role: "INVESTOR_CAPITAL", code: "3900" }]), all), []);
+  assert.deepEqual(roleAccountKind("Capital"), { type: "EQUITY", normal: "CREDIT" });
+  assert.deepEqual(roleAccountKind("Cost of sales"), { type: "EXPENSE", normal: "DEBIT" });
+});

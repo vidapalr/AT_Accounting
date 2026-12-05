@@ -102,6 +102,7 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "117_staff_photo", table: "acct_employees", column: "photo_key" },
   // 118 is not needed (see the file).
   { file: "119_esignatures", table: "acct_document_signatures" },
+  // 120 only changes data (group-office salary accounts, missing divisions); nothing to detect.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
   { file: "084_letter_templates", table: "acct_letter_templates" },

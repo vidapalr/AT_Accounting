@@ -51,7 +51,7 @@ async function Content({ searchParams }: Props) {
   return (
     <main className={styles.page}>
       <h1>Find by lot</h1>
-      <p>A customer complains about the shade or print? Type the lot (dye batch) to see which supplier and purchase it came from, and who bought from that lot.</p>
+      <p>A customer complains about an item? Type the lot or batch number to see which supplier and purchase it came from, and who bought from that lot.</p>
       {notReady && <p role="alert" style={{ color: "#b91c1c" }}>Not set up yet: run the database file 070_lots.</p>}
       <form method="GET" style={{ display: "flex", gap: 8, flexWrap: "wrap", maxWidth: 520, margin: "12px 0" }}>
         <input type="search" name="q" defaultValue={q} placeholder="Lot name, e.g. Lot 12" maxLength={60}

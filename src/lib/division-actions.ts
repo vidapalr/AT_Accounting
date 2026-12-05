@@ -1,6 +1,8 @@
 
 "use server";
 
+import { ensureDivisionStore } from "@/lib/branch-places";
+import { branchLetters, companyDivisionLetters } from "@/lib/readable-codes";
 import { asTrade } from "@/lib/trade-types";
 
 import { revalidatePath } from "next/cache";
@@ -52,8 +54,19 @@ async function createDivision(
   const user = await requireGroupOwner();
 
   const businessId = user.legal_business_id;
-  const code = await nextCode(db, { table: "acct_divisions", column: "code", prefix: "DIV-", width: 2, where: "legal_business_id = ?", params: [businessId] });
   const name = readText(formData, "name");
+  // Readable code: the division's letters (the same ones its paper numbers use), never another division's.
+  const [others] = await db.execute<RowDataPacket[]>(
+    `SELECT d.id, d.name, s.setting_value AS saved FROM acct_divisions d
+       LEFT JOIN acct_business_settings s ON s.legal_business_id = d.legal_business_id AND s.setting_key = CONCAT('doc_division_code_', d.id)
+      WHERE d.legal_business_id = ?`, [businessId]);
+  const [codes] = await db.execute<RowDataPacket[]>(`SELECT code FROM acct_divisions WHERE legal_business_id = ?`, [businessId]);
+  const taken = new Set(codes.map((r) => String(r.code).toUpperCase()));
+  // A new division's letters are its initials ("Abhiram Medicals" -> AM), kept for good as its saved letters, so they
+  // never change when other divisions are added. Older divisions keep the letters they already print.
+  const usedLetters = [...companyDivisionLetters(others.map((r) => ({ id: Number(r.id), name: String(r.name), saved: r.saved ? String(r.saved) : null }))).values()];
+  let code = branchLetters(name, usedLetters);
+  if (taken.has(code)) code = await nextCode(db, { table: "acct_divisions", column: "code", prefix: "DIV-", width: 2, where: "legal_business_id = ?", params: [businessId] });
 
   const validation = validateDivision(code, name);
 
@@ -102,6 +115,12 @@ async function createDivision(
        VALUES (?, ?, ?, 'ACTIVE')`,
       [businessId, code, name]
     );
+    await connection.execute(
+      `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
+      [businessId, `doc_division_code_${result.insertId}`, /^[A-Z]{2,4}$/.test(code) ? code : branchLetters(name, usedLetters), user.id]);
+    // Its main store, so it can buy stock straight away (purchases are received into the division's main store).
+    await ensureDivisionStore(connection, { businessId, divisionId: result.insertId, divisionName: name, userId: user.id });
     // What the division sells; its forms follow it (column added by migration 102).
     const trade = asTrade(readText(formData, "trade_type"));
     await connection.execute(`UPDATE acct_divisions SET trade_type = ? WHERE id = ?`, [trade, result.insertId]).catch((e: { code?: string }) => {

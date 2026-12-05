@@ -1,5 +1,6 @@
 import TableSearch from "@/components/TableSearch";
 
+import { asTrade, STARTER_GROUPS, TRADE_LABELS } from "@/lib/trade-types";
 import BranchPicker from "@/components/BranchPicker";
 import { branchView } from "@/lib/branch-view";
 import { variantAtPlacesSql } from "@/lib/scope";
@@ -84,6 +85,9 @@ async function CategoryContent({ searchParams }: Props) {
     [user.legal_business_id, DIVISION_ID]
   );
 
+  const [tradeRows] = await db.execute<RowDataPacket[]>(`SELECT trade_type FROM acct_divisions WHERE id = ? AND legal_business_id = ?`, [DIVISION_ID, user.legal_business_id])
+    .catch(() => [[] as RowDataPacket[]]);
+  const divisionTrade = tradeRows[0]?.trade_type ?? "CLOTHING";
   // A branch sees the groups its items are in (and their parent groups); setting groups up is for group-wide logins.
   const view = await branchView(user, query.branch);
   const atV = variantAtPlacesSql(view.viewer, "v.id");
@@ -138,12 +142,10 @@ async function CategoryContent({ searchParams }: Props) {
 
       {view.wholeGroup && (<>
       <section style={sectionStyle}>
-        <h2>Initialize Textile Categories</h2>
+        <h2>Starter product groups</h2>
 
         <p>
-          Create Cotton Sets, Tops, Leggings,
-          Nighties and Sarees, including their
-          standard subcategories.
+          Adds the usual groups for what this division sells ({TRADE_LABELS[asTrade(divisionTrade)]}): {STARTER_GROUPS[asTrade(divisionTrade)].filter((g) => !g.parent).map((g) => g.name).join(", ")}. Groups you already have are kept.
         </p>
 
         <form action={seedTextileCategoriesAction}>
@@ -151,7 +153,7 @@ async function CategoryContent({ searchParams }: Props) {
             type="submit"
             style={{ padding: "10px 18px" }}
           >
-            Create Default Categories
+            Add starter groups
           </button>
         </form>
       </section>

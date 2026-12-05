@@ -381,9 +381,11 @@ async function PurchaseContent({ searchParams }: Props) {
             {" · "}
             Central warehouses: {locations.length}
           </p>
-          <Link href="/accounting/products">
-            Open Product Master
-          </Link>
+          <p style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            {suppliers.length === 0 && <Link href="/accounting/suppliers">Add a supplier</Link>}
+            {skus.length === 0 && <Link href="/accounting/products">Add an item</Link>}
+            {locations.length === 0 && <Link href="/branches">No main store for this division: open Branches and press Finish set-up</Link>}
+          </p>
         </section>
       )}
 

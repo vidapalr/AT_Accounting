@@ -1,6 +1,7 @@
 
 "use server";
 
+import { asTrade, STARTER_GROUPS } from "@/lib/trade-types";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -177,20 +178,7 @@ export async function createProductCategoryAction(
   go(outcome);
 }
 
-const DEFAULT_CATEGORIES = [
-  { code: "COTTON-SETS", name: "Cotton Sets", parent: null, order: 10 },
-  { code: "COTTON-2PC", name: "2-Piece Sets", parent: "COTTON-SETS", order: 11 },
-  { code: "COTTON-3PC", name: "3-Piece Sets", parent: "COTTON-SETS", order: 12 },
-  { code: "TOPS", name: "Tops", parent: null, order: 20 },
-  { code: "LEGGINGS", name: "Leggings", parent: null, order: 30 },
-  { code: "NIGHTIES", name: "Nighties", parent: null, order: 40 },
-  { code: "SAREES", name: "Sarees", parent: null, order: 50 },
-  { code: "SAREE-COTTON", name: "Cotton Sarees", parent: "SAREES", order: 51 },
-  { code: "SAREE-BANARAS", name: "Banaras", parent: "SAREES", order: 52 },
-  { code: "SAREE-MANGALAGIRI", name: "Mangalagiri Pattu", parent: "SAREES", order: 53 },
-  { code: "SAREE-UPPADA", name: "Uppada", parent: "SAREES", order: 54 },
-  { code: "SAREE-KALAMKARI", name: "Kalamkari", parent: "SAREES", order: 55 },
-] as const;
+// Starter groups follow what the division sells (STARTER_GROUPS in trade-types.ts).
 
 export async function seedTextileCategoriesAction(): Promise<void> {
   const user = await requireGroupWideChange("products", PAGE);
@@ -226,6 +214,9 @@ export async function seedTextileCategoriesAction(): Promise<void> {
         [businessId, ACTIVE_DIVISION_ID]
       );
 
+      const [tradeRow] = await conn.execute<RowDataPacket[]>(`SELECT trade_type FROM acct_divisions WHERE id = ? AND legal_business_id = ?`, [ACTIVE_DIVISION_ID, businessId])
+        .catch(() => [[{ trade_type: "CLOTHING" }] as RowDataPacket[]]);
+      const DEFAULT_CATEGORIES = STARTER_GROUPS[asTrade(tradeRow[0]?.trade_type)];
       const ids = new Map<string, number>();
       const parentByCode = new Map<string, number | null>();
 
@@ -315,7 +306,7 @@ export async function seedTextileCategoriesAction(): Promise<void> {
           [
             businessId,
             user.id,
-            "TEXTILE_CATEGORIES_INITIALIZED",
+            "STARTER_GROUPS_ADDED",
             "DIVISION",
             ACTIVE_DIVISION_ID,
             JSON.stringify({

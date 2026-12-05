@@ -46,3 +46,14 @@ test("branch letters come from the name, oldest branch keeps its letters", async
   assert.equal(freeCashCode(["1001", "1511"]), "1002");
   assert.equal(freeCashCode([]), "1001");
 });
+
+test("division letters: first two letters as before, never shared, saved letters win", async () => {
+  const { companyDivisionLetters } = await import("../src/lib/readable-codes.ts");
+  const m = companyDivisionLetters([{ id: 1, name: "Abhiram Textiles", saved: "AT" }, { id: 2, name: "Abhiram Tailors" }, { id: 3, name: "Medicals" }]);
+  assert.equal(m.get(1), "AT");
+  assert.equal(m.get(2), "AB"); // first two letters, free
+  assert.equal(m.get(3), "ME");
+  const clash = companyDivisionLetters([{ id: 1, name: "Abhiram Textiles" }, { id: 2, name: "Abhiram Medicals" }]);
+  assert.equal(clash.get(1), "AB");
+  assert.equal(clash.get(2), "AM"); // AB taken: the name's initials
+});

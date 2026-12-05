@@ -10,7 +10,7 @@ import type { Connection, Pool, PoolConnection, RowDataPacket } from "mysql2/pro
  * Migration 087 keeps the first company's existing numbers (AB_AT_...) running on.
  */
 
-import { divisionBranchLetters, PAPER_SUFFIX, paperBase, paperNumber, paperPattern, SERIAL_WIDTH, type PaperKind } from "./readable-codes.ts";
+import { companyDivisionLetters, divisionBranchLetters, PAPER_SUFFIX, paperBase, paperNumber, paperPattern, SERIAL_WIDTH, type PaperKind } from "./readable-codes.ts";
 
 type Queryable = Pool | PoolConnection | Connection;
 
@@ -49,14 +49,16 @@ export async function businessDocCode(conn: Queryable, businessId: number): Prom
 }
 
 export async function divisionDocCode(conn: Queryable, businessId: number, divisionId: number): Promise<string> {
-  const saved = cleanCode(await setting(conn, businessId, `doc_division_code_${divisionId}`));
-  if (saved) return saved;
+  // Letters the owner saved come first; otherwise the name's first two letters, never the same as another division's.
   const [rows] = await (conn as Pool).query<RowDataPacket[]>(
-    `SELECT name FROM acct_divisions WHERE legal_business_id = ? AND id = ?`,
-    [businessId, divisionId]
+    `SELECT d.id, d.name, s.setting_value AS saved FROM acct_divisions d
+       LEFT JOIN acct_business_settings s ON s.legal_business_id = d.legal_business_id AND s.setting_key = CONCAT('doc_division_code_', d.id)
+      WHERE d.legal_business_id = ?`,
+    [businessId]
   );
-  if (!rows[0]) throw new DocNumberError("That division is not set up.");
-  return twoLetters(String(rows[0].name));
+  if (!rows.some((r) => Number(r.id) === divisionId)) throw new DocNumberError("That division is not set up.");
+  const letters = companyDivisionLetters(rows.map((r) => ({ id: Number(r.id), name: String(r.name), saved: r.saved ? cleanCode(String(r.saved)) : null })));
+  return letters.get(divisionId)!;
 }
 
 /** A branch code made by the app ("AT-SB") carries the branch letters after the dash. */

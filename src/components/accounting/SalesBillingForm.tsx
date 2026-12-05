@@ -960,12 +960,12 @@ export default function SalesBillingForm({
 
                 {row.variantId > 0 && (
                   <label className={styles.field}>
-                    Lot / dye batch (optional)
+                    Lot or batch number (optional)
                     <input
                       value={row.lot}
                       maxLength={60}
                       list={`lots-${row.key}`}
-                      placeholder="Pick or type the lot, so a complaint can be traced"
+                      placeholder="Pick or type the lot or batch, so a complaint can be traced"
                       onChange={e => updateRow(row.key, { lot: e.target.value })}
                     />
                     <datalist id={`lots-${row.key}`}>
