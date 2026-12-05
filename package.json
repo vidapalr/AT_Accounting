@@ -52,5 +52,10 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^11.0.1"
     }
+  },
+  "allowScripts": {
+    "core-js@3.51.0": true,
+    "esbuild@0.28.2": true,
+    "unrs-resolver@1.12.2": true
   }
 }
