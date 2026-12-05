@@ -1,5 +1,6 @@
 import "server-only";
 
+import { markImageBytes, type SignedMark } from "@/lib/esign";
 import PDFDocument from "pdfkit";
 
 import type { Brand } from "./brand-core.ts";
@@ -18,7 +19,7 @@ const SHADE = "#eef2f8";
  * letterhead on every page, reference and page number in the footer, and the employee's initials box
  * on the pages after the first. Draws the same LetterPack the screen shows.
  */
-export async function letterPackToPdf(pack: LetterPack, brand: Pick<Brand, "groupName" | "shopName" | "logoPrint" | "shopPhone" | "email" | "websites">, address: string): Promise<Buffer> {
+export async function letterPackToPdf(pack: LetterPack, brand: Pick<Brand, "groupName" | "shopName" | "logoPrint" | "shopPhone" | "email" | "websites">, address: string, mark: SignedMark | null = null): Promise<Buffer> {
   const [{ regular, bold }, logo] = await Promise.all([pdfFonts(), logoFile(brand.logoPrint)]);
   const doc = new PDFDocument({ size: "A4", margins: { top: 50, bottom: 64, left: 56, right: 56 }, bufferPages: true, info: { Title: pack.pages[0]?.title ?? "Letter", Author: pack.employer } });
   doc.registerFont("R", regular);
@@ -118,13 +119,28 @@ export async function letterPackToPdf(pack: LetterPack, brand: Pick<Brand, "grou
   };
 
   const sign = () => {
-    ensure(78);
+    ensure(mark ? 120 : 78);
     doc.moveDown(0.6);
     doc.font("R").fontSize(10.2).fillColor(INK).text("Yours sincerely,", left, doc.y);
     doc.font("B").text(`For ${pack.employer}`, left, doc.y + 2);
-    doc.moveDown(2.6);
-    doc.moveTo(left, doc.y).lineTo(left + 170, doc.y).lineWidth(0.6).strokeColor(INK).stroke();
-    doc.font("R").fontSize(9.6).text("Authorised Signatory", left, doc.y + 4);
+    // The owner's electronic signature (owner, 5 Dec 2026), else a line for a pen.
+    const picture = markImageBytes(mark);
+    if (picture) {
+      const y = doc.y + 4;
+      try { doc.image(picture, left, y, { fit: [170, 46] }); } catch { /* an unreadable picture leaves the line */ }
+      doc.y = y + 48;
+    } else {
+      doc.moveDown(2.6);
+    }
+    doc.moveTo(left, doc.y).lineTo(left + 190, doc.y).lineWidth(0.6).strokeColor(INK).stroke();
+    if (mark) doc.font("B").fontSize(9.8).text(`${mark.name}${mark.title ? `, ${mark.title}` : ""}`, left, doc.y + 4);
+    doc.font("R").fontSize(9.6).text("Authorised Signatory", left, mark ? doc.y + 1 : doc.y + 4);
+    if (mark) {
+      doc.font("R").fontSize(8).fillColor(GREY).text(
+        `Signed electronically on ${mark.signedAt}. No ink signature is needed.${mark.code && mark.verifyUrl ? ` Check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}` : ""}`,
+        left, doc.y + 3, { width });
+      doc.fillColor(INK);
+    }
     doc.moveDown(1);
   };
 

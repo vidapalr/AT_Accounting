@@ -14,6 +14,8 @@ export type PaperPdf = {
   body: string[];
   /** Printed at the bottom left and right, e.g. the place and date, or a signature line. */
   footer?: string[];
+  /** The electronic signature under the footer: the picture and the lines printed under it. */
+  signature?: { image: Buffer | null; lines: string[] };
 };
 
 const rupees = (text: string) => text.replace(/₹\s?/g, "Rs. ").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-");
@@ -58,6 +60,16 @@ export async function paperToPdf(paper: PaperPdf): Promise<Buffer> {
     doc.moveDown(1.5);
     doc.fontSize(10);
     for (const line of paper.footer) doc.text(rupees(line), { align: "left" });
+  }
+  if (paper.signature) {
+    doc.moveDown(0.4);
+    if (paper.signature.image) {
+      const y = doc.y;
+      try { doc.image(paper.signature.image, doc.page.margins.left, y, { fit: [170, 46] }); } catch { /* unreadable picture: lines only */ }
+      doc.y = y + 48;
+    }
+    doc.fontSize(9);
+    for (const line of paper.signature.lines) doc.text(rupees(line), { align: "left" });
   }
 
   doc.end();

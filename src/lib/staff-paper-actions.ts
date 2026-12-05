@@ -14,6 +14,9 @@ import { paperToPdf } from "@/lib/paper-pdf";
 import { letterPackToPdf } from "@/lib/letter-pack-pdf";
 import { makeAcceptedCopy, sendStaffPaper } from "@/lib/letter-send";
 import { getBrand } from "@/lib/brand";
+import { markImageBytes, signDocument } from "@/lib/esign";
+import { requestOrigin } from "@/lib/tenant";
+import { monthWords } from "@/lib/payroll/payslip-message";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const text = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
@@ -131,20 +134,29 @@ export async function keepLetterAction(form: FormData): Promise<void> {
   const { ctx } = loaded;
   const pack = loaded.pack!;
   const brand = await getBrand(user.legal_business_id);
-  const pdf = await letterPackToPdf(pack, brand, loaded.address);
   // Kept under the readable subject, e.g. "Letter of appointment – Sales Executive".
   const letter = { heading: pack.subject };
   const kind = LETTER_PAPER[loaded.type] ?? "OTHER_OFFICIAL";
-  const key = await saveStaffFile(user.legal_business_id, id, pdf, "application/pdf");
+  // The folder entry first, so the letter's electronic signature and check code belong to it (owner, 5 Dec 2026).
+  let docId: number;
   try {
-    await db.execute(
+    const [made] = await db.execute<ResultSetHeader>(
       `INSERT INTO acct_employee_documents (legal_business_id, employee_id, folder, kind, label, storage_key, mime_type, size_bytes, belongs_to, uploaded_by)
-       VALUES (?, ?, 'OFFICIAL', ?, ?, ?, 'application/pdf', ?, ?, ?)`,
-      [user.legal_business_id, id, kind, letter.heading.slice(0, 150), key, pdf.length, ctx.letterDate.split("-").reverse().join("-"), user.id]
+       VALUES (?, ?, 'OFFICIAL', ?, ?, '', 'application/pdf', 0, ?, ?)`,
+      [user.legal_business_id, id, kind, letter.heading.slice(0, 150), ctx.letterDate.split("-").reverse().join("-"), user.id]
     );
+    docId = made.insertId;
   } catch (error) {
-    await deleteStaffFile(key).catch(() => {});
     if (isMissingTable(error)) go(back, { ...query, error: "Run migration 093 in phpMyAdmin first." });
+    throw error;
+  }
+  try {
+    const mark = await signDocument({ businessId: user.legal_business_id, kind: "LETTER", docId: docId!, title: letter.heading, person: ctx.name, origin: await requestOrigin() });
+    const pdf = await letterPackToPdf(pack, brand, loaded.address, mark);
+    const key = await saveStaffFile(user.legal_business_id, id, pdf, "application/pdf");
+    await db.execute(`UPDATE acct_employee_documents SET storage_key = ?, size_bytes = ? WHERE id = ? AND legal_business_id = ?`, [key, pdf.length, docId!, user.legal_business_id]);
+  } catch (error) {
+    await db.execute(`DELETE FROM acct_employee_documents WHERE id = ? AND legal_business_id = ? AND storage_key = ''`, [docId!, user.legal_business_id]).catch(() => {});
     throw error;
   }
   revalidatePath(`/accounting/salaries/${id}`);
@@ -170,6 +182,10 @@ export async function keepPayslipAction(form: FormData): Promise<void> {
   const p = rows[0];
 
   const brand = await getBrand(user.legal_business_id);
+  // A paid pay slip carries the owner's electronic signature and its check code (the same as on screen).
+  const mark = String(p.status) === "PAID"
+    ? await signDocument({ businessId: user.legal_business_id, kind: "PAYSLIP", docId: Number(p.id), title: `Salary for ${monthWords(month)}`, person: String(p.full_name), origin: await requestOrigin() })
+    : null;
   const money = (v: unknown) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const detail = JSON.parse(String(p.detail_json ?? "{}")) as { earnings?: Array<{ name: string; earned: number }>; notes?: string[] };
   const cuts: Array<[string, unknown]> = ([
@@ -196,6 +212,11 @@ export async function keepPayslipAction(form: FormData): Promise<void> {
     title: `PAY SLIP ${month}`,
     body,
     footer: [`Status: ${String(p.status) === "PAID" ? "Paid" : "Draft (not paid yet)"}`, "", `For ${brand.groupName}`],
+    signature: mark ? {
+      image: markImageBytes(mark),
+      lines: [`${mark.name}${mark.title ? `, ${mark.title}` : ""}`, "Authorised signatory",
+        `Signed electronically on ${mark.signedAt}. No ink signature is needed.${mark.code && mark.verifyUrl ? ` Check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}` : ""}`],
+    } : undefined,
   });
   const key = await saveStaffFile(user.legal_business_id, id, pdf, "application/pdf");
   try {

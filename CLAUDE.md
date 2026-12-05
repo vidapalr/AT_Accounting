@@ -12,6 +12,7 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
   2. Database changes: the named migration file(s) to paste in the phpMyAdmin SQL tab, or "none"
   3. `npm.cmd install` only if a package was added, then `npm.cmd run build`, `npm.cmd run dev`, open the page, and one line saying what to check. If red text appears he pastes it back.
 - Ask him only what truly needs his decision; otherwise decide, go ahead, and say what was decided.
+- **Say what is being built, in plain words (owner, 5 Dec 2026).** Before starting any piece of work, tell him in a few plain lines what will be built or fixed, why, and what he will see on screen. Every delivery starts with "What changed for you": the screens and buttons that are new or different, in plain words, before any detail.
 - Hosting auto-deploys from git. Merging to `main` is going live, and migrations are NOT applied automatically: run them in phpMyAdmin first (see ROADMAP section 7). Keep work on `feat/ledger-dry-run` until he says to go live.
 
 ## Master tracker (owner's instruction, 1 Nov 2026)
