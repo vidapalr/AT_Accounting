@@ -7,8 +7,8 @@ import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { requireAccess } from "@/lib/auth";
-import { getActiveDivisionId } from "@/lib/division-context";
+import { requireBuyer } from "@/lib/buying-access";
+import { paidFromAllowed, parsePaidFrom, shopMoneySources } from "@/lib/shop-money";
 import { billCreditSql } from "@/lib/supplier-ledger";
 
 const PAGE = "/accounting/purchases";
@@ -82,6 +82,10 @@ function destination(
     return `/accounting/purchase-management?result=${encodeURIComponent(code)}`;
   }
 
+  if (returnTo === "purchase" && purchaseId !== null) {
+    return `${PAGE}/${purchaseId}?result=pay-${encodeURIComponent(code)}#pay`;
+  }
+
   if (purchaseId === null) {
     return "/accounting/purchases";
   }
@@ -92,21 +96,50 @@ function destination(
 export async function createPurchasePaymentDraftAction(
   form: FormData
 ): Promise<void> {
-  const user = await requireAccess("purchases");
-  const DIVISION_ID = await getActiveDivisionId(user);
+  const buyer = await requireBuyer();
+  const user = buyer.user;
+  const DIVISION_ID = buyer.divisionId;
   const businessId = user.legal_business_id;
 
   const purchaseId = id(field(form, "purchase_id"));
   const returnTo = field(form, "return_to");
   const paymentDate = field(form, "payment_date");
-  const amount = moneyPaise(field(form, "amount"));
-  const method = field(form, "payment_method");
-  const source = field(form, "payment_source") as Source;
+  const amount = moneyPaise(field(form, "amount").replaceAll(",", ""));
+  let method = field(form, "payment_method");
+  let source = field(form, "payment_source") as Source;
 
-  const bankId = id(field(form, "source_bank_account_id"));
-  const cashId = id(field(form, "source_cash_account_id"));
-  const partyId = id(field(form, "funding_party_id"));
-  const agreementId = id(field(form, "funding_agreement_id"));
+  let bankId = id(field(form, "source_bank_account_id"));
+  let cashId = id(field(form, "source_cash_account_id"));
+  let partyId = id(field(form, "funding_party_id"));
+  let agreementId = id(field(form, "funding_agreement_id"));
+
+  // A shop paying from its own cash or from an investor funding the branch (owner, 5 Dec 2026): one plain
+  // "Paid from" choice, checked against what this shop may use. A branch login can only pay this way.
+  const paidFromRaw = field(form, "paid_from");
+  if (paidFromRaw || buyer.shopsOnly) {
+    const choice = parsePaidFrom(paidFromRaw);
+    const [places] = purchaseId === null ? [[]] : await db.execute<RowDataPacket[]>(
+      `SELECT h.receiving_location_id, w.branch_id, w.location_type FROM acct_purchase_headers h
+         JOIN acct_inventory_locations w ON w.id = h.receiving_location_id AND w.legal_business_id = h.legal_business_id
+        WHERE h.id = ? AND h.legal_business_id = ? AND h.division_id = ?`,
+      [purchaseId, businessId, DIVISION_ID]
+    );
+    const place = places[0];
+    const ownShop = place && (!buyer.shopsOnly || buyer.shopIds.includes(Number(place.receiving_location_id)));
+    if (!choice || !place || !ownShop) redirect(destination(purchaseId, "source-invalid", returnTo));
+    const money = await shopMoneySources(businessId, DIVISION_ID, place.branch_id === null ? null : Number(place.branch_id), validDate(paymentDate) ? paymentDate : "9999-12-31");
+    if (!paidFromAllowed(money, choice!)) redirect(destination(purchaseId, "source-invalid", returnTo));
+    bankId = null; cashId = null; partyId = null; agreementId = null;
+    if (choice!.kind === "CASH") {
+      source = "BUSINESS_CASH"; cashId = choice!.drawerId; method = "CASH";
+    } else {
+      const inv = money.investors.find((i) => i.partyId === choice!.partyId)!;
+      partyId = inv.partyId; agreementId = inv.agreementId;
+      if (choice!.kind === "INVESTOR_BANK") { source = "INVESTOR_BANK"; bankId = choice!.bankId; }
+      else source = "INVESTOR_CASH";
+      if (!["UPI", "BANK_TRANSFER", "CHEQUE", "CASH", "OTHER"].includes(method)) method = choice!.kind === "INVESTOR_BANK" ? "BANK_TRANSFER" : "OTHER";
+    }
+  }
 
   const payerName = field(form, "payer_name");
   const reference = field(form, "payment_reference");
@@ -187,8 +220,11 @@ export async function createPurchasePaymentDraftAction(
          h.id,
          h.status,
          h.receiving_location_id,
+         w.branch_id,
          DATE_FORMAT(h.invoice_date, '%Y-%m-%d') AS invoice_date
        FROM acct_purchase_headers h
+       JOIN acct_inventory_locations w
+         ON w.id = h.receiving_location_id AND w.legal_business_id = h.legal_business_id
        WHERE h.legal_business_id = ?
          AND h.division_id = ?
          AND h.id = ?
@@ -288,7 +324,7 @@ export async function createPurchasePaymentDraftAction(
             agreement.division_id === null ||
             Number(agreement.division_id) === DIVISION_ID
           ) &&
-          agreement.branch_id === null &&
+          (agreement.branch_id === null || Number(agreement.branch_id) === Number(purchase.branch_id)) &&
           agreement.starts_on <= paymentDate &&
           (
             agreement.ends_on === null ||

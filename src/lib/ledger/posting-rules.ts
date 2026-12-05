@@ -89,6 +89,7 @@ export type SourceType =
   | "SALES_REFUND"
   | "STOCK_DAMAGE"
   | "STOCK_FIND"
+  | "OPENING_STOCK"
   | "SUPPLIER_RETURN"
   | "SUPPLIER_REFUND"
   | "FREE_STOCK"
@@ -790,6 +791,19 @@ export function stockFindEntry(find: { id: number; date: string; cost: string; d
   return makeDraft("STOCK_FIND", find.id, find.date, memo, [
     debit(ACCOUNT.INVENTORY, cost, find.dims, memo),
     credit(ACCOUNT.DAMAGED_STOCK, cost, find.dims, memo),
+  ]);
+}
+
+/**
+ * Stock already on a shelf with no supplier bill (opening stock): the stock is the business's, and its value is
+ * money the owner, or an investor, put in. No supplier is owed.
+ */
+export function openingStockEntry(o: { id: number; entryNo: string; date: string; cost: string; byInvestor: boolean; dims: Dimensions }): JournalDraft {
+  const cost = parseMoney(o.cost);
+  const memo = `Opening stock ${o.entryNo}${o.byInvestor ? " (brought in by an investor)" : ""}`;
+  return makeDraft("OPENING_STOCK", o.id, o.date, memo, [
+    debit(ACCOUNT.INVENTORY, cost, o.dims, memo),
+    credit(o.byInvestor ? ACCOUNT.INVESTOR_CAPITAL : ACCOUNT.PROPRIETOR_CAPITAL, cost, o.dims, memo),
   ]);
 }
 

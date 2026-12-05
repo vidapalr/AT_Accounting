@@ -7,6 +7,9 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireBuyer } from "@/lib/buying-access";
+import { shopMoneySources } from "@/lib/shop-money";
+import { billCreditSql } from "@/lib/supplier-ledger";
+import { createPurchasePaymentDraftAction } from "@/lib/purchase-payment-actions";
 import { matchOrder, MATCH_WORDS, TOLERANCE_PERCENT, type MatchLine, type MatchRow } from "@/lib/order-match";
 import {
   postGoodsReceiptAction,
@@ -59,6 +62,13 @@ const cell: React.CSSProperties = {
 };
 
 const messages: Record<string, string> = {
+  "pay-created": "Payment saved. It waits for the owner's check before it goes into the books.",
+  "pay-source-invalid": "That money source cannot pay for this bill. Choose the shop cash or an investor of this branch.",
+  "pay-amount-exceeds-balance": "That is more than is left to pay on this bill.",
+  "pay-invalid": "Check the amount and the date.",
+  "pay-purchase-not-posted": "Press Goods received first, then pay.",
+  "pay-duplicate-reference": "A payment with this reference is already saved.",
+  "pay-failed": "The payment could not be saved. Nothing was changed.",
   "from-order": "Purchase draft made from the order with what is still to come. Change the quantities to what really arrived, then receive the goods below. The order counts them once received.",
   "draft-saved": "Purchase saved. When the goods arrive, press Goods received below. Selling prices typed on the lines are already in use.",
   posted: "Goods received. The stock is updated.",
@@ -217,6 +227,32 @@ async function PurchaseDetailContent({
       sum + amountToPaise(line.line_amount),
     0n
   );
+
+  // Paying from the shop (its cash, or an investor funding the branch): only for stock received at a shop.
+  const atShopBranch = atShop && purchase.status === "POSTED" ? await db.execute<RowDataPacket[]>(
+    `SELECT branch_id, division_id FROM acct_inventory_locations WHERE id = ? AND legal_business_id = ?`,
+    [purchase.receiving_location_id, businessId]
+  ).then(([r]) => r[0] ?? null) : null;
+  const shopMoney = atShopBranch
+    ? await shopMoneySources(businessId, Number(atShopBranch.division_id), atShopBranch.branch_id === null ? null : Number(atShopBranch.branch_id), todayInIndia())
+    : null;
+  const [payRows] = await db.execute<RowDataPacket[]>(
+    `SELECT p.payment_no, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, CAST(p.amount AS CHAR) AS amount, p.payment_source, p.status,
+            c.cash_name, f.full_name AS investor
+       FROM acct_purchase_payments p
+       LEFT JOIN acct_cash_accounts c ON c.id = p.source_cash_account_id AND c.legal_business_id = p.legal_business_id
+       LEFT JOIN acct_funding_parties f ON f.id = p.funding_party_id AND f.legal_business_id = p.legal_business_id
+      WHERE p.legal_business_id = ? AND p.purchase_id = ? AND p.status IN ('DRAFT','VERIFIED') ORDER BY p.id`,
+    [businessId, purchaseId]
+  );
+  const [credit] = await db.execute<RowDataPacket[]>(
+    `SELECT CAST(${billCreditSql("h")} AS CHAR) AS c FROM acct_purchase_headers h WHERE h.id = ? AND h.legal_business_id = ?`,
+    [purchaseId, businessId]
+  );
+  const billDue = total - amountToPaise(String(credit[0]?.c ?? "0"));
+  const paidSoFar = payRows.reduce((sum, r) => sum + amountToPaise(String(r.amount)), 0n);
+  const leftToPay = billDue > paidSoFar ? billDue - paidSoFar : 0n;
+  const rupeesOf = (p: bigint) => `₹${(Number(p) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
     <main style={{
@@ -393,7 +429,7 @@ async function PurchaseDetailContent({
               <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Link className="btn-link btn-link-primary" href="/accounting/sales">Start selling</Link>
                 <Link className="btn-link" href="/accounting/purchases">Enter another bill</Link>
-                <span style={{ color: "#64748b" }}>A mistake on this bill? Ask the head office to correct it. Paying the supplier is done by the head office.</span>
+                <span style={{ color: "#64748b" }}>A mistake on this bill? Ask the head office to correct it. Pay the supplier below.</span>
               </p>
             ) : (
               <p style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -465,6 +501,64 @@ async function PurchaseDetailContent({
           </>
         )}
       </section>
+
+      {shopMoney && (
+        <section style={card} id="pay">
+          <h2>Pay the supplier</h2>
+          <p>
+            Bill {rupeesOf(billDue)} · paid {rupeesOf(paidSoFar)} · <strong>left to pay {rupeesOf(leftToPay)}</strong>
+          </p>
+          {payRows.length > 0 && (
+            <ul style={{ paddingLeft: 18 }}>
+              {payRows.map((r) => (
+                <li key={String(r.payment_no)}>
+                  {String(r.d)}: {rupeesOf(amountToPaise(String(r.amount)))} from {r.cash_name ? `shop cash (${r.cash_name})` : r.investor ? `${r.investor}'s money` : String(r.payment_source).toLowerCase().replace("_", " ")}
+                  {" — "}{r.status === "VERIFIED" ? "checked" : "waiting for the owner's check"}
+                </li>
+              ))}
+            </ul>
+          )}
+          {leftToPay > 0n && (shopMoney.drawers.length > 0 || shopMoney.investors.length > 0) ? (
+            <form action={createPurchasePaymentDraftAction} style={{ display: "grid", gap: 12, maxWidth: 520 }}>
+              <input type="hidden" name="purchase_id" value={purchase.id} />
+              <input type="hidden" name="return_to" value="purchase" />
+              <label>Amount paid (₹)
+                <input name="amount" inputMode="decimal" required defaultValue={(Number(leftToPay) / 100).toFixed(2)} style={{ display: "block", width: "100%", padding: 10, fontSize: 16 }} />
+              </label>
+              <label>Paid on
+                <input type="date" name="payment_date" required min={purchase.invoice_date} max={todayInIndia()} defaultValue={todayInIndia()} style={{ display: "block", width: "100%", padding: 10, fontSize: 16 }} />
+              </label>
+              <label>Paid from
+                <select name="paid_from" required defaultValue={shopMoney.drawers.length === 1 && shopMoney.investors.length === 0 ? `CASH:${shopMoney.drawers[0].id}` : ""} style={{ display: "block", width: "100%", padding: 10, fontSize: 16 }}>
+                  <option value="" disabled>Choose…</option>
+                  {shopMoney.drawers.map((d) => <option key={`c${d.id}`} value={`CASH:${d.id}`}>Shop cash: {d.name}</option>)}
+                  {shopMoney.investors.flatMap((i) => [
+                    ...i.banks.map((b) => <option key={`b${b.id}`} value={`IBANK:${b.id}:${i.partyId}`}>{i.name}&apos;s bank: {b.label}</option>),
+                    <option key={`d${i.partyId}`} value={`IDIRECT:${i.partyId}`}>{i.name} paid the supplier directly</option>,
+                  ])}
+                </select>
+              </label>
+              <label>How (for investor money)
+                <select name="payment_method" defaultValue="UPI" style={{ display: "block", width: "100%", padding: 10, fontSize: 16 }}>
+                  <option value="UPI">UPI</option>
+                  <option value="BANK_TRANSFER">Bank transfer</option>
+                  <option value="CASH">Cash</option>
+                  <option value="CHEQUE">Cheque</option>
+                </select>
+              </label>
+              <label>UTR or receipt number (optional)
+                <input name="payment_reference" maxLength={120} style={{ display: "block", width: "100%", padding: 10, fontSize: 16 }} />
+              </label>
+              <button type="submit" className="btn-link btn-link-primary" style={{ padding: "12px 20px", fontSize: 16 }}>Save payment</button>
+              <span style={{ color: "#64748b", fontSize: 14 }}>Shop cash is taken out of today&apos;s cash count. Investor money counts as money that investor put into this branch. The owner checks each payment before it goes into the books.</span>
+            </form>
+          ) : leftToPay > 0n ? (
+            <p>This shop has no cash drawer and no investor linked to it yet. Ask the owner.</p>
+          ) : (
+            <p>Fully paid.</p>
+          )}
+        </section>
+      )}
 
       {!shopsOnly && <section style={card}>
         <h2>Supplier Payments</h2>

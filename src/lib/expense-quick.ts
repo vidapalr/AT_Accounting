@@ -23,7 +23,8 @@ export type QuickExpense = {
   divisionId: number | null;
   branchId: number | null;
   pay: {
-    source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK";
+    source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK" | "INVESTOR_CASH";
+    /** Drawer or bank id; for INVESTOR_CASH (the investor paid directly) the investor's id. */
     accountId: number;
     /** Any active drawer may pay (salary: the staff are the group's; the drawer's own branch is kept on the cash line). */
     anyDrawer?: boolean;
@@ -65,6 +66,12 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
     );
     if (rows.length !== 1) throw new QuickExpenseError("That cash drawer cannot be used here.");
     cashId = e.pay.accountId;
+  } else if (e.pay.source === "INVESTOR_CASH") {
+    // The investor paid the bill directly: no account of ours moved; it counts as money they put in.
+    const [rows] = await conn.execute<RowDataPacket[]>(
+      `SELECT id FROM acct_funding_parties WHERE legal_business_id = ? AND id = ?`, [e.businessId, e.pay.accountId]);
+    if (rows.length !== 1) throw new QuickExpenseError("That investor was not found.");
+    fundingPartyId = e.pay.accountId;
   } else {
     // A business bank, or an investor's bank (the investor's money then counts as money they put in).
     const [rows] = await conn.execute<RowDataPacket[]>(
@@ -130,7 +137,7 @@ export type ExpensePayment = {
   expenseId: number;
   date: string;
   method: string;
-  source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK";
+  source: "BUSINESS_CASH" | "BUSINESS_BANK" | "INVESTOR_BANK" | "INVESTOR_CASH";
   bankId: number | null;
   cashId: number | null;
   /** The investor whose bank paid (INVESTOR_BANK). */

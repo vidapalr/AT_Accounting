@@ -605,3 +605,11 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - `src/lib/buying-access.ts`: `requireBuyer()` (full buyer = purchases access; branch buyer = only RETAIL places of branches in their scope), `buyingPlaces()`, `mayBuyInto()`.
 - Purchases page, purchase detail, draft save, goods receipt, quick supplier and quick item now use it. A purchase can be received straight into a shop (RETAIL) as well as a main store; owner/accountant can do the same. Branch login: list and detail limited to its shops; no edit of received bills, no payments, no orders, no supplier master; selling price typed on a line is set only for items with no price yet (owner's prices never changed from a branch).
 - Home page button "Stock we bought".
+
+## Shops pay their own bills; opening stock without bills (5 Dec 2026; migration 122; tracker 1.37, 3.22)
+
+- Owner: no limit, and not every payment from head office; a shop pays suppliers and costs from its cash or from an investor's money.
+- `src/lib/shop-money.ts` (+ pure `shop-money-core.ts`, tests): the shop's drawers and the investors funding it (most specific active agreement: branch, then division, then group) with their verified banks; "Paid from" values CASH:/IBANK:/IDIRECT:.
+- Purchase detail page: "Pay the supplier" box for stock received at a shop (branch login and owner alike); saves a purchase payment draft (shop cash, investor bank, investor paid directly, with that investor's agreement). Owner's check (verify) still puts it in the books. `createPurchasePaymentDraftAction` uses `requireBuyer`; branch agreements accepted for shop purchases.
+- Shop spending: "Paid from" includes investors' money (not for cashiers); managers have no limit; the recent list is now limited to the person's places (it showed every branch before). `recordQuickExpense` takes INVESTOR_CASH.
+- Opening stock (`/accounting/opening-stock`, Stock menu, owner/accountant): same item form as purchases (PurchaseDraftForm `opening` mode), into a shop or main store, whose stock = owner or an investor agreement covering that place. Table acct_opening_stock (migration 122), stock movements ADJUSTMENT_IN / OPENING_STOCK, ledger OPENING_STOCK: Dr Inventory, Cr Proprietor or Investor capital. Shown on Investor money by account. Line parsing moved to `src/lib/purchase-lines.ts`.

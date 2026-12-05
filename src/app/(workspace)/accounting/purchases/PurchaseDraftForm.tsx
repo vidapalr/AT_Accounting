@@ -10,6 +10,7 @@ import {
   editReceivedPurchaseAction,
 } from "@/lib/purchase-actions";
 import { quickCreateItemAction, type GridResult } from "@/lib/quick-item-actions";
+import { createOpeningStockAction } from "@/lib/opening-stock-actions";
 import SizeGridEntry from "./SizeGridEntry";
 
 import styles from "./purchases.module.css";
@@ -77,6 +78,8 @@ type Props = {
   words?: { sizeWord: string; sizeHint: string; colourWord: string | null; colourHint: string };
   /** The division buys by size and colour (footwear): show the size-colour grid. */
   grid?: boolean;
+  /** Opening stock (no supplier bill): whose stock it is, instead of the supplier and bill number. */
+  opening?: { owners: Array<{ value: string; label: string }> };
 };
 
 const MAX_LINE_COUNT = 100;
@@ -92,6 +95,7 @@ export default function PurchaseDraftForm({
   gstOn = false,
   words = { sizeWord: "Size", sizeHint: "Free / L / 42", colourWord: "Colour", colourHint: "Maroon" },
   grid = false,
+  opening,
 }: Props) {
   const [lineCount, setLineCount] = useState(
     Math.max(draft?.lines.length ?? prefill?.lines.length ?? 0, 1)
@@ -143,7 +147,9 @@ export default function PurchaseDraftForm({
   return (
     <form
       action={
-        draft
+        opening
+          ? createOpeningStockAction
+          : draft
           ? (draft.received ? editReceivedPurchaseAction : updatePurchaseDraftAction)
           : createPurchaseDraftAction
       }
@@ -168,25 +174,38 @@ export default function PurchaseDraftForm({
       )}
 
       <div className={styles.formGrid}>
+        {opening ? (
+          <label className={styles.field}>
+            Whose stock is this?
+            <select name="brought_by" required defaultValue="OWNER" className={styles.control}>
+              {opening.owners.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <span style={{ color: "#64748b", fontSize: 13 }}>Its value counts as money this person put into the business. No supplier is owed.</span>
+          </label>
+        ) : (
+          <>
         <QuickSupplierSelect
-          initialSuppliers={suppliers}
-          selectedSupplierId={
-            draft ? String(draft.supplier_id) : ""
-          }
-        />
+              initialSuppliers={suppliers}
+              selectedSupplierId={
+                draft ? String(draft.supplier_id) : ""
+              }
+            />
 
-        <label className={styles.field}>
-          Supplier Invoice Number
-          <input
-            name="supplier_invoice_no"
-            maxLength={100}
-            defaultValue={draft?.supplier_invoice_no ?? ""}
-            placeholder="Supplier bill number"
-            className={styles.control}
-          />
-        </label>
+            <label className={styles.field}>
+              Supplier Invoice Number
+              <input
+                name="supplier_invoice_no"
+                maxLength={100}
+                defaultValue={draft?.supplier_invoice_no ?? ""}
+                placeholder="Supplier bill number"
+                className={styles.control}
+              />
+            </label>
 
-        {gstOn ? (
+          </>
+        )}
+
+        {gstOn && !opening ? (
           <label className={styles.field}>
             GST on the supplier&apos;s bill (₹, optional)
             <input
@@ -204,7 +223,7 @@ export default function PurchaseDraftForm({
         ) : null}
 
         <label className={styles.field}>
-          Original Invoice Date
+          {opening ? "Date the stock was counted" : "Original Invoice Date"}
           <input
             type="date"
             name="invoice_date"
@@ -246,7 +265,7 @@ export default function PurchaseDraftForm({
 
       <div className={styles.itemsHeading}>
         <div>
-          <h3>Purchase Items</h3>
+          <h3>{opening ? "Items on the shelf" : "Purchase Items"}</h3>
           <p className={styles.muted}>
             Add up to {MAX_LINE_COUNT} different SKUs.
             Quantities for pieces and sets must be whole
@@ -281,7 +300,7 @@ export default function PurchaseDraftForm({
               <th>#</th>
               <th>Product / SKU</th>
               <th>Quantity</th>
-              <th>{gstOn ? "Cost per piece incl. GST (₹)" : "Unit Cost (₹)"}</th>
+              <th>{opening ? "What one piece cost, roughly (₹)" : gstOn ? "Cost per piece incl. GST (₹)" : "Unit Cost (₹)"}</th>
               <th>Selling price (₹)</th>
               <th>Lot or batch number (optional)</th>
               <th aria-label="Remove item" />
@@ -426,13 +445,13 @@ export default function PurchaseDraftForm({
       </div>
 
       <label className={styles.field}>
-        Purchase Remarks
+        {opening ? "Notes" : "Purchase Remarks"}
         <textarea
           name="remarks"
           rows={3}
           maxLength={500}
           defaultValue={draft?.remarks ?? ""}
-          placeholder="Transport details or supplier notes"
+          placeholder={opening ? "e.g. counted by Ravi, front shelves" : "Transport details or supplier notes"}
           className={styles.control}
         />
       </label>
@@ -441,13 +460,13 @@ export default function PurchaseDraftForm({
         <button
           type="submit"
           disabled={
-            suppliers.length === 0 ||
+            (!opening && suppliers.length === 0) ||
             locations.length === 0 ||
             (skus.length === 0 && categories.length === 0)
           }
           className={styles.primaryButton}
         >
-          {draft ? (draft.received ? "Save changes to this purchase" : "Update Purchase Draft") : "Save Purchase Draft"}
+          {opening ? "Add to stock" : draft ? (draft.received ? "Save changes to this purchase" : "Update Purchase Draft") : "Save Purchase Draft"}
         </button>
 
         {draft && (

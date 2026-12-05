@@ -343,7 +343,7 @@ async function PurchaseContent({ searchParams }: Props) {
         <p>
           Stock your shop bought: choose the supplier (or add a new one), type the bill number, date and items, and save.
           Then press <strong>Goods received</strong> and the items are in your shop&apos;s stock, ready to sell.
-          Paying the supplier is done by the head office.
+          Then pay the supplier on the same page, from the shop cash or an investor&apos;s money.
         </p>
       ) : (
         <p>
