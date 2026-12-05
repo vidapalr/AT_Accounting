@@ -9,6 +9,7 @@ import StaffPhoto from "@/components/StaffPhoto";
 import PhotoUploadButton from "@/components/PhotoUploadButton";
 import { attendanceWords, greeting, PHOTO_MESSAGES as PHOTO, targetProgress } from "@/lib/home";
 import { loadHome } from "@/lib/home-data";
+import { monthWords } from "@/lib/payroll/payslip-message";
 import { inr, todayInIndia } from "@/lib/reports/money";
 import { bigButton } from "@/lib/ui/styles";
 
@@ -78,6 +79,19 @@ async function Content({ searchParams }: Props) {
             />
             <StatTile label="Days present this month" value={data.month.daysPresent} />
           </div>
+        </Section>
+      )}
+
+      {data.payslips.length > 0 && (
+        <Section title="My payslips">
+          <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
+            {data.payslips.map((p) => (
+              <li key={p.id} style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                <Link href={`/home/payslip/${p.id}`} className="btn-link">{monthWords(p.month)}</Link>
+                <span>Paid to you: <strong>{inr(p.net)}</strong>{p.paidOn ? ` on ${p.paidOn}` : ""}</span>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
 

@@ -25,6 +25,7 @@ async function Content({ params }: Props) {
         <Link className="btn-link" href={`/accounting/payroll?month=${p.salary_month}`}>← Payroll</Link>
         <Link className="btn-link" href={`/accounting/salaries/${p.employee_id}`}>Staff record</Link>
         <PrintButton label="Print" />
+        {p.status === "PAID" && <a className="btn-link" href={`/api/payslip-whatsapp/${p.id}`} target="_blank" rel="noopener">Send on WhatsApp</a>}
       </div>
       <section data-print-sheet style={{ border: "1px solid #cbd5e1", padding: 24, background: "#fff", color: "#0f172a" }}>
         <Letterhead />
