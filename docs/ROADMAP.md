@@ -591,3 +591,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Migration 120: salary and employer-contribution accounts no longer demand a division/branch (group-office staff), and old employee/expense rows with a branch but no division get the branch's division.
 - Accounting > Account mapping lists accounts the app posts to that are missing from the chart and adds them with one press (`missingRoleAccounts`, `roleAccountKind`); new or sold companies can post every kind of entry.
 - Walked as new-division manager, cashier and an old-division manager: no page errors, no data from the other division visible. Ledger dry-run: no posting problems left (inventory tie-out difference on acct_test comes from hand-made test rows only).
+
+## Bank project report: DPR and CMA (5 Dec 2026; migration 121; tracker 2.8)
+
+- Reports > Bank project report (`/accounting/bank-report`). Owner or a group-wide accountant types the loan (amount, rate, months, interest-only months, own money), project cost lines (asset or working money) and assumptions (extra sales from the project, growth, margin; more settings: years, start year, depreciation, tax, stock/debtor/creditor days).
+- Actual year from posted entries only (`src/lib/bank-report/data.ts`): last 12 months, scaled when the books are younger; position on today. Set-up costs paid once are left out of yearly running costs; investor return cost counts as interest.
+- Pure engine `src/lib/bank-report/engine.ts` (tests in tests/bank-report.test.mjs): EMI and month-by-month repayment, operating statement (CMA II), balance sheet (CMA III, cash is the balancing figure so it always balances and equals the cash flow), funds flow (CMA VI), ratios (DSCR, current ratio, debt-equity, TOL/TNW, net margin, break-even), working capital gap and MPBF second method (CMA IV/V). Warnings: short history, no sales, loan + own money ≠ project cost, cash short, net worth negative, average DSCR < 1.25.
+- Saved in acct_bank_reports (migration 121); "I have checked these figures" marks it reviewed; any saved change takes the tick off. PDF/Excel come from the page download buttons; print hides the forms.

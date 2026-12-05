@@ -207,6 +207,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Money in bank and cash", href: "/accounting/account-balances", hint: "Where the money is and how it moved" },
       { label: "Sales and purchase report", href: "/accounting/sales-purchase-report", hint: "Day-by-day sales, purchases and profit" },
       { label: "Product profit", href: "/accounting/product-profitability", hint: "Which products earn the most" },
+      { label: "Bank project report", href: "/accounting/bank-report", hint: "Project report (DPR) and CMA for a bank loan: past from the books, future as projections" },
       { label: "Budget against actual", href: "/accounting/budgets", hint: "Monthly targets and spending limits per branch" },
       { label: "Printed papers", href: "/accounting/documents", hint: "Who printed which bill or voucher, reprints with reasons" },
     ],
