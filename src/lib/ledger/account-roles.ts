@@ -129,3 +129,20 @@ export function standardCoder(map: CodeMap): (code: string) => string {
   for (const [std, code] of map) back.set(code, std);
   return (code) => back.get(code) ?? (map.has(code) ? `moved:${code}` : code);
 }
+
+/** The account type and normal side a role's account is made with when it is missing from a company's chart. */
+export function roleAccountKind(group: string): { type: "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE"; normal: "DEBIT" | "CREDIT" } {
+  if (group === "Assets") return { type: "ASSET", normal: "DEBIT" };
+  if (group === "Liabilities") return { type: "LIABILITY", normal: "CREDIT" };
+  if (group === "Capital") return { type: "EQUITY", normal: "CREDIT" };
+  if (group === "Income") return { type: "REVENUE", normal: "CREDIT" };
+  return { type: "EXPENSE", normal: "DEBIT" };
+}
+
+/**
+ * Roles whose account (the mapped one, else the standard code) is not in the company's chart, so entries of that
+ * kind cannot be posted (owner, 5 Dec 2026: e.g. salaries paid from an investor's bank waited for "3200").
+ */
+export function missingRoleAccounts(map: CodeMap, chartCodes: Set<string>): AccountRole[] {
+  return ACCOUNT_ROLES.filter((r) => !chartCodes.has(map.get(r.standardCode) ?? r.standardCode));
+}

@@ -141,3 +141,26 @@ export function freeCashCode(used: string[]): string {
   for (let n = 1001; n <= 1999; n += 1) if (!set.has(String(n))) return String(n);
   throw new Error("No free cash ledger code left between 1001 and 1999.");
 }
+
+/**
+ * Letters for every division of a company (paper numbers, codes), oldest first: letters the owner saved, else the
+ * first two letters of the name as before, else other letters when another division already has them
+ * (owner, 5 Dec 2026: two divisions must never share letters).
+ */
+export function companyDivisionLetters(divisions: Array<{ id: number; name: string; saved?: string | null }>): Map<number, string> {
+  const out = new Map<number, string>();
+  const taken: string[] = [];
+  for (const d of divisions) {
+    const s = (d.saved ?? "").toUpperCase().replace(/[^A-Z]/g, "");
+    if (s.length >= 2) { out.set(d.id, s.slice(0, 4)); taken.push(s.slice(0, 4)); }
+  }
+  for (const d of [...divisions].sort((x, y) => x.id - y.id)) {
+    if (out.has(d.id)) continue;
+    const plain = d.name.toUpperCase().replace(/[^A-Z]/g, "");
+    const first = plain.length >= 2 ? plain.slice(0, 2) : "";
+    const l = first && !taken.includes(first) ? first : branchLetters(d.name, taken);
+    out.set(d.id, l);
+    taken.push(l);
+  }
+  return out;
+}

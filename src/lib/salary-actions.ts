@@ -57,6 +57,14 @@ export async function addEmployeeAction(formData: FormData) {
     ).catch(() => [[] as RowDataPacket[]]);
     if (clash.length) go(month, "error", `That WhatsApp number is already saved for ${clash[0].full_name}.`);
   }
+  // A second press, or the same person added twice: an active record with this mobile number already exists.
+  if (phone) {
+    const [same] = await db.query<RowDataPacket[]>(
+      `SELECT id, full_name FROM acct_employees WHERE legal_business_id = ? AND phone = ? AND status = 'ACTIVE' LIMIT 1`,
+      [user.legal_business_id, phone]
+    ).catch(() => [[] as RowDataPacket[]]);
+    if (same.length) go(month, "error", `${same[0].full_name} already has this mobile number on the staff list. Open their record instead of adding them again.`);
+  }
   const base = [user.legal_business_id, divisionId, branchId, name, phone, title || null, salary, joined, user.id];
   let saved: ResultSetHeader;
   try {

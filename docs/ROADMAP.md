@@ -581,3 +581,13 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Each signed paper gets one check code, made the first time it is shown and kept (`signDocument` in `src/lib/esign.ts`, table `acct_document_signatures`, readable codes like PS-7KQ4-9M2X from `esign-core.ts`). Public `/verify/<code>` (noindex) shows kind, title, masked name, company, signer and date, never amounts.
 - Edge cases: no signature saved = plain line as before; before 119 the signature shows without a code; two people opening a paper at once share one code (unique key, retry); changing the signature later does not change papers already signed (their signer name and date are kept); removing it keeps old codes checkable.
 - Not yet: funding agreement Word drafts, investor statements.
+
+## New-division cross-check and fixes (5 Dec 2026; migration 120)
+
+- A new division gets readable letters from its name (e.g. "Abhiram Medicals" → AM, or the next free pair), saved in `doc_division_code_<id>` so paper numbers never change; `companyDivisionLetters` keeps every division's letters different.
+- A new division gets its own "<Division> main store" (central warehouse) so it can buy stock; Branches > Finish set-up adds one for any division without it. Purchases page links to the missing pieces.
+- Starter product groups follow the division's trade (`STARTER_GROUPS` in trade-types.ts), no more textile groups for a pharmacy.
+- Adding an employee refuses a second active record with the same mobile number (double press, re-adding).
+- Migration 120: salary and employer-contribution accounts no longer demand a division/branch (group-office staff), and old employee/expense rows with a branch but no division get the branch's division.
+- Accounting > Account mapping lists accounts the app posts to that are missing from the chart and adds them with one press (`missingRoleAccounts`, `roleAccountKind`); new or sold companies can post every kind of entry.
+- Walked as new-division manager, cashier and an old-division manager: no page errors, no data from the other division visible. Ledger dry-run: no posting problems left (inventory tie-out difference on acct_test comes from hand-made test rows only).

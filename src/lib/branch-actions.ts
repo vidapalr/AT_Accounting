@@ -4,7 +4,7 @@
 import { branchDocCode, divisionDocCode, lettersInCode } from "@/lib/doc-numbers";
 import { ensureBranchCashDrawer } from "@/lib/cash-drawers";
 import { divisionBranchLetters } from "@/lib/readable-codes";
-import { ensureBranchShopPlace } from "@/lib/branch-places";
+import { ensureBranchShopPlace, ensureDivisionStore } from "@/lib/branch-places";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -408,6 +408,9 @@ export async function completeBranchSetupAction(form: FormData) {
       await ensureBranchShopPlace(connection, p);
       await ensureBranchCashDrawer(connection, p);
     }
+    // Every division needs its main store to buy stock into.
+    const [divisions] = await connection.execute<RowDataPacket[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE'`, [businessId]);
+    for (const d of divisions) await ensureDivisionStore(connection, { businessId, divisionId: Number(d.id), divisionName: String(d.name), userId: user.id });
     await connection.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'BRANCH_SETUP_COMPLETED', 'BRANCH', ?, ?)`,
       [businessId, user.id, validId(only) ? Number(only) : 0, JSON.stringify({ branches: branches.map((b) => Number(b.id)) })]);

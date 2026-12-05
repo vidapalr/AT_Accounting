@@ -71,6 +71,10 @@ async function BranchesContent({
        FROM acct_branches b WHERE b.legal_business_id = ?`, [user.legal_business_id]);
   const setup = new Map(ready.map((r) => [Number(r.id), { place: Boolean(Number(r.place)), drawer: Boolean(Number(r.drawer)) }]));
   const readable = (code: string) => /^[A-Z]{2,4}-[A-Z]{2,4}$/.test(code);
+  const [storeless] = await db.execute<RowDataPacket[]>(
+    `SELECT d.id, d.name FROM acct_divisions d WHERE d.legal_business_id = ? AND d.status = 'ACTIVE'
+        AND NOT EXISTS (SELECT 1 FROM acct_inventory_locations l WHERE l.legal_business_id = d.legal_business_id AND l.division_id = d.id AND l.location_type = 'CENTRAL_WAREHOUSE' AND l.status = 'ACTIVE')`,
+    [user.legal_business_id]);
   const needsSetup = branches.filter((b) => b.status === "ACTIVE" && (!setup.get(b.id)?.place || !setup.get(b.id)?.drawer || !readable(b.branch_code)));
 
   const message = params.result
@@ -211,7 +215,7 @@ async function BranchesContent({
         )}
       </section>
 
-      {needsSetup.length > 0 && (
+      {(needsSetup.length > 0 || storeless.length > 0) && (
         <section className={styles.card}>
           <h2>Finish branch set-up</h2>
           <ul className={styles.note}>
@@ -224,10 +228,11 @@ async function BranchesContent({
                 ].filter(Boolean).join(", ")}
               </li>
             ))}
+            {storeless.map((d) => <li key={`d${d.id}`}><strong>{String(d.name)}</strong> (division) needs its main store, to buy stock into</li>)}
           </ul>
           <p className={styles.note}>One press does it all; nothing already there is changed.</p>
           <form action={completeBranchSetupAction}>
-            <button type="submit">Finish set-up for {needsSetup.length === 1 ? needsSetup[0].branch_name : `all ${needsSetup.length} branches`}</button>
+            <button type="submit">Finish set-up{needsSetup.length === 1 && storeless.length === 0 ? ` for ${needsSetup[0].branch_name}` : ""}</button>
           </form>
         </section>
       )}

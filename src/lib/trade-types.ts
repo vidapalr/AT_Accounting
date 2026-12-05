@@ -51,3 +51,45 @@ export function asTrade(v: unknown): TradeType {
 export function tradeParts(trade: unknown): TradeParts {
   return PARTS[asTrade(trade)];
 }
+
+export type StarterGroup = { code: string; name: string; parent: string | null; order: number };
+
+/** Starter product groups for a new division, by what it sells (owner, 5 Dec 2026: a pharmacy must not get sarees). */
+export const STARTER_GROUPS: Record<TradeType, StarterGroup[]> = {
+  CLOTHING: [
+    { code: "COTTON-SETS", name: "Cotton Sets", parent: null, order: 10 },
+    { code: "COTTON-2PC", name: "2-Piece Sets", parent: "COTTON-SETS", order: 11 },
+    { code: "COTTON-3PC", name: "3-Piece Sets", parent: "COTTON-SETS", order: 12 },
+    { code: "TOPS", name: "Tops", parent: null, order: 20 },
+    { code: "LEGGINGS", name: "Leggings", parent: null, order: 30 },
+    { code: "NIGHTIES", name: "Nighties", parent: null, order: 40 },
+    { code: "SAREES", name: "Sarees", parent: null, order: 50 },
+    { code: "SAREE-COTTON", name: "Cotton Sarees", parent: "SAREES", order: 51 },
+    { code: "SAREE-BANARAS", name: "Banaras", parent: "SAREES", order: 52 },
+    { code: "SAREE-MANGALAGIRI", name: "Mangalagiri Pattu", parent: "SAREES", order: 53 },
+    { code: "SAREE-UPPADA", name: "Uppada", parent: "SAREES", order: 54 },
+    { code: "SAREE-KALAMKARI", name: "Kalamkari", parent: "SAREES", order: 55 },
+  ],
+  FOOTWEAR: [
+    { code: "MEN", name: "Men", parent: null, order: 10 }, { code: "WOMEN", name: "Women", parent: null, order: 20 },
+    { code: "KIDS", name: "Kids", parent: null, order: 30 }, { code: "SPORTS", name: "Sports shoes", parent: null, order: 40 },
+    { code: "SANDALS", name: "Sandals and slippers", parent: null, order: 50 },
+  ],
+  ELECTRONICS: [
+    { code: "MOBILES", name: "Mobiles", parent: null, order: 10 }, { code: "ACCESSORIES", name: "Accessories", parent: null, order: 20 },
+    { code: "APPLIANCES", name: "Appliances", parent: null, order: 30 }, { code: "AUDIO", name: "Audio", parent: null, order: 40 },
+  ],
+  COSMETICS_GROCERY: [
+    { code: "SKIN", name: "Skin care", parent: null, order: 10 }, { code: "HAIR", name: "Hair care", parent: null, order: 20 },
+    { code: "MAKEUP", name: "Make-up", parent: null, order: 30 }, { code: "GROCERY", name: "Grocery", parent: null, order: 40 },
+    { code: "HOUSEHOLD", name: "Household", parent: null, order: 50 },
+  ],
+  MEDICINE: [
+    { code: "TABLETS", name: "Tablets and capsules", parent: null, order: 10 }, { code: "SYRUPS", name: "Syrups and liquids", parent: null, order: 20 },
+    { code: "INJECTIONS", name: "Injections", parent: null, order: 30 }, { code: "OINTMENTS", name: "Creams and ointments", parent: null, order: 40 },
+    { code: "SURGICAL", name: "Surgical and first aid", parent: null, order: 50 }, { code: "OTC", name: "Over the counter and wellness", parent: null, order: 60 },
+  ],
+  GENERAL: [
+    { code: "GENERAL", name: "General items", parent: null, order: 10 }, { code: "OTHER", name: "Other", parent: null, order: 20 },
+  ],
+};

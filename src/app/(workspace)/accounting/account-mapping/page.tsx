@@ -3,9 +3,9 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { saveAccountMapAction } from "@/lib/account-map-actions";
+import { addMissingAccountsAction, saveAccountMapAction } from "@/lib/account-map-actions";
 import { loadCodeMap } from "@/lib/ledger/account-map";
-import { ACCOUNT_ROLES } from "@/lib/ledger/account-roles";
+import { ACCOUNT_ROLES, missingRoleAccounts } from "@/lib/ledger/account-roles";
 import { Notice, PageHeader, ResultNotice, Section } from "@/components/ui";
 import { bigButton, cellTop, fieldFull, muted } from "@/lib/ui/styles";
 
@@ -25,6 +25,8 @@ async function Content({ searchParams }: Props) {
   const nameOf = new Map(accounts.map((a) => [a.code, a.name]));
   const current = await loadCodeMap(db, biz);
   const groups = [...new Set(ACCOUNT_ROLES.map((r) => r.group))];
+  const [allCodes] = await db.execute<RowDataPacket[]>(`SELECT account_code FROM acct_chart_of_accounts WHERE legal_business_id = ?`, [biz]);
+  const missing = missingRoleAccounts(current, new Set(allCodes.map((c) => String(c.account_code))));
 
   return (
     <main style={{ maxWidth: 1000 }}>
@@ -38,9 +40,17 @@ async function Content({ searchParams }: Props) {
           saved: { tone: "ok", text: "Saved. New postings use these accounts; entries already posted are not changed." },
           unknown: { tone: "error", text: `Account ${q.code ?? ""} does not exist or cannot be posted to. Add it on Chart of accounts first.` },
           clash: { tone: "error", text: q.detail ?? "Two kinds of entry cannot share one account." },
+          added: { tone: "ok", text: `${q.code ?? "0"} missing account(s) added. Entries that were waiting will be entered when the books are put right.` },
         }}
       />
       <Notice tone="info">Changing an account here affects only entries posted from now on. Ask your accountant before changing it in the middle of a year.</Notice>
+
+      {missing.length > 0 && (
+        <Section title="Accounts missing from your chart">
+          <p>Entries of these kinds cannot be entered in the books until their account exists: {missing.map((m) => `${m.label} (${m.standardCode})`).join(", ")}.</p>
+          <form action={addMissingAccountsAction}><button type="submit" className="btn-link btn-link-primary" style={bigButton}>Add the missing accounts</button></form>
+        </Section>
+      )}
 
       <form action={saveAccountMapAction}>
         {groups.map((g) => (

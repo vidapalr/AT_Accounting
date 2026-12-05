@@ -283,7 +283,7 @@ export default function PurchaseDraftForm({
               <th>Quantity</th>
               <th>{gstOn ? "Cost per piece incl. GST (₹)" : "Unit Cost (₹)"}</th>
               <th>Selling price (₹)</th>
-              <th>Lot / dye batch (optional)</th>
+              <th>Lot or batch number (optional)</th>
               <th aria-label="Remove item" />
             </tr>
           </thead>
