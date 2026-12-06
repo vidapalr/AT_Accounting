@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { dmy } from "@/lib/format";
 import PrintHeader from "@/components/PrintHeader";
 import type { RowDataPacket } from "mysql2";
 
@@ -96,6 +97,23 @@ async function ReportsContent({ searchParams }: Props) {
         {sync.pending.length === 0 && needsReview === 0
           ? "Up to date. Every sale, purchase, payment and expense is in the ledger."
           : `${sync.pending.length} new record(s) not yet in the ledger, so the figures below are out of date.`}
+        {sync.pending.length > 0 && (
+          <details style={{ marginTop: 8 }}>
+            <summary style={{ cursor: "pointer" }}>See what is waiting ({sync.pending.length})</summary>
+            <ul style={{ marginTop: 6 }}>
+              {sync.pending.slice(0, 50).map((d) => (
+                <li key={`${d.sourceType}#${d.sourceId}`}>{dmy(d.entryDate)}: {d.description}</li>
+              ))}
+              {sync.pending.length > 50 && <li>…and {sync.pending.length - 50} more</li>}
+            </ul>
+          </details>
+        )}
+        {query.posted !== undefined && Number(query.posted.replace(/\D/g, "") || 0) === 0 && sync.pending.length > 0 && (
+          <p style={{ color: "#b45309" }}>
+            Nothing new could be posted: the records above may already be in the ledger under another entry, or be in a closed month.
+            Open <Link href="/accounting/health">Accounting health</Link> to see the reason for each one.
+          </p>
+        )}
         {sync.pending.length > 0 && user.role === "GROUP_OWNER" && (
           <form action={postPendingEntriesAction} style={{ marginTop: 8 }}>
             <button type="submit">Post {sync.pending.length} pending entries to the ledger</button>
