@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { DEFAULT_TEMPLATES, type TemplateLetterType } from "@/lib/staff-letters";
 import { saveBusinessSettings } from "@/lib/business-settings";
-import { LETTER_TEMPLATE_KEYS } from "@/lib/letter-accept";
+import { LETTER_TEMPLATE_KEYS, PAYSLIP_TEMPLATE_KEYS } from "@/lib/letter-accept";
 
 const PAGE = "/accounting/letter-templates";
 const isType = (v: string): v is TemplateLetterType => Object.prototype.hasOwnProperty.call(DEFAULT_TEMPLATES, v);
@@ -66,7 +66,9 @@ export async function saveLetterWhatsAppTemplateAction(form: FormData): Promise<
   const language = String(form.get("template_language") ?? "").trim() || "en";
   if (name && !/^[a-z0-9_]{1,80}$/.test(name)) redirect(`${PAGE}?result=badtemplate#whatsapp`);
   if (!/^[a-z]{2}(_[A-Z]{2})?$/.test(language)) redirect(`${PAGE}?result=badtemplate#whatsapp`);
-  await saveBusinessSettings(user.legal_business_id, { [LETTER_TEMPLATE_KEYS.name]: name, [LETTER_TEMPLATE_KEYS.language]: language }, user.id);
+  // The same form sets the letter template or the payslip template (hidden field "kind").
+  const keys = String(form.get("kind") ?? "") === "payslip" ? PAYSLIP_TEMPLATE_KEYS : LETTER_TEMPLATE_KEYS;
+  await saveBusinessSettings(user.legal_business_id, { [keys.name]: name, [keys.language]: language }, user.id);
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=template#whatsapp`);
 }

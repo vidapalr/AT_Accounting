@@ -15,7 +15,8 @@ import { readStaffFile, saveStaffFile } from "@/lib/document-storage";
 import { mailConfigured, sendMail } from "@/lib/mailer";
 import { normalizePhone } from "@/lib/whatsapp/core";
 import { sendWhatsAppDocumentTemplate, sendWhatsAppDocumentWithButtons, uploadWhatsAppMedia, type SendResult } from "@/lib/bot/send";
-import { acceptPayload, acceptanceRecord, LETTER_TEMPLATE_KEYS, parseAcceptance } from "@/lib/letter-accept";
+import { acceptPayload, acceptanceRecord, LETTER_TEMPLATE_KEYS, PAYSLIP_TEMPLATE_KEYS, parseAcceptance } from "@/lib/letter-accept";
+import { monthWords } from "@/lib/payroll/payslip-message";
 import { letterPackToPdf } from "@/lib/letter-pack-pdf";
 import { ACCEPT_KINDS, paperLabel } from "@/lib/staff-papers";
 import { branchAddress } from "@/lib/staff-letter-data";
@@ -33,9 +34,9 @@ const fileName = (label: string) => `${label.replace(/[^A-Za-z0-9]+/g, "-").repl
 /** Plain words for the WhatsApp errors a person sending a letter can meet. */
 function sendProblem(r: SendResult): string {
   if (r.code === 131047 || /24 hours|re-engage/i.test(r.reason ?? "")) {
-    return "WhatsApp only allows this within 24 hours of the person's last message to the shop number. Ask them to send any message (for example Hi) and send again, or set up the letter template on Letter templates.";
+    return "WhatsApp only allows this within 24 hours of the person's last message to the shop number. Ask them to send any message (for example Hi or IN) and send again, or set up the template on Documents > Letter templates.";
   }
-  if (r.code === 132001 || /template.*(not exist|does not exist)/i.test(r.reason ?? "")) return "The WhatsApp letter template is not approved yet, or its name or language is wrong (see Letter templates).";
+  if (r.code === 132001 || /template.*(not exist|does not exist)/i.test(r.reason ?? "")) return "The WhatsApp template is not approved yet, or its name or language is wrong (see Documents > Letter templates).";
   return r.reason ?? "WhatsApp did not accept it.";
 }
 
@@ -94,19 +95,25 @@ export async function sendStaffPaper(businessId: number, userId: number | null, 
       await finish(sendId, false, null, media.reason);
       whatsapp = { ok: false, text: media.reason };
     } else {
-      const tpl = await businessSettings(businessId, [LETTER_TEMPLATE_KEYS.name, LETTER_TEMPLATE_KEYS.language]);
+      // A payslip uses its own template (no I accept button); everything else the letter template.
+      const isPayslip = String(d.kind) === "PAYSLIP";
+      const keys = isPayslip ? PAYSLIP_TEMPLATE_KEYS : LETTER_TEMPLATE_KEYS;
+      const tpl = await businessSettings(businessId, [keys.name, keys.language]);
+      const monthText = isPayslip && /^Pay slip (\d{4}-\d{2})$/.test(label) ? monthWords(label.slice(9)) : label;
       // A warning is acknowledged (Received); every other letter to accept gets I accept.
       const isWarning = String(d.kind) === "WARNING_LETTER";
       const button = isWarning ? "Received" : "I accept";
       const body = opts.signedCopy
         ? `Dear ${person}, thank you for accepting. Here is your copy of the ${label.replace(/ \((accepted|signed) copy\)$/, "")}, signed by ${employer} and by you (electronically). Please keep it safe.`
+        : isPayslip
+        ? `Dear ${person}, please find attached your salary slip for ${monthText} from ${employer}.`
         : needsAccept
         ? `Dear ${person}, please find your ${label} from ${employer}. Please read all the pages and tap ${button} to confirm.`
         : `Dear ${person}, please find your ${label} from ${employer}.`;
       // Right after they accept, WhatsApp allows a plain message (no template needed for 24 hours).
-      const r = tpl[LETTER_TEMPLATE_KEYS.name] && !opts.signedCopy
-        ? await sendWhatsAppDocumentTemplate(phone.slice(1), tpl[LETTER_TEMPLATE_KEYS.name], tpl[LETTER_TEMPLATE_KEYS.language] || "en", media.id, fileName(label),
-            [person, label, employer], needsAccept ? acceptPayload(sendId) : undefined)
+      const r = tpl[keys.name] && !opts.signedCopy
+        ? await sendWhatsAppDocumentTemplate(phone.slice(1), tpl[keys.name], tpl[keys.language] || "en", media.id, fileName(label),
+            [person, isPayslip ? monthText : label, employer], needsAccept ? acceptPayload(sendId) : undefined)
         : await sendWhatsAppDocumentWithButtons(phone.slice(1), media.id, fileName(label), body, needsAccept ? [{ id: acceptPayload(sendId), title: button }] : []);
       await finish(sendId, r.ok, r.id ?? null, r.ok ? null : sendProblem(r));
       whatsapp = r.ok
