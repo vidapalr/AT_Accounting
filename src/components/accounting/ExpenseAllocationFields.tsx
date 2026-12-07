@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -22,13 +21,17 @@ const fieldStyle: React.CSSProperties = {
   borderRadius: 6,
 };
 
+/**
+ * Who the cost belongs to (owner, 7 Dec 2026): one branch, the whole division, or the whole group
+ * (head office: licences, the accountant, group rent). Group costs come off the group's profit only,
+ * division costs off that division and the group; branch profit is not touched.
+ */
 export default function ExpenseAllocationFields({
   branches,
   groupName,
   division,
 }: Props) {
-  // Every cost is booked to a branch, whichever account paid it; head-office costs go to the branch you choose.
-  const [level] = useState("BRANCH");
+  const [level, setLevel] = useState<"BRANCH" | "DIVISION" | "GROUP">("BRANCH");
 
   return (
     <div style={{
@@ -38,51 +41,44 @@ export default function ExpenseAllocationFields({
       gap: 16,
     }}>
       <label>
-        Booked to
-        <input type="hidden" name="allocation_level" value={level} />
-        <input value="A branch (pick below)" readOnly style={fieldStyle} />
-      </label>
-
-      <label>
-        Group
-        <input
-          value={groupName}
-          readOnly
-          style={fieldStyle}
-        />
-      </label>
-
-      <label>
-        Division
+        Whose cost is this?
         <select
-          name="division_id"
-          disabled={level === "GROUP"}
-          defaultValue={String(division.id)}
+          name="allocation_level"
+          value={level}
+          onChange={(e) => setLevel(e.target.value as typeof level)}
           style={fieldStyle}
         >
-          <option value={division.id}>{division.name}</option>
+          <option value="BRANCH">One branch</option>
+          <option value="DIVISION">Whole division: {division.name}</option>
+          <option value="GROUP">Whole group (head office): {groupName}</option>
         </select>
       </label>
 
-      <label>
-        Branch
-        <select
-          name="branch_id"
-          required={level === "BRANCH"}
-          disabled={level !== "BRANCH"}
-          defaultValue=""
-          style={fieldStyle}
-        >
-          <option value="">Select Branch</option>
-          {branches.map(branch => (
-            <option key={branch.id} value={branch.id}>
-              {branch.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {level !== "GROUP" && <input type="hidden" name="division_id" value={division.id} />}
+
+      {level === "BRANCH" && (
+        <label>
+          Branch
+          <select
+            name="branch_id"
+            required
+            defaultValue=""
+            style={fieldStyle}
+          >
+            <option value="">Select Branch</option>
+            {branches.map(branch => (
+              <option key={branch.id} value={branch.id}>
+                {branch.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <p style={{ gridColumn: "1 / -1", margin: 0, color: "#64748b" }}>
-        Every cost is booked to a branch, whichever account pays it (shop cash, bank, an investor or you). For a head-office cost, pick the branch it belongs to.
+        {level === "BRANCH" && "The cost comes off that branch's profit."}
+        {level === "DIVISION" && `For costs shared by every branch of ${division.name}. It comes off the division's profit, not any one branch's.`}
+        {level === "GROUP" && "For head-office costs such as a group licence or the accountant. It comes off the group's profit only; branch and division profits are not touched."}
+        {" "}Any account can pay it: shop cash, bank, an investor or you.
       </p>
     </div>
   );

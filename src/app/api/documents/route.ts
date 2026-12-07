@@ -1,6 +1,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { seeOther } from "@/lib/redirect";
+import { fromThisSite } from "@/lib/same-origin";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -28,13 +29,10 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  if (
-    request.headers.get("origin") !==
-    request.nextUrl.origin
-  ) {
-    return new NextResponse("Forbidden", {
-      status: 403,
-    });
+  // Same check as sign-in: the hosting passes requests on from an inside address, so compare with the
+  // site's public address (comparing with request.nextUrl.origin refused every upload on the live site).
+  if (!fromThisSite(request)) {
+    return goBack(request, "forbidden");
   }
 
   const contentLength = Number(
