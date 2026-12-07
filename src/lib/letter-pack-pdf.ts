@@ -21,7 +21,8 @@ const SHADE = "#eef2f8";
  */
 export async function letterPackToPdf(pack: LetterPack, brand: Pick<Brand, "groupName" | "shopName" | "logoPrint" | "shopPhone" | "email" | "websites">, address: string, mark: SignedMark | null = null): Promise<Buffer> {
   const [{ regular, bold }, logo] = await Promise.all([pdfFonts(), logoFile(brand.logoPrint)]);
-  const doc = new PDFDocument({ size: "A4", margins: { top: 50, bottom: 64, left: 56, right: 56 }, bufferPages: true, info: { Title: pack.pages[0]?.title ?? "Letter", Author: pack.employer } });
+  // With an electronic signature, every page carries it above the footer (owner, 7 Dec 2026), so leave room.
+  const doc = new PDFDocument({ size: "A4", margins: { top: 50, bottom: mark?.image ? 96 : 64, left: 56, right: 56 }, bufferPages: true, info: { Title: pack.pages[0]?.title ?? "Letter", Author: pack.employer } });
   doc.registerFont("R", regular);
   doc.registerFont("B", bold);
   // Embedded once, drawn on every page (openImage is missing from the type definitions).
@@ -241,6 +242,14 @@ export async function letterPackToPdf(pack: LetterPack, brand: Pick<Brand, "grou
     doc.text(`Ref: ${pack.ref}`, left, y, { width: width / 3, lineBreak: false });
     doc.text(`Page ${i - range.start + 1} of ${range.count}`, left + width / 3, y, { width: width / 3, align: "center", lineBreak: false });
     doc.text(pack.pages.length > 1 && i > range.start ? "Employee's initials: ________" : pack.employer, left + (2 * width) / 3, y, { width: width / 3, align: "right", lineBreak: false });
+    // The company's signature on every page, not only where the letter is signed.
+    const picture = markImageBytes(mark);
+    if (picture && mark) {
+      try { doc.image(picture, left, y - 40, { fit: [80, 28] }); } catch { /* an unreadable picture is left out */ }
+      doc.font("R").fontSize(7.4).fillColor(GREY).text(
+        `For ${pack.employer}: ${mark.name}${mark.title ? `, ${mark.title}` : ""}, signed electronically${mark.code ? ` (${mark.code})` : ""}`,
+        left + 88, y - 24, { width: width - 88, lineBreak: false });
+    }
   }
   doc.end();
   return done;

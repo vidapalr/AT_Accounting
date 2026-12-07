@@ -650,3 +650,8 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Owner: the payslip message asked the employee to log in. Now Payroll and the payslip page have "Send PDF on WhatsApp": the signed payslip PDF (`src/lib/payslip-pdf.ts`, shared with Keep in folder) is kept in the staff folder (newest copy of the month only) and sent through the WhatsApp API as a document (`sendStaffPaper`, no I accept button).
 - Without a template it reaches staff who messaged within 24 hours (attendance IN); Documents > Letter templates has a separate payslip template (wa_payslip_template, body with name, month, company; no button).
 - The old tap-to-send link (/api/payslip-whatsapp, payslip-send.ts) is removed.
+
+## Company signature on every page of staff letters (7 Dec 2026; no migration)
+
+- New letters (letter-pack-pdf with an e-signature): besides the full signature where the letter is signed (cover letter, pay annexure), every page carries the signature picture and "For <company>: <name>, signed electronically (check code)" above the footer; the bottom margin grows to make room.
+- Signed copies of accepted letters made before e-signatures: every page gets the signature picture with three lines (signed for the company, check code, accepted by the employee) below the letter's own footer.
