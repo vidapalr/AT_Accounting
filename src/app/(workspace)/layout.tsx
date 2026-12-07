@@ -3,6 +3,10 @@ import ColumnFilters from "@/components/ColumnFilters";
 import { SeeOnlyNote } from "@/components/SeeOnlyNote";
 import { requireUser } from "@/lib/auth";
 import { scopeLabel } from "@/lib/scope-label";
+import { cookies } from "next/headers";
+import BranchTabs from "@/components/BranchTabs";
+import { VIEW_BRANCH_COOKIE } from "@/lib/auth";
+import { tabBranch } from "@/lib/branch-tabs-core";
 import { canOpenPath, ROLE_LABELS } from "@/lib/access";
 import { menuFor, parseModulesOff, PERSONAL_SECTION } from "@/lib/navigation";
 import SpaceSwitch from "@/components/SpaceSwitch";
@@ -38,7 +42,9 @@ async function WorkspaceContent({
   children: React.ReactNode;
 }) {
   const user = await requireUser();
-  const where = await scopeLabel(user);
+  // Several branches: the tabs above each page say which one is shown, so the top bar does not list them.
+  const where = user.branchTabs ? null : await scopeLabel(user);
+  const activeTab = user.branchTabs ? tabBranch(user.branchTabs, (await cookies()).get(VIEW_BRANCH_COOKIE)?.value) : null;
   const brand = await getBrand(user.legal_business_id);
 
   const divisions = await divisionsFor(user);
@@ -91,6 +97,11 @@ async function WorkspaceContent({
           <PageDownloads />
           <ColumnFilters />
           <SeeOnlyNote role={user.role} access={user.access ?? null} />
+          {user.branchTabs && activeTab && (
+            <Suspense fallback={null}>
+              <BranchTabs branches={user.branchTabs.map((b) => ({ id: b.id, name: b.name }))} activeId={activeTab.id} />
+            </Suspense>
+          )}
           {children}
         </main>
       </div>

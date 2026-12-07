@@ -630,3 +630,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Purchase and opening-stock forms in medicine/cosmetics divisions ask batch, expiry, MRP per line; the same item may appear twice as two batches. Items with batches need batch and expiry to save and to receive.
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Not yet (phase B): batch-wise stock count, damage and supplier return of expired packs; batch on the thermal print and shared bill page; expiry alert on the home page.
+
+## Branch tabs for people working in several branches (7 Dec 2026; no migration)
+
+- Owner: a manager with several branches (or a whole division) sees one branch at a time, with a tab per branch above every page; only Home shows all branches at a glance.
+- `src/proxy.ts` passes the page path (x-pathname); `applyBranchTab` in auth.ts narrows the session user's scope to the chosen branch (cookie view_branch, else the first) on every page except /home and /api. All pages and actions already filter by scope, so they follow. The division switcher hides itself (one division visible) while a branch is chosen.
+- `/api/view-branch?b=&to=` remembers the tab (only the person's own branches; back only to a page of this app). `BranchTabs` client component in the workspace layout, hidden on Home. Pure rules in `branch-tabs-core.ts` (tests).
+- Owner and whole-group logins are unchanged. Records of the division with no branch (main store, division costs) are not shown while a branch tab is chosen.
