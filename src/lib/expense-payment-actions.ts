@@ -185,16 +185,16 @@ export async function recordExpensePaymentAction(
                  AND id = ?
                  AND status = 'ACTIVE'
                  AND (
-                   division_id IS NULL OR division_id = ?
+                   ? IS NULL OR division_id IS NULL OR division_id = ?
                  )
                  AND (
-                   branch_id IS NULL OR branch_id = ?
+                   ? IS NULL OR branch_id IS NULL OR branch_id = ?
                  )`,
               [
                 businessId,
                 accountId,
-                expense.division_id,
-                expense.branch_id,
+                expense.division_id, expense.division_id,
+                expense.branch_id, expense.branch_id,
               ]
             );
 

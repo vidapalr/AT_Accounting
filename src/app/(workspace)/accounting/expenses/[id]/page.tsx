@@ -108,12 +108,12 @@ async function Content({ params, searchParams }: Props) {
      WHERE legal_business_id = ?
        AND status = 'ACTIVE'
        AND (
-         division_id IS NULL OR division_id = ?
+         ? IS NULL OR division_id IS NULL OR division_id = ?
        )
        AND (
-         branch_id IS NULL OR branch_id = ?
+         ? IS NULL OR branch_id IS NULL OR branch_id = ?
        )`,
-    [businessId, e.division_id, e.branch_id]
+    [businessId, e.division_id, e.division_id, e.branch_id, e.branch_id]
   );
 
   let ownerAccounts: RowDataPacket[] = [];
@@ -156,16 +156,18 @@ async function Content({ params, searchParams }: Props) {
       <h1>{e.expense_no}</h1>
 
       <p>
-        {e.allocation_level} · {e.branch_name || "No branch"}
+        {e.allocation_level === "GROUP" ? "Whole group (head office)" : e.allocation_level === "DIVISION" ? "Whole division" : e.branch_name || "No branch"}
         {" · "}{e.category} · {e.date_text}
       </p>
       <p>{e.description}</p>
       {e.payee_name ? <p>Paid to: <strong>{String(e.payee_name)}</strong></p> : null}
       <p>Record status: <strong>{e.status}</strong></p>
       {branchChoices.length > 0 && (
-        <form action={assignExpenseBranchAction} style={{ border: "1px solid #fcd34d", borderRadius: 8, padding: 14, margin: "12px 0" }}>
+        <details style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 14, margin: "12px 0" }}>
+          <summary style={{ cursor: "pointer" }}>Belongs to one branch instead? Move it to a branch</summary>
+        <form action={assignExpenseBranchAction} style={{ marginTop: 10 }}>
           <p style={{ marginTop: 0 }}>
-            <strong>This cost has no branch yet, so it cannot reach the books.</strong> Pick the branch it belongs to.
+            This cost is booked to the {e.allocation_level === "GROUP" ? "whole group" : "whole division"}. If it really belongs to one branch, pick it.
           </p>
           <input type="hidden" name="expense_id" value={expenseId} />
           <select name="branch_id" required defaultValue="" style={{ padding: 12, fontSize: 16 }}>
@@ -174,6 +176,7 @@ async function Content({ params, searchParams }: Props) {
           </select>{" "}
           <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16, padding: "12px 20px" }}>Set branch</button>
         </form>
+        </details>
       )}
       {e.status !== "DRAFT" && (
         <p>

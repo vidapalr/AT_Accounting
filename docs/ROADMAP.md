@@ -613,3 +613,10 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Purchase detail page: "Pay the supplier" box for stock received at a shop (branch login and owner alike); saves a purchase payment draft (shop cash, investor bank, investor paid directly, with that investor's agreement). Owner's check (verify) still puts it in the books. `createPurchasePaymentDraftAction` uses `requireBuyer`; branch agreements accepted for shop purchases.
 - Shop spending: "Paid from" includes investors' money (not for cashiers); managers have no limit; the recent list is now limited to the person's places (it showed every branch before). `recordQuickExpense` takes INVESTOR_CASH.
 - Opening stock (`/accounting/opening-stock`, Stock menu, owner/accountant): same item form as purchases (PurchaseDraftForm `opening` mode), into a shop or main store, whose stock = owner or an investor agreement covering that place. Table acct_opening_stock (migration 122), stock movements ADJUSTMENT_IN / OPENING_STOCK, ledger OPENING_STOCK: Dr Inventory, Cr Proprietor or Investor capital. Shown on Investor money by account. Line parsing moved to `src/lib/purchase-lines.ts`.
+
+## Costs for the whole group or division (7 Dec 2026; migration 123)
+
+- Owner: group labour licence renewal could not be saved without a branch. The old rule (every cost booked to a branch, 10 Nov) was a workaround for 6000 demanding division and branch.
+- Expense form: "Whose cost is this?" One branch / Whole division / Whole group (head office). Group and division only for whole-group logins. Group cost: division and branch empty (number like AB_GP_HQ_EX_nn); comes off group profit only; division cost off division and group; branch profit and branch investors untouched (profit flows up).
+- Migration 123: every EXPENSE account and Expenses not yet paid (2200 or its mapped account) no longer demand division/branch. Saving a group/division cost before 123 is run says to run it (nothing saved).
+- Group/division costs can be paid from any drawer (of that division), on the form and on the expense page. The "Set branch" box on such costs is now an optional "Move it to a branch".

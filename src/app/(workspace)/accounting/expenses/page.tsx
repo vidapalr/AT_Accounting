@@ -29,7 +29,8 @@ const messages: Record<string, string> = {
   created: "Expense saved successfully.",
   "invalid-gst": "Please check the GST boxes: claiming GST back needs the seller's 15-character GSTIN, and the rate must be a number.",
   invalid: "Please check the expense details. The name of the person or shop paid is needed.",
-  "choose-branch": "Pick the branch this cost belongs to. Every cost is booked to a branch.",
+  "choose-branch": "Only the owner or the accountant (for the whole group) can book a cost to the whole group or division. Pick your branch.",
+  "needs-migration": "Not saved: run database file 123_group_and_division_costs.sql in phpMyAdmin first, then save again. Until then, book the cost to one branch.",
   "invalid-amount": "Enter a valid amount greater than zero.",
   "invalid-payment": "Check the payment details and source account.",
   "payment-exceeds-expense":
@@ -463,8 +464,8 @@ async function ExpensesContent({ searchParams }: Props) {
                   <td style={cell}>
                     {e.branch_name ??
                       (e.allocation_level === "GROUP"
-                        ? "Group Level"
-                        : "Division Level")}
+                        ? "Whole group"
+                        : "Whole division")}
                   </td>
                   <td style={cell}>
                     {String(e.category).replaceAll("_", " ")}

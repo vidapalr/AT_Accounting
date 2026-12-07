@@ -1,6 +1,6 @@
 import { revalidatePath } from "next/cache";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
-import type { WorkScope } from "@/lib/scope";
+import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { getActiveDivisionId } from "@/lib/division-context";
@@ -124,9 +124,9 @@ export async function createExpenseCore(
   const validId = (id: number | null) =>
     id !== null && Number.isSafeInteger(id) && id > 0;
 
-  // The books need a branch on every cost (account 6000), so a cost is always booked to one.
-  const levelIsBranch = () => level === "BRANCH";
-  if (!levelIsBranch()) {
+  // A cost belongs to one branch, the whole division or the whole group (owner, 7 Dec 2026). Group and division
+  // costs are only for people who see the whole group (a branch login books to its own branches).
+  if (level !== "BRANCH" && !scopeOf(user).all) {
     redirect(`${PAGE}?result=choose-branch`);
   }
 
@@ -186,7 +186,20 @@ export async function createExpenseCore(
     let divisionCode = "GP";
     let branchCode = "HQ";
 
-    if (level !== "GROUP") {
+    // Group and division costs need database file 123 (cost accounts that no longer demand a branch).
+    if (level !== "BRANCH") {
+      const [strict] = await conn.execute<RowDataPacket[]>(
+        `SELECT 1 FROM acct_chart_of_accounts
+          WHERE legal_business_id = ? AND account_type = 'EXPENSE' AND status = 'ACTIVE'
+            AND (requires_branch = 1 OR (requires_division = 1 AND ? IS NULL)) LIMIT 1`,
+        [businessId, divisionId]
+      );
+      if (strict.length > 0) outcome = "needs-migration";
+    }
+
+    if (outcome === "needs-migration") {
+      // nothing more to check
+    } else if (level !== "GROUP") {
       // For this release, expenses are restricted to
       // the active division.
       if (divisionId !== ACTIVE_DIVISION_ID) {
@@ -207,7 +220,7 @@ export async function createExpenseCore(
       }
     }
 
-    if (outcome !== "invalid-division" && level === "BRANCH") {
+    if (outcome !== "invalid-division" && outcome !== "needs-migration" && level === "BRANCH") {
       const [branches] = await conn.execute<RowDataPacket[]>(
         `SELECT branch_code
          FROM acct_branches
@@ -350,9 +363,10 @@ export async function createExpenseCore(
              WHERE legal_business_id = ?
                AND id = ?
                AND status = 'ACTIVE'
-               AND (division_id IS NULL OR division_id <=> ?)
-               AND (branch_id IS NULL OR branch_id <=> ?)`,
-            [businessId, accountId, divisionId, branchId]
+               AND (? IS NULL OR division_id IS NULL OR division_id <=> ?)
+               AND (? IS NULL OR branch_id IS NULL OR branch_id <=> ?)`,
+            // A group or division cost may be paid from any drawer (of that division); a branch cost from its own.
+            [businessId, accountId, divisionId, divisionId, branchId, branchId]
           );
 
           if (cashRows.length !== 1) {
