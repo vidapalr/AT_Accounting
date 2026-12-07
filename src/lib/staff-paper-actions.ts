@@ -16,7 +16,7 @@ import { makeAcceptedCopy, sendStaffPaper } from "@/lib/letter-send";
 import { getBrand } from "@/lib/brand";
 import { markImageBytes, signDocument } from "@/lib/esign";
 import { requestOrigin } from "@/lib/tenant";
-import { monthWords } from "@/lib/payroll/payslip-message";
+import { payslipPdf, sendPayslipPdf } from "@/lib/payslip-pdf";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const text = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
@@ -181,43 +181,7 @@ export async function keepPayslipAction(form: FormData): Promise<void> {
   if (rows.length !== 1) go(back, { ...query, error: "No pay slip for that month yet. Work it out on the Payroll page first." });
   const p = rows[0];
 
-  const brand = await getBrand(user.legal_business_id);
-  // A paid pay slip carries the owner's electronic signature and its check code (the same as on screen).
-  const mark = String(p.status) === "PAID"
-    ? await signDocument({ businessId: user.legal_business_id, kind: "PAYSLIP", docId: Number(p.id), title: `Salary for ${monthWords(month)}`, person: String(p.full_name), origin: await requestOrigin() })
-    : null;
-  const money = (v: unknown) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const detail = JSON.parse(String(p.detail_json ?? "{}")) as { earnings?: Array<{ name: string; earned: number }>; notes?: string[] };
-  const cuts: Array<[string, unknown]> = ([
-    ["Provident fund (PF)", p.emp_pf], ["ESI", p.emp_esi], ["Professional tax", p.emp_pt],
-    ["Income tax (TDS)", p.emp_tds], ["Advance taken back", p.advance_deducted],
-  ] as Array<[string, unknown]>).filter(([, v]) => Number(v) > 0);
-
-  const body = [
-    `Name: ${String(p.full_name)}    Job: ${String(p.job_title ?? "—")}`,
-    `Month: ${month}    Days paid: ${Number(p.paid_days)} of ${Number(p.days_in_month)}`,
-    `PAN: ${String(p.pan ?? "—")}    UAN: ${String(p.uan ?? "—")}    ESI: ${String(p.esi_number ?? "—")}`,
-    "---",
-    "Earnings:",
-    ...(detail.earnings ?? []).map((x) => `- ${x.name}: ${money(x.earned)}`),
-    `Gross pay: ${money(p.gross)}`,
-    "---",
-    "Taken off:",
-    ...(cuts.length ? cuts.map(([k, v]) => `- ${k}: ${money(v)}`) : ["- Nothing"]),
-    `Net pay: ${money(p.net_pay)}`,
-    ...(detail.notes?.length ? ["---", ...detail.notes.map((n) => `- ${n}`)] : []),
-  ];
-  const pdf = await paperToPdf({
-    letterhead: [brand.groupName, brand.place, [brand.shopPhone, brand.email].filter(Boolean).join(" · ")].filter(Boolean),
-    title: `PAY SLIP ${month}`,
-    body,
-    footer: [`Status: ${String(p.status) === "PAID" ? "Paid" : "Draft (not paid yet)"}`, "", `For ${brand.groupName}`],
-    signature: mark ? {
-      image: markImageBytes(mark),
-      lines: [`${mark.name}${mark.title ? `, ${mark.title}` : ""}`, "Authorised signatory",
-        `Signed electronically on ${mark.signedAt}. No ink signature is needed.${mark.code && mark.verifyUrl ? ` Check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}` : ""}`],
-    } : undefined,
-  });
+  const pdf = await payslipPdf(user.legal_business_id, p, await requestOrigin());
   const key = await saveStaffFile(user.legal_business_id, id, pdf, "application/pdf");
   try {
     await db.execute(
@@ -241,7 +205,7 @@ export async function sendStaffPaperAction(form: FormData): Promise<void> {
   const paperId = Number(text(form, "paper_id"));
   const back = `/accounting/salaries/${employeeId}`;
   if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(paperId) || employeeId <= 0 || paperId <= 0) redirect("/accounting/salaries");
-  const r = await sendStaffPaper(user.legal_business_id, user.id, employeeId, paperId);
+  const r = await sendStaffPaper(user.legal_business_id, user.id, employeeId, paperId, { signedCopy: text(form, "signed_copy") === "1" });
   const words = [r.whatsapp.text, r.email?.text].filter(Boolean).join(" ");
   revalidatePath(back);
   redirect(`${back}?tab=papers&${r.whatsapp.ok ? "saved" : "error"}=${encodeURIComponent(words.slice(0, 400))}`);
@@ -256,7 +220,24 @@ export async function remakeAcceptedCopyAction(form: FormData): Promise<void> {
   if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(sendId) || employeeId <= 0 || sendId <= 0) redirect("/accounting/salaries");
   const [own] = await db.query<Row[]>(`SELECT id FROM acct_letter_sends WHERE legal_business_id = ? AND id = ? AND employee_id = ?`, [user.legal_business_id, sendId, employeeId]);
   if (!own[0]) go(back, { tab: "papers", error: "That letter was not found." });
-  const r = await makeAcceptedCopy(user.legal_business_id, sendId);
+  // Made again when asked (for example after saving the signature): the earlier copy is replaced.
+  const r = await makeAcceptedCopy(user.legal_business_id, sendId, { replace: text(form, "replace") === "1" });
   revalidatePath(back);
-  go(back, r.ok ? { tab: "papers", saved: "The accepted copy is now in the folder." } : { tab: "papers", error: r.error ?? "The accepted copy could not be made." });
+  go(back, r.ok
+    ? { tab: "papers", saved: r.signed === false ? "Copy made, but without the company's signature: save it on Documents > Signature, then press Make the signed copy again." : "The signed copy is now in the folder. Press Send signed copy to send it to the employee." }
+    : { tab: "papers", error: r.error ?? "The signed copy could not be made." });
+}
+
+/** Send a paid payslip to the employee as a PDF on WhatsApp (no login needed to see it); back to where it was pressed. */
+export async function sendPayslipAction(form: FormData): Promise<void> {
+  const user = await requireAccess("salary");
+  const payslipId = Number(text(form, "payslip_id"));
+  const from = text(form, "back");
+  const back = /^\/accounting\/payroll(\/payslip\/\d+)?$/.test(from) ? from : "/accounting/payroll";
+  if (!Number.isSafeInteger(payslipId) || payslipId <= 0) redirect(back);
+  const r = await sendPayslipPdf(user.legal_business_id, user.id, payslipId, await requestOrigin());
+  const words = [r.whatsapp.ok ? `Payslip PDF ${r.whatsapp.text.replace(/^Sent/, "sent")}` : r.whatsapp.text, r.email?.text].filter(Boolean).join(" ");
+  revalidatePath(back);
+  const q = new URLSearchParams({ ...(r.month && back === "/accounting/payroll" ? { month: r.month } : {}), [r.whatsapp.ok ? "saved" : "error"]: words.slice(0, 400) });
+  redirect(`${back}?${q.toString()}`);
 }

@@ -1,7 +1,10 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { signDocument } from "@/lib/esign";
+import { requestOrigin } from "@/lib/tenant";
+import { appHosts } from "@/lib/app-config";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -12,7 +15,8 @@ import { readStaffFile, saveStaffFile } from "@/lib/document-storage";
 import { mailConfigured, sendMail } from "@/lib/mailer";
 import { normalizePhone } from "@/lib/whatsapp/core";
 import { sendWhatsAppDocumentTemplate, sendWhatsAppDocumentWithButtons, uploadWhatsAppMedia, type SendResult } from "@/lib/bot/send";
-import { acceptPayload, acceptanceRecord, LETTER_TEMPLATE_KEYS, parseAcceptance } from "@/lib/letter-accept";
+import { acceptPayload, acceptanceRecord, LETTER_TEMPLATE_KEYS, PAYSLIP_TEMPLATE_KEYS, parseAcceptance } from "@/lib/letter-accept";
+import { monthWords } from "@/lib/payroll/payslip-message";
 import { letterPackToPdf } from "@/lib/letter-pack-pdf";
 import { ACCEPT_KINDS, paperLabel } from "@/lib/staff-papers";
 import { branchAddress } from "@/lib/staff-letter-data";
@@ -30,9 +34,9 @@ const fileName = (label: string) => `${label.replace(/[^A-Za-z0-9]+/g, "-").repl
 /** Plain words for the WhatsApp errors a person sending a letter can meet. */
 function sendProblem(r: SendResult): string {
   if (r.code === 131047 || /24 hours|re-engage/i.test(r.reason ?? "")) {
-    return "WhatsApp only allows this within 24 hours of the person's last message to the shop number. Ask them to send any message (for example Hi) and send again, or set up the letter template on Letter templates.";
+    return "WhatsApp only allows this within 24 hours of the person's last message to the shop number. Ask them to send any message (for example Hi or IN) and send again, or set up the template on Documents > Letter templates.";
   }
-  if (r.code === 132001 || /template.*(not exist|does not exist)/i.test(r.reason ?? "")) return "The WhatsApp letter template is not approved yet, or its name or language is wrong (see Letter templates).";
+  if (r.code === 132001 || /template.*(not exist|does not exist)/i.test(r.reason ?? "")) return "The WhatsApp template is not approved yet, or its name or language is wrong (see Documents > Letter templates).";
   return r.reason ?? "WhatsApp did not accept it.";
 }
 
@@ -42,7 +46,7 @@ export type SendOutcome = { whatsapp: { ok: boolean; text: string }; email: { ok
  * Sends one paper from a person's folder to their WhatsApp (and email when one is saved).
  * Letters to accept carry an I accept button; the reply is recorded by acceptLetterOnWhatsApp.
  */
-export async function sendStaffPaper(businessId: number, userId: number, employeeId: number, documentId: number): Promise<SendOutcome> {
+export async function sendStaffPaper(businessId: number, userId: number | null, employeeId: number, documentId: number, opts: { signedCopy?: boolean } = {}): Promise<SendOutcome> {
   const [docs] = await db.query<Row[]>(
     `SELECT d.id, d.kind, d.label, d.storage_key, d.mime_type, e.full_name, e.whatsapp_number, e.phone, e.email
        FROM acct_employee_documents d JOIN acct_employees e ON e.id = d.employee_id AND e.legal_business_id = d.legal_business_id
@@ -57,7 +61,8 @@ export async function sendStaffPaper(businessId: number, userId: number, employe
   const file = await readStaffFile(String(d.storage_key));
   const sha = createHash("sha256").update(file).digest("hex");
   const label = String(d.label || paperLabel(String(d.kind)));
-  const needsAccept = ACCEPT_KINDS.has(String(d.kind));
+  // The signed copy of an accepted letter is only for keeping: no I accept button.
+  const needsAccept = ACCEPT_KINDS.has(String(d.kind)) && !opts.signedCopy;
   const person = String(d.full_name);
   const employer = brand.shopName !== brand.groupName ? `${brand.groupName} (${brand.shopName})` : brand.groupName;
 
@@ -90,16 +95,25 @@ export async function sendStaffPaper(businessId: number, userId: number, employe
       await finish(sendId, false, null, media.reason);
       whatsapp = { ok: false, text: media.reason };
     } else {
-      const tpl = await businessSettings(businessId, [LETTER_TEMPLATE_KEYS.name, LETTER_TEMPLATE_KEYS.language]);
+      // A payslip uses its own template (no I accept button); everything else the letter template.
+      const isPayslip = String(d.kind) === "PAYSLIP";
+      const keys = isPayslip ? PAYSLIP_TEMPLATE_KEYS : LETTER_TEMPLATE_KEYS;
+      const tpl = await businessSettings(businessId, [keys.name, keys.language]);
+      const monthText = isPayslip && /^Pay slip (\d{4}-\d{2})$/.test(label) ? monthWords(label.slice(9)) : label;
       // A warning is acknowledged (Received); every other letter to accept gets I accept.
       const isWarning = String(d.kind) === "WARNING_LETTER";
       const button = isWarning ? "Received" : "I accept";
-      const body = needsAccept
+      const body = opts.signedCopy
+        ? `Dear ${person}, thank you for accepting. Here is your copy of the ${label.replace(/ \((accepted|signed) copy\)$/, "")}, signed by ${employer} and by you (electronically). Please keep it safe.`
+        : isPayslip
+        ? `Dear ${person}, please find attached your salary slip for ${monthText} from ${employer}.`
+        : needsAccept
         ? `Dear ${person}, please find your ${label} from ${employer}. Please read all the pages and tap ${button} to confirm.`
         : `Dear ${person}, please find your ${label} from ${employer}.`;
-      const r = tpl[LETTER_TEMPLATE_KEYS.name]
-        ? await sendWhatsAppDocumentTemplate(phone.slice(1), tpl[LETTER_TEMPLATE_KEYS.name], tpl[LETTER_TEMPLATE_KEYS.language] || "en", media.id, fileName(label),
-            [person, label, employer], needsAccept ? acceptPayload(sendId) : undefined)
+      // Right after they accept, WhatsApp allows a plain message (no template needed for 24 hours).
+      const r = tpl[keys.name] && !opts.signedCopy
+        ? await sendWhatsAppDocumentTemplate(phone.slice(1), tpl[keys.name], tpl[keys.language] || "en", media.id, fileName(label),
+            [person, isPayslip ? monthText : label, employer], needsAccept ? acceptPayload(sendId) : undefined)
         : await sendWhatsAppDocumentWithButtons(phone.slice(1), media.id, fileName(label), body, needsAccept ? [{ id: acceptPayload(sendId), title: button }] : []);
       await finish(sendId, r.ok, r.id ?? null, r.ok ? null : sendProblem(r));
       whatsapp = r.ok
@@ -173,8 +187,14 @@ export async function acceptLetterOnWhatsApp(businessId: number, fromRaw: string
   );
   if (claimed.affectedRows !== 1) return "Thank you. Your acceptance is already recorded.";
 
-  // The acceptance above is recorded for good; the accepted copy is made after it and can be made again.
+  // The acceptance above is recorded for good; the signed copy is made after it and can be made again.
   const copy = await makeAcceptedCopy(businessId, Number(s.id));
+  // Send them the copy signed by both sides (owner, 7 Dec 2026). A failure here never undoes the acceptance.
+  let copySent = false;
+  if (copy.ok && copy.documentId) {
+    copySent = await sendStaffPaper(businessId, null, Number(s.employee_id), copy.documentId, { signedCopy: true })
+      .then((r) => r.whatsapp.ok).catch((e) => { console.error("Signed copy not sent:", e); return false; });
+  }
   const d = copy.person;
   const label = copy.label;
   const acceptedAt = istNow();
@@ -183,7 +203,7 @@ export async function acceptLetterOnWhatsApp(businessId: number, fromRaw: string
      VALUES (?, NULL, 'STAFF_LETTER_ACCEPTED', 'EMPLOYEE', ?, ?)`,
     [businessId, Number(s.employee_id), JSON.stringify({ sendId: Number(s.id), from: phone })]
   );
-  return `Thank you, ${d ?? ""}. Your acceptance of the ${label} is recorded on ${dmyTime(acceptedAt)}.`.replace(", .", ".");
+  return `Thank you, ${d ?? ""}. Your acceptance of the ${label} is recorded on ${dmyTime(acceptedAt)}.${copySent ? " Your signed copy is attached above." : ""}`.replace(", .", ".");
 }
 
 /**
@@ -191,7 +211,7 @@ export async function acceptLetterOnWhatsApp(businessId: number, fromRaw: string
  * acceptance record page, kept in the person's folder. Safe to call again: it does nothing when the copy is
  * already there. When it cannot be made, the reason is saved (copy_error) so HR sees it and can try again.
  */
-export async function makeAcceptedCopy(businessId: number, sendId: number): Promise<{ ok: boolean; person: string | null; label: string; error?: string }> {
+export async function makeAcceptedCopy(businessId: number, sendId: number, opts: { replace?: boolean } = {}): Promise<{ ok: boolean; person: string | null; label: string; error?: string; documentId?: number; signed?: boolean }> {
   const [rows] = await db.query<Row[]>(
     `SELECT s.*, ${IST_SQL("s.sent_at")} AS sent_ist, ${IST_SQL("s.accepted_at")} AS accepted_ist,
             d.kind, d.label, d.storage_key, e.full_name, e.employee_code, e.branch_id
@@ -205,7 +225,7 @@ export async function makeAcceptedCopy(businessId: number, sendId: number): Prom
   if (!s) return { ok: false, person: null, label: "letter", error: "not accepted" };
   const person = s.full_name ? String(s.full_name) : null;
   const label = s.storage_key ? String(s.label || paperLabel(String(s.kind))) : "letter";
-  if (s.accepted_document_id) return { ok: true, person, label };
+  if (s.accepted_document_id && !opts.replace) return { ok: true, person, label, documentId: Number(s.accepted_document_id) };
   const fail = async (why: string) => {
     await db.execute(`UPDATE acct_letter_sends SET copy_error = ? WHERE id = ?`, [why.slice(0, 255), sendId]).catch(() => {});
     return { ok: false, person, label, error: why };
@@ -224,6 +244,10 @@ export async function makeAcceptedCopy(businessId: number, sendId: number): Prom
       sentAt: dmyTime(ist(s.sent_ist)), sentTo: String(s.sent_to), acceptedAt: dmyTime(acceptedAt), acceptedFrom: String(s.accepted_from ?? ""),
       words: String(s.accepted_words ?? ""), messageId: String(s.accepted_message_id ?? ""), sha256: String(s.file_sha256 ?? sha),
     });
+    // The company's electronic signature (Documents > Signature), with the letter's check code.
+    let origin = "";
+    try { origin = await requestOrigin(); } catch { origin = appHosts()[0] ? `https://${appHosts()[0]}` : ""; }
+    const mark = await signDocument({ businessId, kind: "LETTER", docId: Number(s.document_id), title: label, person, origin });
     const page = await letterPackToPdf({
       ref: `HR/ACC/${String(s.employee_code ?? "NEW")}/${acceptedAt.slice(0, 10).replaceAll("-", "")}`,
       date: dmyTime(acceptedAt).slice(0, 10), to: [], subject: `Electronic acceptance of ${label}`, employer,
@@ -232,9 +256,31 @@ export async function makeAcceptedCopy(businessId: number, sendId: number): Prom
         { kind: "p", text: `${String(s.full_name ?? "")} accepted the letter on the previous pages by a reply on WhatsApp from their registered number. Under the terms of the letter, acceptance in this way has the same effect as signing it.` },
         { kind: "facts", rows: record },
         { kind: "note", text: "The fingerprint identifies the exact file that was sent: any change to the letter would give a different fingerprint." },
+        ...(mark ? [
+          { kind: "p" as const, text: `Signed for ${employer} below. With the acceptance above, this letter is signed by both sides.` },
+          { kind: "sign" as const },
+        ] : []),
       ] }],
-    }, brand, address);
+    }, brand, address, mark);
     const merged = await PDFDocument.load(original);
+    // Every page of the letter as sent carries the company's signature line at the foot (the letter's own
+    // words are not changed; the fingerprint above is of the file as sent).
+    if (mark) {
+      const font = await merged.embedFont(StandardFonts.Helvetica);
+      const ascii = (t: string) => t.replace(/[^\x20-\x7E]/g, "-");
+      const line = ascii(`Signed electronically for ${employer} by ${mark.name}${mark.title ? `, ${mark.title}` : ""} on ${mark.signedAt}` +
+        `${mark.code && mark.verifyUrl ? ` - check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}` : ""}`);
+      // ...and the employee's acceptance, so both sides' signatures are on every page.
+      const theirs = ascii(`Accepted electronically by ${String(s.full_name ?? "")} on ${dmyTime(acceptedAt)} by WhatsApp reply from ${String(s.accepted_from ?? "")}`);
+      for (const pg of merged.getPages()) {
+        const { width } = pg.getSize();
+        const size = 7;
+        for (const [text, y] of [[line, 22], [theirs, 13]] as const) {
+          const w = font.widthOfTextAtSize(text, size);
+          pg.drawText(text, { x: Math.max(20, (width - w) / 2), y, size, font, color: rgb(0.2, 0.33, 0.55) });
+        }
+      }
+    }
     const extra = await PDFDocument.load(page);
     for (const p of await merged.copyPages(extra, extra.getPageIndices())) merged.addPage(p);
     const bytes = Buffer.from(await merged.save());
@@ -242,38 +288,54 @@ export async function makeAcceptedCopy(businessId: number, sendId: number): Prom
     const [saved] = await db.execute<ResultSetHeader>(
       `INSERT INTO acct_employee_documents (legal_business_id, employee_id, folder, kind, label, storage_key, mime_type, size_bytes, belongs_to, uploaded_by)
        VALUES (?, ?, 'OFFICIAL', ?, ?, ?, 'application/pdf', ?, ?, NULL)`,
-      [businessId, Number(s.employee_id), String(s.kind), `${label} (accepted copy)`.slice(0, 150), key, bytes.length, acceptedAt.slice(0, 10)]
+      [businessId, Number(s.employee_id), String(s.kind), `${label} (${mark ? "signed copy" : "accepted copy"})`.slice(0, 150), key, bytes.length, acceptedAt.slice(0, 10)]
     );
     // Only one copy wins if two tries run at once; a losing try leaves an extra file row, so remove it.
+    // Making it again (for example after the signature was saved) replaces the earlier copy.
+    const before = opts.replace && s.accepted_document_id ? Number(s.accepted_document_id) : null;
     const [linked] = await db.execute<ResultSetHeader>(
-      `UPDATE acct_letter_sends SET accepted_document_id = ?, copy_error = NULL WHERE id = ? AND accepted_document_id IS NULL`,
-      [saved.insertId, sendId]
+      `UPDATE acct_letter_sends SET accepted_document_id = ?, copy_error = NULL WHERE id = ? AND accepted_document_id <=> ?`,
+      [saved.insertId, sendId, before]
     ).catch(async (e) => {
       if (!isMissingColumn(e)) throw e;
-      return db.execute<ResultSetHeader>(`UPDATE acct_letter_sends SET accepted_document_id = ? WHERE id = ? AND accepted_document_id IS NULL`, [saved.insertId, sendId]);
+      return db.execute<ResultSetHeader>(`UPDATE acct_letter_sends SET accepted_document_id = ? WHERE id = ? AND accepted_document_id <=> ?`, [saved.insertId, sendId, before]);
     });
-    if (linked.affectedRows !== 1) await db.execute(`DELETE FROM acct_employee_documents WHERE id = ?`, [saved.insertId]);
-    return { ok: true, person, label };
+    if (linked.affectedRows !== 1) {
+      await db.execute(`DELETE FROM acct_employee_documents WHERE id = ?`, [saved.insertId]);
+      return { ok: true, person, label };
+    }
+    if (before) await db.execute(`UPDATE acct_employee_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ?`, [businessId, before]);
+    return { ok: true, person, label, documentId: saved.insertId, signed: !!mark };
   } catch (error) {
     console.error("Accepted copy could not be made:", error);
     return fail("The accepted copy could not be made. Try again.");
   }
 }
 
-export type LetterSendState = { status: string; at: string; acceptedAt: string; error: string; sendId: number; copyMissing: boolean; copyError: string };
+export type LetterSendState = {
+  status: string; at: string; acceptedAt: string; error: string; sendId: number; copyMissing: boolean; copyError: string;
+  /** The copy kept after acceptance, and whether it carries the company's signature. */
+  copyId: number | null; copySigned: boolean;
+};
 
 /** The latest WhatsApp send of each paper of one person (for the Sent / Accepted badges). */
 export async function letterSendStatus(businessId: number, employeeId: number): Promise<Map<number, LetterSendState>> {
   try {
     const [rows] = await db.query<Row[]>(
-      `SELECT s.id, s.document_id, s.status, ${IST_SQL("s.sent_at")} AS sent_at, ${IST_SQL("s.accepted_at")} AS accepted_at, s.error_text, s.accepted_document_id, s.copy_error FROM acct_letter_sends s
+      `SELECT s.id, s.document_id, s.status, ${IST_SQL("s.sent_at")} AS sent_at, ${IST_SQL("s.accepted_at")} AS accepted_at, s.error_text, s.accepted_document_id, s.copy_error,
+              c.label AS copy_label
+         FROM acct_letter_sends s
+         LEFT JOIN acct_employee_documents c ON c.id = s.accepted_document_id AND c.legal_business_id = s.legal_business_id AND c.status = 'ACTIVE'
         WHERE s.legal_business_id = ? AND s.employee_id = ? AND s.channel = 'WHATSAPP'
-          AND s.id = (SELECT MAX(x.id) FROM acct_letter_sends x WHERE x.legal_business_id = s.legal_business_id AND x.document_id = s.document_id AND x.channel = 'WHATSAPP')`,
+          -- An accepted send wins over a later "send again" of the same letter (it stays accepted).
+          AND s.id = (SELECT x.id FROM acct_letter_sends x WHERE x.legal_business_id = s.legal_business_id AND x.document_id = s.document_id AND x.channel = 'WHATSAPP'
+                       ORDER BY (x.status = 'ACCEPTED') DESC, x.id DESC LIMIT 1)`,
       [businessId, employeeId]
     );
     return new Map(rows.map((r) => [Number(r.document_id), {
       status: String(r.status), at: dmyTime(ist(r.sent_at)), acceptedAt: r.accepted_at ? dmyTime(ist(r.accepted_at)) : "", error: String(r.error_text ?? ""),
-      sendId: Number(r.id), copyMissing: r.status === "ACCEPTED" && !r.accepted_document_id, copyError: String(r.copy_error ?? ""),
+      sendId: Number(r.id), copyMissing: r.status === "ACCEPTED" && !(r.accepted_document_id && r.copy_label), copyError: String(r.copy_error ?? ""),
+      copyId: r.accepted_document_id && r.copy_label ? Number(r.accepted_document_id) : null, copySigned: String(r.copy_label ?? "").includes("(signed copy)"),
     }]));
   } catch (e) {
     if (isMissingTable(e) || isMissingColumn(e)) return new Map();

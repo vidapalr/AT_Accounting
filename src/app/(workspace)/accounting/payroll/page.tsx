@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { sendPayslipAction } from "@/lib/staff-paper-actions";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
@@ -146,8 +147,12 @@ async function Content({ searchParams }: Props) {
                           ) : null}
                           <Link className="btn-link btn-link-small" href={`/accounting/payroll/payslip/${s.id}`}>Payslip</Link>
                           {s.status === "PAID" && (
-                            // Tap-to-send: opens WhatsApp with the payslip ready for this person; you press send.
-                            <a className="btn-link btn-link-small" href={`/api/payslip-whatsapp/${s.id}`} target="_blank" rel="noopener">WhatsApp</a>
+                            // Sends the payslip PDF to this person's WhatsApp (no login needed to open it).
+                            <form action={sendPayslipAction}>
+                              <input type="hidden" name="payslip_id" value={String(s.id)} />
+                              <input type="hidden" name="back" value="/accounting/payroll" />
+                              <button type="submit" className="btn-link btn-link-small">Send PDF on WhatsApp</button>
+                            </form>
                           )}
                         </div>
                       </td>

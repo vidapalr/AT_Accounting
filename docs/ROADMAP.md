@@ -637,3 +637,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - `src/proxy.ts` passes the page path (x-pathname); `applyBranchTab` in auth.ts narrows the session user's scope to the chosen branch (cookie view_branch, else the first) on every page except /home and /api. All pages and actions already filter by scope, so they follow. The division switcher hides itself (one division visible) while a branch is chosen.
 - `/api/view-branch?b=&to=` remembers the tab (only the person's own branches; back only to a page of this app). `BranchTabs` client component in the workspace layout, hidden on Home. Pure rules in `branch-tabs-core.ts` (tests).
 - Owner and whole-group logins are unchanged. Records of the division with no branch (main store, division costs) are not shown while a branch tab is chosen.
+
+## Accepted letters: signed by both, one row, signed copy sent (7 Dec 2026; no migration)
+
+- Owner: the accepted offer letter had no company signature, and the folder showed two rows (the accepted copy, and the letter still "waiting for acceptance" after a Send again).
+- `makeAcceptedCopy` now signs: the acceptance page carries the company e-signature (Documents > Signature) with the letter's check code, and every page of the letter as sent gets two foot lines (signed for the company with check code; accepted by the employee with date and number). Label "(signed copy)". `replace` makes it again and removes the earlier copy.
+- After a WhatsApp acceptance the signed copy is sent to the employee at once (plain message, inside WhatsApp's 24 hours); the acceptance never depends on it.
+- Folder: one row per letter. An accepted send wins over a later Send again; the copy is shown on the letter's row (View signed copy, As sent, Send signed copy, or Add our signature for copies made before).
+
+## Payslip as a PDF on WhatsApp (7 Dec 2026; no migration; tracker 1.33)
+
+- Owner: the payslip message asked the employee to log in. Now Payroll and the payslip page have "Send PDF on WhatsApp": the signed payslip PDF (`src/lib/payslip-pdf.ts`, shared with Keep in folder) is kept in the staff folder (newest copy of the month only) and sent through the WhatsApp API as a document (`sendStaffPaper`, no I accept button).
+- Without a template it reaches staff who messaged within 24 hours (attendance IN); Documents > Letter templates has a separate payslip template (wa_payslip_template, body with name, month, company; no button).
+- The old tap-to-send link (/api/payslip-whatsapp, payslip-send.ts) is removed.

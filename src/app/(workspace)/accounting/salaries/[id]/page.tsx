@@ -122,7 +122,7 @@ async function Content({ params, searchParams }: Props) {
 
   // Letters sent on WhatsApp and their acceptance, for the badges in the folder.
   const sends = papersReady ? await letterSendStatus(businessId, Number(id)) : new Map<number, LetterSendState>();
-  const toAccept = papers.filter((p) => ACCEPT_KINDS.has(String(p.kind)) && !String(p.label ?? "").includes("(accepted copy)"));
+  const toAccept = papers.filter((p) => ACCEPT_KINDS.has(String(p.kind)) && !/\((accepted|signed) copy\)/.test(String(p.label ?? "")));
   const acceptedCount = toAccept.filter((p) => sends.get(Number(p.id))?.status === "ACCEPTED").length;
   const waitingCount = toAccept.filter((p) => sends.get(Number(p.id))?.status === "SENT").length;
   const expectedKinds = PAPER_KINDS.filter((k) => k.expected).length;
@@ -445,7 +445,9 @@ async function Content({ params, searchParams }: Props) {
               ) : <Notice tone="ok">Every paper this person needs is on file ({expectedKinds} required).</Notice>}
 
               {(["OFFICIAL", "PERSONAL"] as const).map((folder) => {
-                const inFolder = papers.filter((d) => String(d.folder) === folder);
+                // The signed copy of an accepted letter is shown on the letter's own row, not as a second row.
+                const copyIds = new Set([...sends.values()].map((x) => x.copyId).filter((x): x is number => x !== null));
+                const inFolder = papers.filter((d) => String(d.folder) === folder && !copyIds.has(Number(d.id)));
                 return (
                   <div key={folder} style={{ marginTop: 18 }}>
                     <h2 style={{ fontSize: 18, margin: "0 0 8px" }}>{folder === "OFFICIAL" ? "Letters and official papers" : "Personal papers (ID, bank, certificates)"}</h2>
@@ -454,7 +456,7 @@ async function Content({ params, searchParams }: Props) {
                         {inFolder.map((docu) => {
                           const sent = sends.get(Number(docu.id));
                           const isPdf = String(docu.mime_type).includes("pdf");
-                          const isCopy = String(docu.label ?? "").includes("(accepted copy)");
+                          const isCopy = /\((accepted|signed) copy\)/.test(String(docu.label ?? ""));
                           const askAccept = ACCEPT_KINDS.has(String(docu.kind)) && !isCopy;
                           return (
                             <div key={String(docu.id)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px", background: "#fff" }}>
@@ -462,7 +464,10 @@ async function Content({ params, searchParams }: Props) {
                                 <div style={{ fontWeight: 600, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                                   <a href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">{String(docu.label || paperLabel(String(docu.kind)))}</a>
                                   {isCopy ? <Badge tone="ok">Signed copy</Badge>
-                                    : sent?.status === "ACCEPTED" ? <><Badge tone="ok" title={`Accepted on ${sent.acceptedAt}`}>Accepted {sent.acceptedAt.slice(0, 10)}</Badge>{sent.copyMissing ? <Badge tone="bad" title={sent.copyError}>Signed copy missing</Badge> : null}</>
+                                    : sent?.status === "ACCEPTED" ? <><Badge tone="ok" title={`Accepted on ${sent.acceptedAt}`}>Accepted {sent.acceptedAt.slice(0, 10)}</Badge>
+                                        {sent.copyMissing ? <Badge tone="bad" title={sent.copyError}>Signed copy missing</Badge>
+                                          : sent.copySigned ? <Badge tone="ok">Signed by both</Badge>
+                                          : <Badge tone="wait">Our signature missing</Badge>}</>
                                     : sent?.status === "SENT" ? <Badge tone={askAccept ? "wait" : "info"} title={`Sent ${sent.at}`}>{askAccept ? "Waiting for acceptance" : "Sent"}</Badge>
                                     : sent?.status === "FAILED" ? <Badge tone="bad" title={sent.error}>Not sent</Badge>
                                     : null}
@@ -472,7 +477,29 @@ async function Content({ params, searchParams }: Props) {
                                 </div>
                               </div>
                               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                <a className="btn-link" href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">View</a>
+                                {sent?.status === "ACCEPTED" && sent.copyId ? (
+                                  <>
+                                    <a className="btn-link btn-link-primary" href={`/api/staff-papers/${sent.copyId}`} target="_blank" rel="noreferrer">View signed copy</a>
+                                    <a className="btn-link" href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">As sent</a>
+                                    {sent.copySigned ? (
+                                      <form action={sendStaffPaperAction}>
+                                        <input type="hidden" name="employee_id" value={String(e.id)} />
+                                        <input type="hidden" name="paper_id" value={String(sent.copyId)} />
+                                        <input type="hidden" name="signed_copy" value="1" />
+                                        <ConfirmButton className="btn-link" label="Send signed copy" question={`Send the signed copy to ${String(e.full_name)} on WhatsApp${e.email ? " and email" : ""}?`} />
+                                      </form>
+                                    ) : (
+                                      <form action={remakeAcceptedCopyAction}>
+                                        <input type="hidden" name="employee_id" value={String(e.id)} />
+                                        <input type="hidden" name="send_id" value={String(sent.sendId)} />
+                                        <input type="hidden" name="replace" value="1" />
+                                        <button className="btn-link btn-link-primary" type="submit">Add our signature</button>
+                                      </form>
+                                    )}
+                                  </>
+                                ) : (
+                                  <a className="btn-link" href={`/api/staff-papers/${docu.id}`} target="_blank" rel="noreferrer">View</a>
+                                )}
                                 {sent?.copyMissing ? (
                                   <form action={remakeAcceptedCopyAction}>
                                     <input type="hidden" name="employee_id" value={String(e.id)} />

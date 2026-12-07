@@ -13,6 +13,13 @@ export const LETTER_TEMPLATE_TEXT = {
   sample: ["Asha", "Letter of appointment", "Acme Group"],
 } as const;
 
+/** Settings keys and wording for the WhatsApp template that sends payslips (Utility; header: Document; no button). */
+export const PAYSLIP_TEMPLATE_KEYS = { name: "wa_payslip_template", language: "wa_payslip_template_lang" } as const;
+export const PAYSLIP_TEMPLATE_TEXT = {
+  body: "Dear {{1}}, please find attached your salary slip for {{2}} from {{3}}.",
+  sample: ["Asha", "November 2026", "Acme Group"],
+} as const;
+
 export const acceptPayload = (sendId: number) => `LACCEPT:${sendId}`;
 
 const ACCEPT_WORDS = new Set(["accept", "accepted", "i accept", "i accept it", "yes i accept", "i agree", "agree", "agreed", "i accept the offer", "i accept the terms", "received", "i have received", "i have received it"]);
