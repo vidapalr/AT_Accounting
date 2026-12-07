@@ -241,7 +241,7 @@ export async function sendStaffPaperAction(form: FormData): Promise<void> {
   const paperId = Number(text(form, "paper_id"));
   const back = `/accounting/salaries/${employeeId}`;
   if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(paperId) || employeeId <= 0 || paperId <= 0) redirect("/accounting/salaries");
-  const r = await sendStaffPaper(user.legal_business_id, user.id, employeeId, paperId);
+  const r = await sendStaffPaper(user.legal_business_id, user.id, employeeId, paperId, { signedCopy: text(form, "signed_copy") === "1" });
   const words = [r.whatsapp.text, r.email?.text].filter(Boolean).join(" ");
   revalidatePath(back);
   redirect(`${back}?tab=papers&${r.whatsapp.ok ? "saved" : "error"}=${encodeURIComponent(words.slice(0, 400))}`);
@@ -256,7 +256,10 @@ export async function remakeAcceptedCopyAction(form: FormData): Promise<void> {
   if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(sendId) || employeeId <= 0 || sendId <= 0) redirect("/accounting/salaries");
   const [own] = await db.query<Row[]>(`SELECT id FROM acct_letter_sends WHERE legal_business_id = ? AND id = ? AND employee_id = ?`, [user.legal_business_id, sendId, employeeId]);
   if (!own[0]) go(back, { tab: "papers", error: "That letter was not found." });
-  const r = await makeAcceptedCopy(user.legal_business_id, sendId);
+  // Made again when asked (for example after saving the signature): the earlier copy is replaced.
+  const r = await makeAcceptedCopy(user.legal_business_id, sendId, { replace: text(form, "replace") === "1" });
   revalidatePath(back);
-  go(back, r.ok ? { tab: "papers", saved: "The accepted copy is now in the folder." } : { tab: "papers", error: r.error ?? "The accepted copy could not be made." });
+  go(back, r.ok
+    ? { tab: "papers", saved: r.signed === false ? "Copy made, but without the company's signature: save it on Documents > Signature, then press Make the signed copy again." : "The signed copy is now in the folder. Press Send signed copy to send it to the employee." }
+    : { tab: "papers", error: r.error ?? "The signed copy could not be made." });
 }
