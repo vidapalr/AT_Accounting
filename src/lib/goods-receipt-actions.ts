@@ -8,6 +8,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { refreshOrderForPurchase } from "@/lib/purchase-order-progress";
 import { mayBuyInto, requireBuyer } from "@/lib/buying-access";
+import { BatchError, batchForLine, batchesReady, moveIn, trackedVariants } from "@/lib/batches";
 import { applyPurchaseGst } from "@/lib/gst/data";
 import { unitCost4 } from "@/lib/gst/engine";
 import { toPaise } from "@/lib/reports/money";
@@ -191,6 +192,8 @@ export async function postGoodsReceiptAction(
         } else {
           // GST on the supplier's bill is worked out again now, from the supplier's details today.
           await applyPurchaseGst(conn, businessId, purchaseId);
+          // Expiry and MRP on the lines exist once file 124 is run.
+          const batchCols = (await batchesReady(conn)) ? "DATE_FORMAT(l.expiry_date, '%Y-%m-%d') AS expiry, CAST(l.mrp AS CHAR) AS mrp," : "NULL AS expiry, NULL AS mrp,";
           const [lines] =
             await conn.execute<LineRow[]>(
               `SELECT
@@ -202,6 +205,8 @@ export async function postGoodsReceiptAction(
                  CAST(l.line_amount AS CHAR) AS line_amount,
                  CASE WHEN l.itc_eligible = 1 THEN ROUND((l.cgst_amount + l.sgst_amount + l.igst_amount) * 100) ELSE 0 END AS credit_paise,
                  l.remarks,
+                 l.lot_no,
+                 ${batchCols}
                  v.unit_of_measure,
                  v.status AS variant_status,
                  p.status AS product_status
@@ -222,7 +227,9 @@ export async function postGoodsReceiptAction(
               [purchaseId, businessId, DIVISION_ID]
             );
 
-          const seenSkus = new Set<number>();
+          // The same item may come twice only as two batches (or lots).
+          const seenSkus = new Set<string>();
+          const lineKey = (l: LineRow) => `${l.variant_id}|${String(l.lot_no ?? "").toUpperCase()}|${l.expiry ?? ""}`;
           let valid = lines.length > 0;
           let purchaseTotal = 0n;
 
@@ -245,7 +252,7 @@ export async function postGoodsReceiptAction(
                 line.unit_of_measure !== "METER" &&
                 quantity % 1000n !== 0n
               ) ||
-              seenSkus.has(Number(line.variant_id))
+              seenSkus.has(lineKey(line))
             ) {
               valid = false;
               break;
@@ -262,7 +269,7 @@ export async function postGoodsReceiptAction(
               break;
             }
 
-            seenSkus.add(Number(line.variant_id));
+            seenSkus.add(lineKey(line));
             purchaseTotal += amount;
 
             if (purchaseTotal > MAX_MONEY) {
@@ -277,45 +284,25 @@ export async function postGoodsReceiptAction(
             // Every stock movement uses the received
             // date, original quantity and purchase cost.
             for (const line of lines) {
-              await conn.execute(
-                `INSERT INTO acct_stock_movements (
-                   legal_business_id,
-                   division_id,
-                   location_id,
-                   variant_id,
-                   movement_date,
-                   movement_type,
-                   source_type,
-                   source_id,
-                   source_line_id,
-                   quantity_change,
-                   unit_cost,
-                   total_cost,
-                   remarks,
-                   created_by
-                 ) VALUES (
-                   ?, ?, ?, ?, ?,
-                   'PURCHASE_RECEIPT',
-                   'PURCHASE', ?, ?,
-                   ?, ?, ?, ?, ?
-                 )`,
-                [
-                  businessId,
-                  DIVISION_ID,
-                  purchase.receiving_location_id,
-                  line.variant_id,
-                  receivedDate,
-                  purchaseId,
-                  line.id,
-                  line.quantity,
-                  // Stock is valued without GST that comes back as input credit.
-                  Number(line.credit_paise) > 0 ? unitCost4(netPaise(line), qtyMilliOf(line.quantity)) : line.unit_cost,
-                  Number(line.credit_paise) > 0 ? paiseText(netPaise(line)) : line.line_amount,
-                  line.remarks,
-                  user.id,
-                ]
-              );
-
+              // Items with batch and expiry go into their batch (made from the line's batch number, expiry and MRP).
+              const batchId = await batchForLine(conn, {
+                businessId, divisionId: DIVISION_ID, variantId: Number(line.variant_id),
+                lot: line.lot_no ? String(line.lot_no) : null, expiry: line.expiry ? String(line.expiry) : null,
+                mrp: line.mrp == null ? null : String(line.mrp), userId: user.id,
+              });
+              if (batchId === null && (await trackedVariants(conn, businessId, [Number(line.variant_id)])).has(Number(line.variant_id))) {
+                throw new BatchError("NEEDS_BATCH", "A medicine on this bill has no batch number. Edit the purchase and type the batch and expiry.");
+              }
+              const credited = Number(line.credit_paise) > 0;
+              await moveIn(conn, {
+                businessId, divisionId: DIVISION_ID, locationId: Number(purchase.receiving_location_id), variantId: Number(line.variant_id),
+                date: receivedDate, movementType: "PURCHASE_RECEIPT", sourceType: "PURCHASE", sourceId: purchaseId, sourceLineId: Number(line.id),
+                qtyMilli: qtyMilliOf(line.quantity),
+                // Stock is valued without GST that comes back as input credit.
+                unitCost: credited ? unitCost4(netPaise(line), qtyMilliOf(line.quantity)) : String(line.unit_cost),
+                totalPaise: credited ? netPaise(line) : (scaled(line.line_amount, 2, 16) ?? 0n),
+                remarks: line.remarks ? String(line.remarks) : "", userId: user.id,
+              }, batchId);
               // Tell the catalogue that new stock has arrived (shown on the
               // New stock page; later used for WhatsApp and social posts).
               await conn.execute(
@@ -404,8 +391,11 @@ export async function postGoodsReceiptAction(
     }
   } catch (error) {
     await conn.rollback().catch(() => {});
-    console.error("Goods receipt posting failed", error);
-    outcome = "failed";
+    if (error instanceof BatchError) outcome = "batch-missing";
+    else {
+      console.error("Goods receipt posting failed", error);
+      outcome = "failed";
+    }
   } finally {
     conn.release();
   }

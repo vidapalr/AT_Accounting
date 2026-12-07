@@ -1,5 +1,6 @@
 "use server";
 
+import { moveBack } from "@/lib/batches";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
@@ -255,18 +256,13 @@ export async function createSalesReturnAction(formData: FormData) {
           ]
         );
         if (p.condition === "RESELLABLE") {
-          await conn.execute(
-            `INSERT INTO acct_stock_movements
-               (legal_business_id, division_id, location_id, variant_id, movement_date,
-                movement_type, source_type, source_id, source_line_id,
-                quantity_change, unit_cost, total_cost, remarks, created_by)
-             VALUES (?, ?, ?, ?, ?, 'SALES_RETURN', 'SALES_RETURN', ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              businessId, sale.division_id, sale.location_id, p.variantId, date,
-              returnId, p.lineId, qtyText(p.qtyMilli), p.unitCost, money(p.cost),
-              `Return ${returnNo} of invoice ${sale.invoice_no}`, user.id,
-            ]
-          );
+          // Back into the batch the customer bought it from (medicine and the like).
+          await moveBack(conn, {
+            businessId, divisionId: Number(sale.division_id), locationId: Number(sale.location_id), variantId: p.variantId,
+            date, movementType: "SALES_RETURN", sourceType: "SALES_RETURN", sourceId: returnId, sourceLineId: p.lineId,
+            qtyMilli: p.qtyMilli, unitCost: p.unitCost, totalPaise: p.cost,
+            remarks: `Return ${returnNo} of invoice ${sale.invoice_no}`, userId: user.id,
+          }, { sourceType: "SALES_INVOICE", sourceId: saleId, sourceLineId: p.lineId, movementType: "SALE" });
         }
       }
 

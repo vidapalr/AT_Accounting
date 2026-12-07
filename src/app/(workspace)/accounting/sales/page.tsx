@@ -77,6 +77,8 @@ const messages: Record<string, string> = {
     "The bill must include every item the customer is keeping. Nothing was saved.",
   "exchange-gone": "The exchange credit could not be found. Nothing was saved.",
   "serial-invalid": "A piece code was wrong or that piece is already sold. Pick a code from the list of pieces in stock and save again.",
+  "batch-expired": "Not saved: some of this item is past its expiry date and cannot be sold. Sell fewer, or move the expired packs out (Stock > Expiring soon).",
+  "above-mrp": "Not saved: the price is above the MRP printed on the pack. Lower the price to the MRP or less.",
   "sold-by-missing": "Choose who sold it (Sold by: the owner or a staff member) and save again.",
   "cash-notes": "The counted notes do not add up to the cash amount. Check the notes and the change (in notes or by UPI), or clear the note counting.",
   "helper-invalid": "The helper must be another staff member working now, not the person who sold it. Choose again and save.",

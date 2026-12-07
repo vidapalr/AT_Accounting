@@ -81,6 +81,7 @@ const messages: Record<string, string> = {
   "business-not-found": "Legal business was not found.",
   "master-invalid": "Choose an active supplier and a place to keep the stock (main store, or your shop).",
   "see-only": "You can look at purchases but not enter them. Ask the owner for access.",
+  "batch-missing": "Not saved: medicines (items with batch and expiry) need the batch number and expiry date from the pack on every line.",
   "variant-invalid":
     "One or more SKUs are inactive or have invalid quantities.",
   "duplicate-invoice":
@@ -267,6 +268,14 @@ async function PurchaseContent({ searchParams }: Props) {
 
         // Lot names (migration 070 may not be run yet).
         const lotByLine = new Map<number, string>();
+        const packByLine = new Map<number, { expiry: string | null; mrp: string | null }>();
+        try {
+          const [packRows] = await db.execute<RowDataPacket[]>(
+            `SELECT line_no, DATE_FORMAT(expiry_date, '%Y-%m-%d') AS expiry, CAST(mrp AS CHAR) AS mrp FROM acct_purchase_lines WHERE purchase_id = ? AND legal_business_id = ?`,
+            [editId, businessId]
+          );
+          for (const r of packRows) packByLine.set(Number(r.line_no), { expiry: r.expiry ? String(r.expiry) : null, mrp: r.mrp ? String(r.mrp) : null });
+        } catch { /* file 124 not run */ }
         try {
           const [lotRows] = await db.execute<RowDataPacket[]>(
             `SELECT line_no, lot_no FROM acct_purchase_lines WHERE purchase_id = ? AND legal_business_id = ? AND division_id = ?`,
@@ -296,6 +305,8 @@ async function PurchaseContent({ searchParams }: Props) {
             quantity: line.quantity,
             unit_cost: line.unit_cost,
             lot_no: lotByLine.get(i + 1) ?? "",
+            expiry: packByLine.get(i + 1)?.expiry ?? null,
+            mrp: packByLine.get(i + 1)?.mrp ?? null,
           })),
         };
       }
@@ -410,6 +421,7 @@ async function PurchaseContent({ searchParams }: Props) {
           key={editDraft?.id ?? "new-purchase"}
           words={tradeType === "CLOTHING" ? undefined : { sizeWord: trade.sizeWord, sizeHint: trade.sizeHint, colourWord: trade.colourWord, colourHint: trade.colourHint }}
           grid={trade.sizeColourGrid}
+          batches={trade.batchExpiry}
           suppliers={suppliers.map((supplier) => ({
             id: Number(supplier.id),
             supplier_code: supplier.supplier_code,

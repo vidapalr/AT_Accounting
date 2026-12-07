@@ -1,4 +1,5 @@
 import "server-only";
+import { moveBack } from "@/lib/batches";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
@@ -71,13 +72,13 @@ export async function cancelSaleInTx(conn: PoolConnection, o: { businessId: numb
       `SELECT id, variant_id, quantity, unit_cost, total_cost FROM acct_sales_lines WHERE legal_business_id = ? AND sale_id = ?`, [businessId, saleId]);
     for (const l of lines) {
       if (l.unit_cost == null) continue;
-      await conn.execute(
-        `INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type,
-           source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, remarks, created_by)
-         VALUES (?, ?, ?, ?, ?, 'SALES_RETURN', 'SALES_INVOICE_EDIT', ?, ?, ?, ?, ?, ?, ?)`,
-        [businessId, sale.division_id, sale.location_id, l.variant_id, today, saleId, l.id, l.quantity, l.unit_cost, l.total_cost,
-         `Invoice ${invoiceNo} cancelled: back to stock`, user.id]
-      );
+      // Back into the same batches the bill took them from.
+      await moveBack(conn, {
+        businessId, divisionId: Number(sale.division_id), locationId: Number(sale.location_id), variantId: Number(l.variant_id),
+        date: today, movementType: "SALES_RETURN", sourceType: "SALES_INVOICE_EDIT", sourceId: saleId, sourceLineId: Number(l.id),
+        qtyMilli: milli(String(l.quantity)), unitCost: String(l.unit_cost), totalPaise: paiseOf(String(l.total_cost)),
+        remarks: `Invoice ${invoiceNo} cancelled: back to stock`, userId: user.id,
+      }, { sourceType: "SALES_INVOICE", sourceId: saleId, sourceLineId: Number(l.id), movementType: "SALE" });
     }
     try {
       await conn.execute(`UPDATE acct_serials SET status = 'IN_STOCK', sale_id = NULL, sold_on = NULL WHERE legal_business_id = ? AND sale_id = ?`, [businessId, saleId]);
@@ -90,4 +91,14 @@ export async function cancelSaleInTx(conn: PoolConnection, o: { businessId: numb
      VALUES (?, ?, 'SALE_CANCELLED', 'SALE', ?, ?)`,
     [businessId, user.id, saleId, JSON.stringify({ invoiceNo, why, money })]
   );
+}
+
+function milli(v: string): bigint {
+  const [w, f = ""] = v.replace("-", "").split(".");
+  return BigInt(w || "0") * 1000n + BigInt((f + "000").slice(0, 3));
+}
+
+function paiseOf(v: string): bigint {
+  const [w, f = ""] = v.replace("-", "").split(".");
+  return BigInt(w || "0") * 100n + BigInt((f + "00").slice(0, 2));
 }

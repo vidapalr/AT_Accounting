@@ -133,6 +133,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Give stock free", href: "/accounting/free-stock", hint: "Gifts, samples and promotions (a business expense)" },
       { label: "Piece tracking", href: "/accounting/serials", hint: "Give one-of-a-kind pieces their own code" },
       { label: "Find by lot", href: "/accounting/lots", hint: "Trace a batch to its supplier and customers" },
+      { label: "Expiring soon", href: "/accounting/expiry", hint: "Medicines and other packs that expire soon or have expired; which items have batches" },
       { label: "Staff stock reports", href: "/accounting/stock-reports", hint: "Approve what staff report on WhatsApp" },
     ],
   },

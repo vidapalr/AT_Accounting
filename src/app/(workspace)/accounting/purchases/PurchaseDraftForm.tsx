@@ -53,6 +53,8 @@ export type PurchaseDraft = {
     quantity: string;
     unit_cost: string;
     lot_no?: string;
+    expiry?: string | null;
+    mrp?: string | null;
   }>;
 };
 
@@ -78,6 +80,8 @@ type Props = {
   words?: { sizeWord: string; sizeHint: string; colourWord: string | null; colourHint: string };
   /** The division buys by size and colour (footwear): show the size-colour grid. */
   grid?: boolean;
+  /** Medicine and the like: each line asks for the pack's batch number, expiry and MRP (tracker 3.17). */
+  batches?: boolean;
   /** Opening stock (no supplier bill): whose stock it is, instead of the supplier and bill number. */
   opening?: { owners: Array<{ value: string; label: string }> };
 };
@@ -96,6 +100,7 @@ export default function PurchaseDraftForm({
   words = { sizeWord: "Size", sizeHint: "Free / L / 42", colourWord: "Colour", colourHint: "Maroon" },
   grid = false,
   opening,
+  batches = false,
 }: Props) {
   const [lineCount, setLineCount] = useState(
     Math.max(draft?.lines.length ?? prefill?.lines.length ?? 0, 1)
@@ -302,7 +307,7 @@ export default function PurchaseDraftForm({
               <th>Quantity</th>
               <th>{opening ? "What one piece cost, roughly (₹)" : gstOn ? "Cost per piece incl. GST (₹)" : "Unit Cost (₹)"}</th>
               <th>Selling price (₹)</th>
-              <th>Lot or batch number (optional)</th>
+              <th>{batches ? "Batch, expiry and MRP (from the pack)" : "Lot or batch number (optional)"}</th>
               <th aria-label="Remove item" />
             </tr>
           </thead>
@@ -414,10 +419,35 @@ export default function PurchaseDraftForm({
                       name={`line_${index}_lot`}
                       type="text"
                       maxLength={60}
-                      placeholder="Lot 12"
+                      placeholder={batches ? "Batch no." : "Lot 12"}
+                      aria-label={batches ? `Batch number ${index + 1}` : `Lot ${index + 1}`}
                       defaultValue={saved?.lot_no ?? ""}
                       className={styles.control}
                     />
+                    {batches && (
+                      <>
+                        <input
+                          name={`line_${index}_expiry`}
+                          type="text"
+                          maxLength={10}
+                          placeholder="Expiry 03/2027"
+                          aria-label={`Expiry ${index + 1}`}
+                          defaultValue={saved?.expiry ? `${saved.expiry.slice(5, 7)}/${saved.expiry.slice(0, 4)}` : ""}
+                          className={styles.control}
+                          style={{ marginTop: 4 }}
+                        />
+                        <input
+                          name={`line_${index}_mrp`}
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="MRP ₹"
+                          aria-label={`MRP ${index + 1}`}
+                          defaultValue={saved?.mrp ?? ""}
+                          className={styles.control}
+                          style={{ marginTop: 4 }}
+                        />
+                      </>
+                    )}
                   </td>
 
                   <td className={styles.removeCell}>

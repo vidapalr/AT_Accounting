@@ -18,14 +18,28 @@ import { unitCost4 } from "@/lib/gst/engine";
 import { isMissingColumn } from "@/lib/db-errors";
 import { parseRupees, toPaise } from "@/lib/reports/money";
 import { saveBuyingPrices } from "@/lib/buying-prices";
+import { batchForLine, moveIn, reverseIn, trackedVariants } from "@/lib/batches";
 
 import { decimalScaled, field, parseLines, positiveId, scaledString, validDate } from "@/lib/purchase-lines";
 
 const PAGE = "/accounting/purchases";
-/** Keep the lot name on a purchase line. Before migration 070 the column is missing; the purchase still saves. */
-async function saveLot(conn: PoolConnection, lineId: number, lot: string) {
-  if (!lot) return;
-  try { await conn.execute(`UPDATE acct_purchase_lines SET lot_no = ? WHERE id = ?`, [lot, lineId]); } catch { /* no lot column yet */ }
+/**
+ * Keep the lot (or batch) name, expiry and MRP on a purchase line. Before migrations 070 / 124 the columns are
+ * missing; the purchase still saves.
+ */
+async function saveLot(conn: PoolConnection, lineId: number, line: { lot: string; expiry: string | null; mrp: string | null }) {
+  if (line.lot) {
+    try { await conn.execute(`UPDATE acct_purchase_lines SET lot_no = ? WHERE id = ?`, [line.lot, lineId]); } catch { /* no lot column yet */ }
+  }
+  if (line.expiry || line.mrp) {
+    try { await conn.execute(`UPDATE acct_purchase_lines SET expiry_date = ?, mrp = ? WHERE id = ?`, [line.expiry, line.mrp, lineId]); } catch { /* file 124 not run */ }
+  }
+}
+
+/** Items with batch and expiry need both on every line (the pack's batch number and expiry date). */
+async function batchesMissing(conn: PoolConnection, businessId: number, lines: Array<{ variantId: number; lot: string; expiry: string | null }>): Promise<boolean> {
+  const tracked = await trackedVariants(conn, businessId, lines.map((l) => l.variantId));
+  return lines.some((l) => tracked.has(l.variantId) && (!l.lot || !l.expiry));
 }
 
 
@@ -217,6 +231,8 @@ async function savePurchaseDraft(
 
           if (!variantsValid) {
             outcome = "variant-invalid";
+          } else if (await batchesMissing(conn, businessId, lines)) {
+            outcome = "batch-missing";
           } else {
           // Supplier invoice number is optional, but
           // if supplied it must be unique per supplier.
@@ -355,7 +371,7 @@ async function savePurchaseDraft(
                     line.lineAmount,
                   ]
                 );
-                await saveLot(conn, lineInsert.insertId, line.lot);
+                await saveLot(conn, lineInsert.insertId, line);
               }
               await saveBuyingPrices(conn, businessId, user.id, lines, buyer.shopsOnly);
               await savePurchaseGst(conn, businessId, savedPurchaseId, billTax);
@@ -596,6 +612,8 @@ export async function editReceivedPurchaseAction(form: FormData): Promise<void> 
 
         if (!variantsOk) {
           outcome = "variant-invalid";
+        } else if (await batchesMissing(conn, businessId, lines)) {
+          outcome = "batch-missing";
         } else if (short) {
           outcome = "stock-sold";
         } else {
@@ -623,14 +641,14 @@ export async function editReceivedPurchaseAction(form: FormData): Promise<void> 
               const received = String(head.received_date);
               // Take the old quantities out of stock, at the cost they came in at.
               for (const l of oldLines) {
-                await conn.execute(
-                  `INSERT INTO acct_stock_movements
-                     (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type,
-                      source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, remarks, created_by)
-                   VALUES (?, ?, ?, ?, ?, 'PURCHASE_RETURN', 'PURCHASE_EDIT', ?, ?, ?, ?, ?, 'Purchase edited: old quantity taken out', ?)`,
-                  [businessId, DIVISION_ID, locationId, l.variant_id, received, purchaseId, l.id,
-                   "-" + String(l.quantity), ...oldCost(l), user.id]
-                );
+                // Out of the same batches it came into (items with batch and expiry).
+                const [oc, ot] = oldCost(l);
+                await reverseIn(conn, {
+                  businessId, divisionId: DIVISION_ID, locationId, variantId: Number(l.variant_id), date: received,
+                  movementType: "PURCHASE_RETURN", sourceType: "PURCHASE_EDIT", sourceId: purchaseId, sourceLineId: Number(l.id),
+                  qtyMilli: decimalScaled(String(l.quantity), 3, 11) ?? 0n, unitCost: oc === null ? null : String(oc),
+                  totalPaise: ot === null ? null : decimalScaled(String(ot), 2, 16), remarks: "Purchase edited: old quantity taken out", userId: user.id,
+                }, { sourceTypes: ["PURCHASE", "PURCHASE_EDIT"], sourceId: purchaseId, sourceLineId: Number(l.id) });
               }
 
               await conn.execute(
@@ -651,7 +669,7 @@ export async function editReceivedPurchaseAction(form: FormData): Promise<void> 
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
                   [businessId, DIVISION_ID, purchaseId, index + 1, l.variantId, l.quantity, l.unitCost, l.lineAmount]
                 );
-                await saveLot(conn, inserted.insertId, l.lot);
+                await saveLot(conn, inserted.insertId, l);
                 insertedIds.push(inserted.insertId);
               }
               await saveBuyingPrices(conn, businessId, user.id, lines);
@@ -664,14 +682,13 @@ export async function editReceivedPurchaseAction(form: FormData): Promise<void> 
                 const net = c ? netCost(c.amount, c.credit) : toPaise(l.lineAmount);
                 const qtyMilli = BigInt(Math.round(Number(l.quantity) * 1000));
                 const hasCredit = !!c && net !== c.amount;
-                await conn.execute(
-                  `INSERT INTO acct_stock_movements
-                     (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type,
-                      source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, remarks, created_by)
-                   VALUES (?, ?, ?, ?, ?, 'PURCHASE_RECEIPT', 'PURCHASE_EDIT', ?, ?, ?, ?, ?, 'Purchase edited: new quantity', ?)`,
-                  [businessId, DIVISION_ID, locationId, l.variantId, received, purchaseId, lineId,
-                   l.quantity, hasCredit ? unitCost4(net, qtyMilli) : l.unitCost, hasCredit ? `${net / 100n}.${String(net % 100n).padStart(2, "0")}` : l.lineAmount, user.id]
-                );
+                const batchId = await batchForLine(conn, { businessId, divisionId: DIVISION_ID, variantId: l.variantId, lot: l.lot, expiry: l.expiry, mrp: l.mrp, userId: user.id });
+                await moveIn(conn, {
+                  businessId, divisionId: DIVISION_ID, locationId, variantId: l.variantId, date: received,
+                  movementType: "PURCHASE_RECEIPT", sourceType: "PURCHASE_EDIT", sourceId: purchaseId, sourceLineId: lineId,
+                  qtyMilli, unitCost: hasCredit ? unitCost4(net, qtyMilli) : l.unitCost, totalPaise: hasCredit ? net : toPaise(l.lineAmount),
+                  remarks: "Purchase edited: new quantity", userId: user.id,
+                }, batchId);
               }
 
               await conn.execute(
