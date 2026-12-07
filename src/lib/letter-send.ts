@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { signDocument } from "@/lib/esign";
+import { markImageBytes, signDocument } from "@/lib/esign";
 import { requestOrigin } from "@/lib/tenant";
 import { appHosts } from "@/lib/app-config";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -268,16 +268,30 @@ export async function makeAcceptedCopy(businessId: number, sendId: number, opts:
     if (mark) {
       const font = await merged.embedFont(StandardFonts.Helvetica);
       const ascii = (t: string) => t.replace(/[^\x20-\x7E]/g, "-");
-      const line = ascii(`Signed electronically for ${employer} by ${mark.name}${mark.title ? `, ${mark.title}` : ""} on ${mark.signedAt}` +
-        `${mark.code && mark.verifyUrl ? ` - check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}` : ""}`);
+      const line = ascii(`Signed electronically for ${employer} by ${mark.name}${mark.title ? `, ${mark.title}` : ""} on ${mark.signedAt}`);
+      const check = mark.code && mark.verifyUrl ? ascii(`Check it is genuine: ${mark.code} at ${mark.verifyUrl.replace(/^https?:\/\//, "")}`) : "";
       // ...and the employee's acceptance, so both sides' signatures are on every page.
       const theirs = ascii(`Accepted electronically by ${String(s.full_name ?? "")} on ${dmyTime(acceptedAt)} by WhatsApp reply from ${String(s.accepted_from ?? "")}`);
+      // The signature picture too, on every page (owner, 7 Dec 2026), at the left above the two lines.
+      const picture = markImageBytes(mark);
+      let sigImage: Awaited<ReturnType<typeof merged.embedPng>> | null = null;
+      if (picture) {
+        try { sigImage = picture[0] === 0x89 ? await merged.embedPng(picture) : await merged.embedJpg(picture); } catch { sigImage = null; }
+      }
       for (const pg of merged.getPages()) {
         const { width } = pg.getSize();
-        const size = 7;
-        for (const [text, y] of [[line, 22], [theirs, 13]] as const) {
-          const w = font.widthOfTextAtSize(text, size);
-          pg.drawText(text, { x: Math.max(20, (width - w) / 2), y, size, font, color: rgb(0.2, 0.33, 0.55) });
+        // Below the letter's own footer (which sits about 46 points up): picture on the left, the two lines beside it.
+        let x = 22;
+        if (sigImage) {
+          const dims = sigImage.scaleToFit(72, 26);
+          pg.drawImage(sigImage, { x: 22, y: 14, width: dims.width, height: dims.height });
+          x = 22 + dims.width + 8;
+        }
+        for (const [text, y] of [[line, 35], [check, 26], [theirs, 17]] as const) {
+          if (!text) continue;
+          const room = width - x - 20;
+          const size = Math.min(6.8, (6.8 * room) / Math.max(1, font.widthOfTextAtSize(text, 6.8)));
+          pg.drawText(text, { x, y, size, font, color: rgb(0.2, 0.33, 0.55) });
         }
       }
     }
