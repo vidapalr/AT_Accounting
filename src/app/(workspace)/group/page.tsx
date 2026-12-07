@@ -424,7 +424,9 @@ async function GroupMasterContent({
                 ? "Document exceeds the 5 MB limit."
                 : params.document === "invalid-type"
                   ? "Only valid PDF, JPG and PNG files are allowed."
-                  : "Document upload failed. Check the file and try again."}
+                  : params.document === "forbidden"
+                    ? "The upload did not come from this page. Open Group, choose the file again and press Upload."
+                    : "Document upload failed. Check the file and try again."}
             </p>
           )}
 
