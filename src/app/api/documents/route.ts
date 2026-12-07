@@ -17,7 +17,7 @@ function goBack(
   request: NextRequest,
   status: string
 ) {
-  return seeOther(`/group?document=${status}`);
+  return seeOther(`/documents?document=${status}`);
 }
 
 export async function POST(request: NextRequest) {

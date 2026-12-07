@@ -2,6 +2,7 @@
 
 "use server";
 
+import { BatchError, moveBack, moveOut } from "@/lib/batches";
 import { autoBand, averageCostPaise, rupeesText } from "@/lib/pricing-rules";
 import { priceSettings } from "@/lib/price-settings";
 import { revalidatePath } from "next/cache";
@@ -1111,85 +1112,13 @@ async function dispatchTransfer(user: TransferUser, transferId: number): Promise
 
             );
 
-            await conn.execute(
-
-              `INSERT INTO acct_stock_movements (
-
-                 legal_business_id,
-
-                 division_id,
-
-                 location_id,
-
-                 variant_id,
-
-                 movement_date,
-
-                 movement_type,
-
-                 source_type,
-
-                 source_id,
-
-                 source_line_id,
-
-                 quantity_change,
-
-                 unit_cost,
-
-                 total_cost,
-
-                 remarks,
-
-                 created_by
-
-               ) VALUES (
-
-                 ?, ?, ?, ?, ?,
-
-                 'TRANSFER_OUT',
-
-                 'STOCK_TRANSFER',
-
-                 ?, ?,
-
-                 -?,
-
-                 ?, ?,
-
-                 'Warehouse dispatch',
-
-                 ?
-
-               )`,
-
-              [
-
-                businessId,
-
-                DIVISION_ID,
-
-                transfer.from_location_id,
-
-                line.variant_id,
-
-                transfer.transfer_date,
-
-                transferId,
-
-                line.id,
-
-                String(line.quantity),
-
-                unitCost,
-
-                totalCost,
-
-                user.id,
-
-              ]
-
-            );
+            // Batches (medicine and the like): the packs that expire first leave; expired packs do not move.
+            await moveOut(conn, {
+              businessId, divisionId: DIVISION_ID, locationId: Number(transfer.from_location_id), variantId: Number(line.variant_id),
+              date: String(transfer.transfer_date), movementType: "TRANSFER_OUT", sourceType: "STOCK_TRANSFER", sourceId: transferId,
+              sourceLineId: Number(line.id), qtyMilli: toMilli(String(line.quantity)) ?? 0n, unitCost,
+              totalPaise: BigInt(Math.round(Number(totalCost) * 100)), remarks: "Warehouse dispatch", userId: user.id,
+            }, { today: String(transfer.transfer_date) });
 
           }
 
@@ -1253,9 +1182,12 @@ async function dispatchTransfer(user: TransferUser, transferId: number): Promise
 
     await conn.rollback().catch(() => {});
 
-    console.error("Stock dispatch failed:", error);
-
-    result = "failed";
+    if (error instanceof BatchError) {
+      result = error.kind === "EXPIRED" ? "batch-expired" : "insufficient-stock";
+    } else {
+      console.error("Stock dispatch failed:", error);
+      result = "failed";
+    }
 
   } finally {
 
@@ -1415,11 +1347,11 @@ async function receiveTransfer(user: TransferUser, transferId: number, receivedD
 
             `SELECT
 
-               quantity_change,
+               SUM(quantity_change) AS quantity_change,
 
-               unit_cost,
+               MIN(unit_cost) AS unit_cost,
 
-               total_cost
+               SUM(total_cost) AS total_cost
 
              FROM acct_stock_movements
 
@@ -1459,7 +1391,7 @@ async function receiveTransfer(user: TransferUser, transferId: number, receivedD
 
           if (
 
-            outgoing.length !== 1 ||
+            outgoing.length !== 1 || outgoing[0].quantity_change === null ||
 
             Number(outgoing[0].quantity_change) !==
 
@@ -1480,17 +1412,14 @@ async function receiveTransfer(user: TransferUser, transferId: number, receivedD
           const checked = checkCount({ sent, ...count });
           if (!checked.ok) throw new ReceiveStop(checked.error);
           if (checked.arrived > 0n) {
-            await conn.execute(
-              `INSERT INTO acct_stock_movements (
-                 legal_business_id, division_id, location_id, variant_id, movement_date, movement_type,
-                 source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, remarks, created_by
-               ) VALUES (?, ?, ?, ?, ?, 'TRANSFER_IN', 'STOCK_TRANSFER', ?, ?, ?, ?, ?, 'Branch receipt', ?)`,
-              [
-                businessId, DIVISION_ID, transfer.to_location_id, line.variant_id, receivedDate, transferId, line.id,
-                fromMilli(checked.arrived), String(outgoing[0].unit_cost),
-                partCost(Number(outgoing[0].unit_cost), Number(outgoing[0].total_cost), sent, checked.arrived), user.id,
-              ]
-            );
+            // Into the same batches (expiry dates) that left the other place.
+            await moveBack(conn, {
+              businessId, divisionId: DIVISION_ID, locationId: Number(transfer.to_location_id), variantId: Number(line.variant_id),
+              date: receivedDate, movementType: "TRANSFER_IN", sourceType: "STOCK_TRANSFER", sourceId: transferId, sourceLineId: Number(line.id),
+              qtyMilli: checked.arrived, unitCost: String(outgoing[0].unit_cost),
+              totalPaise: BigInt(Math.round(Number(partCost(Number(outgoing[0].unit_cost), Math.abs(Number(outgoing[0].total_cost)), sent, checked.arrived)) * 100)),
+              remarks: "Branch receipt", userId: user.id,
+            }, { sourceType: "STOCK_TRANSFER", sourceId: transferId, sourceLineId: Number(line.id), movementType: "TRANSFER_OUT" });
           }
           if (count.damaged > 0n) {
             await applyStockDamage(conn, {

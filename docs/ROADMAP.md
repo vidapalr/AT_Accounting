@@ -620,3 +620,20 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Expense form: "Whose cost is this?" One branch / Whole division / Whole group (head office). Group and division only for whole-group logins. Group cost: division and branch empty (number like AB_GP_HQ_EX_nn); comes off group profit only; division cost off division and group; branch profit and branch investors untouched (profit flows up).
 - Migration 123: every EXPENSE account and Expenses not yet paid (2200 or its mapped account) no longer demand division/branch. Saving a group/division cost before 123 is run says to run it (nothing saved).
 - Group/division costs can be paid from any drawer (of that division), on the form and on the expense page. The "Set branch" box on such costs is now an optional "Move it to a branch".
+
+## Batch, expiry and MRP, phase A (7 Dec 2026; migration 124; tracker 3.17)
+
+- Per item switch `acct_product_variants.track_batches` (Stock > Expiring soon, items list; "switch on for every item of this division"). Medicine divisions on by migration and for new items.
+- `acct_stock_batches` (item, batch no, expiry, MRP); `acct_stock_movements.batch_id` (+ generated `batch_key`, unique key uq_stock_source_line_v2 now includes it); purchase lines keep expiry and MRP.
+- Pure rules `src/lib/batches-core.ts` (tests): first expiry first out, expired never taken (expiring today counts as expired), stock with no batch last, total capped by the item's stock at the place, exact cost split, lowest MRP, expiry as printed on packs (03/2027 = 31 Mar 2027).
+- `src/lib/batches.ts`: moveIn / moveOut / moveBack / reverseIn / batchForLine. Used by: sale (and corrected sale), sale cancel, customer return, stock move out and receipt, goods receipt, received-purchase edit, opening stock. Everything else (counts, damages, supplier returns, free stock, return edits) still moves by item without a batch; the item total stays right.
+- Purchase and opening-stock forms in medicine/cosmetics divisions ask batch, expiry, MRP per line; the same item may appear twice as two batches. Items with batches need batch and expiry to save and to receive.
+- Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
+- Not yet (phase B): batch-wise stock count, damage and supplier return of expired packs; batch on the thermal print and shared bill page; expiry alert on the home page.
+
+## Branch tabs for people working in several branches (7 Dec 2026; no migration)
+
+- Owner: a manager with several branches (or a whole division) sees one branch at a time, with a tab per branch above every page; only Home shows all branches at a glance.
+- `src/proxy.ts` passes the page path (x-pathname); `applyBranchTab` in auth.ts narrows the session user's scope to the chosen branch (cookie view_branch, else the first) on every page except /home and /api. All pages and actions already filter by scope, so they follow. The division switcher hides itself (one division visible) while a branch is chosen.
+- `/api/view-branch?b=&to=` remembers the tab (only the person's own branches; back only to a page of this app). `BranchTabs` client component in the workspace layout, hidden on Home. Pure rules in `branch-tabs-core.ts` (tests).
+- Owner and whole-group logins are unchanged. Records of the division with no branch (main store, division costs) are not shown while a branch tab is chosen.

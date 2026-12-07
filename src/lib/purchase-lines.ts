@@ -1,3 +1,5 @@
+import { parseExpiry } from "./batches-core.ts";
+
 /**
  * Reading the item lines of a purchase form (also used by Opening stock). Pure: no database.
  * Quantities have 3 decimals, unit costs 4, amounts are paise; never floating point.
@@ -64,14 +66,19 @@ export type PurchaseLine = {
   quantity: string;
   unitCost: string;
   lineAmount: string;
+  /** Lot, or for items with batch and expiry, the batch number on the pack. */
   lot: string;
+  /** Expiry on the pack (YYYY-MM-DD; a month alone = its last day) and MRP (rupees text), or null. */
+  expiry: string | null;
+  mrp: string | null;
   /** Selling price typed on the line (paise), or null to leave the item's price as it is. */
   pricePaise: bigint | null;
 };
 
 export function parseLines(form: FormData): PurchaseLine[] | null {
   const lines: PurchaseLine[] = [];
-  const seen = new Set<number>();
+  // The same item may come twice only as two different batches (or lots).
+  const seen = new Set<string>();
 
   for (let i = 0; i < MAX_LINE_COUNT; i++) {
     const variantText = field(form, `line_${i}_variant`);
@@ -79,6 +86,10 @@ export function parseLines(form: FormData): PurchaseLine[] | null {
     const costText = field(form, `line_${i}_cost`);
     const lot = field(form, `line_${i}_lot`).slice(0, 60);
     const priceText = field(form, `line_${i}_price`).replaceAll(",", "");
+    const expiryText = field(form, `line_${i}_expiry`);
+    const mrpText = field(form, `line_${i}_mrp`).replaceAll(",", "");
+    const expiry = expiryText ? parseExpiry(expiryText) : null;
+    const mrp = mrpText ? decimalScaled(mrpText, 2, 12) : null;
 
     if (!variantText && !qtyText && !costText) {
       continue;
@@ -93,13 +104,15 @@ export function parseLines(form: FormData): PurchaseLine[] | null {
       quantity === null ||
       quantity <= 0n ||
       cost === null ||
-      seen.has(variantId) ||
-      (priceText !== "" && decimalScaled(priceText, 2, 12) === null)
+      seen.has(`${variantId}|${lot.toUpperCase()}|${expiry ?? ""}`) ||
+      (priceText !== "" && decimalScaled(priceText, 2, 12) === null) ||
+      (expiryText !== "" && expiry === null) ||
+      (mrpText !== "" && (mrp === null || mrp <= 0n))
     ) {
       return null;
     }
 
-    seen.add(variantId);
+    seen.add(`${variantId}|${lot.toUpperCase()}|${expiry ?? ""}`);
 
     // Quantity scale = 3; unit-cost scale = 4.
     // Product scale = 7. Convert to paise by
@@ -117,6 +130,8 @@ export function parseLines(form: FormData): PurchaseLine[] | null {
       unitCost: scaledString(cost, 4),
       lineAmount: scaledString(linePaise, 2),
       lot,
+      expiry,
+      mrp: mrp === null ? null : scaledString(mrp, 2),
       pricePaise: priceText === "" ? null : decimalScaled(priceText, 2, 12),
     });
   }

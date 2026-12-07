@@ -43,7 +43,10 @@ export function proxy(request: NextRequest) {
     if (shop) return NextResponse.redirect(`https://${shop}${pathname}${search}`, 308);
   }
 
-  return NextResponse.next();
+  // The page being opened, for the branch tabs (a manager of several branches sees one at a time; home shows all).
+  const forward = new Headers(request.headers);
+  forward.set("x-pathname", pathname);
+  return NextResponse.next({ request: { headers: forward } });
 }
 
 export const config = {

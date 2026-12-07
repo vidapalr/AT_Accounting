@@ -23,6 +23,7 @@ import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { saleLineBatches } from "@/lib/batches";
 import { requireAccess } from "@/lib/auth";
 import { invoiceProfit } from "@/lib/invoice-profit";
 import { pointsBalance } from "@/lib/rewards-data";
@@ -203,6 +204,8 @@ async function InvoiceDetails({ params, searchParams }: Props) {
       `SELECT id, lot_no FROM acct_sales_lines WHERE legal_business_id = ? AND sale_id = ? AND lot_no IS NOT NULL AND lot_no <> ''`, [businessId, saleId]);
     for (const r of lr) lotOf.set(Number(r.id), String(r.lot_no));
   } catch { /* no lot column yet */ }
+  // Batch and expiry of medicines on this bill (from the stock that left; file 124).
+  const batchOf = await saleLineBatches(db, businessId, saleId);
 
   // What WhatsApp said about the last automatic send of this bill (needs migration 074; skipped without it).
   let waDelivery: { text: string; color: string } | null = null;
@@ -545,7 +548,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
           <tbody>
             {items.map(item => (
               <tr key={item.id}>
-                <td style={cell}>{item.product_name}{lotOf.get(Number(item.id)) && <><br /><small style={{ color: "#64748b" }}>Lot: {lotOf.get(Number(item.id))}</small></>}</td>
+                <td style={cell}>{item.product_name}{lotOf.get(Number(item.id)) && <><br /><small style={{ color: "#64748b" }}>Lot: {lotOf.get(Number(item.id))}</small></>}{batchOf.get(Number(item.id)) && <><br /><small style={{ color: "#64748b" }}>Batch {batchOf.get(Number(item.id))}</small></>}</td>
                 {/* The customer's printed bill shows name, size and colour only (owner, 4 Dec 2026). */}
                 <td style={cell} className="no-print">{item.sku}</td>
                 <td style={cell}>

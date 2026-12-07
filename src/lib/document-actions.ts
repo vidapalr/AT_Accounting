@@ -36,7 +36,7 @@ export async function archiveDocumentAction(
     reason.length < 5 ||
     reason.length > 500
   ) {
-    redirect("/group?document=archive-invalid");
+    redirect("/documents?document=archive-invalid");
   }
 
   const connection = await db.getConnection();
@@ -110,8 +110,8 @@ export async function archiveDocumentAction(
   }
 
   if (outcome === "archived") {
-    revalidatePath("/group");
+    revalidatePath("/documents");
   }
 
-  redirect(`/group?document=${outcome}`);
+  redirect(`/documents?document=${outcome}`);
 }

@@ -62,6 +62,7 @@ const cell: React.CSSProperties = {
 };
 
 const messages: Record<string, string> = {
+  "batch-missing": "Not received: a medicine (item with batch and expiry) on this bill has no batch number or expiry. Edit the purchase, type them from the pack, then receive.",
   "pay-created": "Payment saved. It waits for the owner's check before it goes into the books.",
   "pay-source-invalid": "That money source cannot pay for this bill. Choose the shop cash or an investor of this branch.",
   "pay-amount-exceeds-balance": "That is more than is left to pay on this bill.",

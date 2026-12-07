@@ -94,6 +94,7 @@ const messages: Record<string, string> = {
   "location-invalid": "Select an active warehouse and retail branch.",
   "product-invalid": "One or more products are unavailable.",
   "insufficient-stock": "Insufficient warehouse stock for an item.",
+  "batch-expired": "Not sent: some of an item is past its expiry date and cannot be moved to a shop. See Stock > Expiring soon.",
   "not-editable": "Only draft stock transfers can be edited.",
   dispatched: "Stock dispatched from the warehouse.",
   received: "Stock received at the branch.",

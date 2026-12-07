@@ -49,6 +49,12 @@ export async function insertVariant(conn: PoolConnection, v: {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
     [v.businessId, v.divisionId, v.productId, sku, barcode, optional(v.size), optional(v.color), designCode, v.unit, v.userId]
   );
+  // Medicine divisions: a new item has batch and expiry switched on (file 124; it can be switched off per item).
+  await conn.execute(
+    `UPDATE acct_product_variants v JOIN acct_divisions d ON d.id = v.division_id
+        SET v.track_batches = 1 WHERE v.id = ? AND d.trade_type = 'MEDICINE'`,
+    [created.insertId]
+  ).catch(() => { /* file 124 not run */ });
   await conn.execute(
     `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
      VALUES (?, ?, 'PRODUCT_VARIANT_CREATED', 'PRODUCT_VARIANT', ?, ?)`,

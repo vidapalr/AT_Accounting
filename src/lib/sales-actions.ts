@@ -23,6 +23,7 @@ import { divisionOfBranch } from "@/lib/division-context";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { fixSalePayment, insertSalePayment, moveExcessToCustomerCredit, MONEY_METHODS, receivingAccount } from "@/lib/sale-payments";
 import { todayInIndia } from "@/lib/reports/money";
+import { BatchError, moveBack, moveOut } from "@/lib/batches";
 import { requireAccess } from "@/lib/auth";
 import { canGiveBillDiscount } from "@/lib/access";
 import { nextCode } from "@/lib/codes";
@@ -830,27 +831,13 @@ export async function createSaleAction(
             }
 
             if (mode === "POSTED") {
-              await conn.execute(
-                `INSERT INTO acct_stock_movements (
-                   legal_business_id, division_id,
-                   location_id, variant_id, movement_date,
-                   movement_type, source_type, source_id,
-                   source_line_id, quantity_change,
-                   unit_cost, total_cost, remarks,
-                   created_by
-                 ) VALUES (
-                   ?, ?, ?, ?, ?, 'SALE',
-                   'SALES_INVOICE', ?, ?, -?,
-                   ?, ?, 'Retail sale', ?
-                 )`,
-                [
-                  businessId, DIVISION_ID,
-                  locationId, line.variantId, saleDate,
-                  createdId, detail.insertId,
-                  line.qty, unitCost, totalCost,
-                  user.id,
-                ]
-              );
+              // Batches (medicine and the like): from the batch that expires first, never expired, never above MRP.
+              await moveOut(conn, {
+                businessId, divisionId: DIVISION_ID, locationId, variantId: line.variantId, date: saleDate,
+                movementType: "SALE", sourceType: "SALES_INVOICE", sourceId: createdId, sourceLineId: detail.insertId,
+                qtyMilli: line.qtyMilli, unitCost, totalPaise: totalCost === null ? null : parseAmount(totalCost),
+                remarks: "Retail sale", userId: user.id,
+              }, { today: saleDate, unitPricePaise: line.qtyMilli > 0n ? (line.totalPaise * 1000n) / line.qtyMilli : null });
             }
           }
 
@@ -960,6 +947,8 @@ export async function createSaleAction(
       result = "rewards-invalid";
     } else if (error instanceof Error && error.message === "SERIAL_INVALID") {
       result = "serial-invalid";
+    } else if (error instanceof BatchError) {
+      result = error.kind === "EXPIRED" ? "batch-expired" : error.kind === "ABOVE_MRP" ? "above-mrp" : "insufficient-stock";
     } else if ((error as { code?: string }).code === "ER_DUP_ENTRY" && submitToken) {
       // The same form was sent twice at the same moment; the other copy won. Show that bill.
       const [won] = await db.execute<RowDataPacket[]>(
@@ -1537,34 +1526,15 @@ export async function updateSaleAction(
 
             if (header.status === "POSTED") {
               for (const line of oldLines) {
-                await conn.execute(
-                  `INSERT INTO acct_stock_movements (
-                     legal_business_id, division_id,
-                     location_id, variant_id, movement_date,
-                     movement_type, source_type, source_id,
-                     source_line_id, quantity_change,
-                     unit_cost, total_cost, remarks,
-                     created_by
-                   ) VALUES (
-                     ?, ?, ?, ?, ?,
-                     'SALES_RETURN', 'SALES_INVOICE_EDIT',
-                     ?, ?, ?, ?, ?, ?, ?
-                   )`,
-                  [
-                    businessId,
-                    DIVISION_ID,
-                    header.location_id,
-                    line.variant_id,
-                    adjustmentDate,
-                    saleId,
-                    line.id,
-                    line.quantity,
-                    line.unit_cost,
-                    line.total_cost,
-                    `Invoice ${header.invoice_no} edit: reverse previous line`,
-                    user.id,
-                  ]
-                );
+                // Back into the same batches the line was sold from.
+                await moveBack(conn, {
+                  businessId, divisionId: DIVISION_ID, locationId: Number(header.location_id), variantId: Number(line.variant_id),
+                  date: adjustmentDate, movementType: "SALES_RETURN", sourceType: "SALES_INVOICE_EDIT", sourceId: saleId,
+                  sourceLineId: Number(line.id), qtyMilli: parseQty(String(line.quantity)),
+                  unitCost: line.unit_cost === null ? null : String(line.unit_cost),
+                  totalPaise: line.total_cost === null ? null : parseAmount(String(line.total_cost)),
+                  remarks: `Invoice ${header.invoice_no} edit: reverse previous line`, userId: user.id,
+                }, { sourceType: "SALES_INVOICE", sourceId: saleId, sourceLineId: Number(line.id), movementType: "SALE" });
               }
             }
 
@@ -1684,33 +1654,12 @@ export async function updateSaleAction(
               await saveSaleLot(conn, inserted.insertId, line.lot);
 
               if (header.status === "POSTED" && cost) {
-                await conn.execute(
-                  `INSERT INTO acct_stock_movements (
-                     legal_business_id, division_id,
-                     location_id, variant_id, movement_date,
-                     movement_type, source_type, source_id,
-                     source_line_id, quantity_change,
-                     unit_cost, total_cost, remarks,
-                     created_by
-                   ) VALUES (
-                     ?, ?, ?, ?, ?, 'SALE',
-                     'SALES_INVOICE', ?, ?, -?,
-                     ?, ?, 'Corrected retail sale', ?
-                   )`,
-                  [
-                    businessId,
-                    DIVISION_ID,
-                    header.location_id,
-                    line.variantId,
-                    adjustmentDate,
-                    saleId,
-                    inserted.insertId,
-                    line.qty,
-                    cost.unitCost,
-                    cost.totalCost,
-                    user.id,
-                  ]
-                );
+                await moveOut(conn, {
+                  businessId, divisionId: DIVISION_ID, locationId: Number(header.location_id), variantId: line.variantId,
+                  date: adjustmentDate, movementType: "SALE", sourceType: "SALES_INVOICE", sourceId: saleId,
+                  sourceLineId: inserted.insertId, qtyMilli: line.qtyMilli, unitCost: cost.unitCost,
+                  totalPaise: parseAmount(cost.totalCost), remarks: "Corrected retail sale", userId: user.id,
+                }, { today: adjustmentDate, unitPricePaise: line.qtyMilli > 0n ? (line.totalPaise * 1000n) / line.qtyMilli : null });
               }
 
               newSnapshot.push({
@@ -1758,8 +1707,12 @@ export async function updateSaleAction(
     }
   } catch (error) {
     await conn.rollback().catch(() => {});
-    console.error("Sale update failed:", error);
-    result = "failed";
+    if (error instanceof BatchError) {
+      result = error.kind === "EXPIRED" ? "batch-expired" : error.kind === "ABOVE_MRP" ? "above-mrp" : "insufficient-stock";
+    } else {
+      console.error("Sale update failed:", error);
+      result = "failed";
+    }
   } finally {
     conn.release();
   }

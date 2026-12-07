@@ -13,6 +13,7 @@ import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { loginId } from "@/lib/staff-login-rules";
 import { currentBusinessId } from "@/lib/tenant";
 import { SESSION_COOKIE } from "@/lib/app-config";
+import { showsAllBranches, tabBranch, type TabBranch } from "@/lib/branch-tabs-core";
 
 const COOKIE_NAME = SESSION_COOKIE;
 const SESSION_HOURS = 8;
@@ -41,6 +42,41 @@ interface SessionUser extends RowDataPacket {
   access?: Partial<Record<Feature, AccessLevel>> | null;
   /** Where this person may work: whole group, some divisions or some branches (migration 114). */
   scope?: WorkScope | null;
+  /** Several branches: every page shows one of them (a tab each), the home page all of them. */
+  branchTabs?: TabBranch[];
+  tabBranchId?: number | null;
+  viewingBranch?: boolean;
+}
+
+export const VIEW_BRANCH_COOKIE = "view_branch";
+
+/**
+ * A person who works in more than one branch sees one branch at a time on every page except the home page
+ * (owner, 7 Dec 2026). The pages' own scope checks then show and accept only that branch.
+ */
+async function applyBranchTab(user: SessionUser): Promise<void> {
+  const s = user.scope;
+  if (user.role === "GROUP_OWNER" || !s || s.all) return;
+  const divs = s.divisions;
+  const ids = s.branches.map((b) => b.id);
+  if (divs.length === 0 && ids.length < 2) return;
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT id, division_id, branch_name FROM acct_branches
+      WHERE legal_business_id = ? AND status = 'ACTIVE' AND (division_id IN (?) OR id IN (?))
+      ORDER BY branch_name`,
+    [user.legal_business_id, divs.length ? divs : [0], ids.length ? ids : [0]]
+  );
+  const branches: TabBranch[] = rows.map((r) => ({ id: Number(r.id), divisionId: Number(r.division_id), name: String(r.branch_name) }));
+  if (branches.length < 2) return;
+  user.branchTabs = branches;
+  const h = await headers();
+  const path = h.get("x-pathname") ?? "";
+  if (!path || showsAllBranches(path)) return;
+  const chosen = tabBranch(branches, (await cookies()).get(VIEW_BRANCH_COOKIE)?.value);
+  if (!chosen) return;
+  user.tabBranchId = chosen.id;
+  user.viewingBranch = true;
+  user.scope = { all: false, divisions: [], branches: [{ id: chosen.id, divisionId: chosen.divisionId }] };
 }
 
 function hashToken(token: string): string {
@@ -171,6 +207,7 @@ export async function getSessionUser() {
   if (user) {
     user.access = Number(user.custom_access ?? 0) === 1 ? await loadOwnAccess(businessId, user.id) : null;
     user.scope = user.role === "GROUP_OWNER" ? null : await loadWorkScope(businessId, user.id);
+    await applyBranchTab(user);
   }
   return user;
 }

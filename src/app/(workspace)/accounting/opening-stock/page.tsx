@@ -93,6 +93,7 @@ async function Content({ searchParams }: Props) {
         invalid: { tone: "error", text: "Check the date (not in the future) and the item lines: each needs an item, how many and a cost (0 if not known)." },
         place: { tone: "error", text: "Choose a shop or main store of this division." },
         owner: { tone: "error", text: "That investor has no active agreement for this place on that date. Choose the owner or another investor." },
+        batch: { tone: "error", text: "Medicines (items with batch and expiry) need the batch number and expiry date from the pack on every line." },
         items: { tone: "error", text: "One of the items is not active, or a count of pieces has decimals." },
         number: { tone: "error", text: "The entry number could not be made. Check the branch and division letters on Branches." },
         "no-table": { tone: "error", text: "Run database file 122_opening_stock.sql in phpMyAdmin first. Nothing was saved." },
@@ -108,6 +109,7 @@ async function Content({ searchParams }: Props) {
           opening={{ owners }}
           words={tradeType === "CLOTHING" ? undefined : { sizeWord: trade.sizeWord, sizeHint: trade.sizeHint, colourWord: trade.colourWord, colourHint: trade.colourHint }}
           grid={trade.sizeColourGrid}
+          batches={trade.batchExpiry}
           suppliers={[]}
           locations={places}
           skus={skus.map((s) => ({ id: Number(s.id), sku: String(s.sku), product_name: String(s.product_name), size_label: s.size_label as string | null, color_name: s.color_name as string | null, unit_of_measure: String(s.unit_of_measure) }))}

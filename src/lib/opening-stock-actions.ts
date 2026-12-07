@@ -9,6 +9,7 @@ import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { documentPrefix, DocNumberError } from "@/lib/doc-numbers";
 import { saveBuyingPrices } from "@/lib/buying-prices";
+import { batchForLine, moveIn, trackedVariants } from "@/lib/batches";
 import { field, parseLines, validDate } from "@/lib/purchase-lines";
 import { isMissingTable } from "@/lib/db-errors";
 import { todayInIndia } from "@/lib/reports/money";
@@ -78,6 +79,9 @@ export async function createOpeningStockAction(form: FormData): Promise<void> {
       [businessId, divisionId, ...lines!.map((l) => l.variantId)]
     );
     const unit = new Map(variants.map((v) => [Number(v.id), String(v.unit_of_measure)]));
+    // Medicines and other items with batch and expiry need both typed from the pack.
+    const tracked = await trackedVariants(conn, businessId, lines!.map((l) => l.variantId));
+    if (lines!.some((l) => tracked.has(l.variantId) && (!l.lot || !l.expiry))) { await conn.rollback(); go("batch"); }
     const ok = lines!.every((l) => unit.has(l.variantId) && (unit.get(l.variantId) === "METER" || l.quantity.endsWith(".000")));
     if (!ok) { await conn.rollback(); go("items"); }
 
@@ -108,14 +112,13 @@ export async function createOpeningStockAction(form: FormData): Promise<void> {
        lines!.length, total, remarks || null, user.id]
     );
     for (const [k, l] of lines!.entries()) {
-      await conn.execute(
-        `INSERT INTO acct_stock_movements
-           (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id,
-            quantity_change, unit_cost, total_cost, remarks, created_by)
-         VALUES (?, ?, ?, ?, ?, 'ADJUSTMENT_IN', 'OPENING_STOCK', ?, ?, ?, ?, ?, ?, ?)`,
-        [businessId, divisionId, locationId, l.variantId, date, head.insertId, k + 1, l.quantity, l.unitCost, l.lineAmount,
-         `Opening stock ${entryNo}`, user.id]
-      );
+      // Items with batch and expiry go into the batch typed on the line.
+      const batchId = await batchForLine(conn, { businessId, divisionId, variantId: l.variantId, lot: l.lot, expiry: l.expiry, mrp: l.mrp, userId: user.id });
+      await moveIn(conn, {
+        businessId, divisionId, locationId, variantId: l.variantId, date, movementType: "ADJUSTMENT_IN", sourceType: "OPENING_STOCK",
+        sourceId: head.insertId, sourceLineId: k + 1, qtyMilli: BigInt(l.quantity.replace(".", "")), unitCost: l.unitCost,
+        totalPaise: BigInt(l.lineAmount.replace(".", "")), remarks: `Opening stock ${entryNo}`, userId: user.id,
+      }, batchId);
     }
     // Selling prices typed on the lines (the owner or accountant may set or change them, as on a purchase).
     await saveBuyingPrices(conn, businessId, user.id, lines!);
