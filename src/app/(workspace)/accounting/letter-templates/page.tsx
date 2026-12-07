@@ -8,7 +8,7 @@ import { businessSettings } from "@/lib/business-settings";
 import { loadLetterTemplate } from "@/lib/letter-templates";
 import { resetAllLetterTemplatesAction, resetLetterTemplateAction, saveLetterTemplateAction, saveLetterWhatsAppTemplateAction } from "@/lib/letter-template-actions";
 import { LETTER_FIELDS, PACK_LETTERS, TEMPLATE_LIST, type LetterType, type TemplateLetterType } from "@/lib/staff-letters";
-import { LETTER_TEMPLATE_KEYS, LETTER_TEMPLATE_TEXT } from "@/lib/letter-accept";
+import { LETTER_TEMPLATE_KEYS, LETTER_TEMPLATE_TEXT, PAYSLIP_TEMPLATE_KEYS, PAYSLIP_TEMPLATE_TEXT } from "@/lib/letter-accept";
 import ConfirmButton from "@/components/ConfirmButton";
 import { Badge, Field, PageHeader, ResultNotice, Section } from "@/components/ui";
 import { bigButton, fieldFull, formGrid, muted } from "@/lib/ui/styles";
@@ -41,7 +41,7 @@ async function Content({ searchParams }: Props) {
     `SELECT letter_type FROM acct_letter_templates WHERE legal_business_id = ?`, [user.legal_business_id]
   ).catch(() => [[] as RowDataPacket[]]);
   const custom = new Set(own.map((r) => String(r.letter_type)));
-  const wa = await businessSettings(user.legal_business_id, [LETTER_TEMPLATE_KEYS.name, LETTER_TEMPLATE_KEYS.language]);
+  const wa = await businessSettings(user.legal_business_id, [LETTER_TEMPLATE_KEYS.name, LETTER_TEMPLATE_KEYS.language, PAYSLIP_TEMPLATE_KEYS.name, PAYSLIP_TEMPLATE_KEYS.language]);
   const label = TEMPLATE_LIST.find((t) => t.key === type)?.label ?? "";
   const isTerms = type.startsWith("terms_");
 
@@ -147,6 +147,26 @@ async function Content({ searchParams }: Props) {
                 <div style={{ alignSelf: "end" }}><button type="submit" className="btn-link btn-link-primary" style={bigButton}>Save</button></div>
               </form>
               <p style={muted}>Leave the name empty to send without a template. Meta charges a small fee for each template message; add a payment method in WhatsApp Manager first.</p>
+            </Section>
+            <Section title="Sending payslips on WhatsApp" aside={wa[PAYSLIP_TEMPLATE_KEYS.name] ? <Badge tone="ok">Template set</Badge> : <Badge tone="wait">No template yet</Badge>}>
+              <p style={{ marginTop: 0 }}>
+                Payroll &gt; Send PDF on WhatsApp sends the payslip as a PDF; the employee opens it without logging in.
+                Without a template it reaches staff who messaged the shop number in the last 24 hours (for example IN for attendance).
+                To send at any time, create this template (no button) and type its name here.
+              </p>
+              <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 12, fontSize: 14 }}>
+                <div><strong>Category:</strong> Utility · <strong>Name:</strong> staff_payslip · <strong>Language:</strong> English</div>
+                <div><strong>Header:</strong> Document</div>
+                <div><strong>Body:</strong> {PAYSLIP_TEMPLATE_TEXT.body}</div>
+                <div><strong>Sample values:</strong> {PAYSLIP_TEMPLATE_TEXT.sample.join(" · ")}</div>
+                <div><strong>Button:</strong> none</div>
+              </div>
+              <form action={saveLetterWhatsAppTemplateAction} style={{ ...formGrid, marginTop: 12 }}>
+                <input type="hidden" name="kind" value="payslip" />
+                <Field label="Template name (as approved)"><input name="template_name" defaultValue={wa[PAYSLIP_TEMPLATE_KEYS.name]} placeholder="staff_payslip" style={fieldFull} /></Field>
+                <Field label="Language code"><input name="template_language" defaultValue={wa[PAYSLIP_TEMPLATE_KEYS.language] || "en"} style={fieldFull} /></Field>
+                <div style={{ alignSelf: "end" }}><button type="submit" className="btn-link btn-link-primary" style={bigButton}>Save</button></div>
+              </form>
             </Section>
           </div>
         </div>

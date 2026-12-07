@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { sendPayslipAction } from "@/lib/staff-paper-actions";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -9,9 +10,10 @@ import PrintButton from "@/components/PrintButton";
 import Letterhead from "@/components/Letterhead";
 import PayslipView, { PAYSLIP_SELECT } from "@/components/PayslipView";
 
-type Props = { params: Promise<{ id: string }> };
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ saved?: string; error?: string }> };
 
-async function Content({ params }: Props) {
+async function Content({ params, searchParams }: Props) {
+  const q = await searchParams;
   const user = await requireAccess("salary");
   const { id } = await params;
   if (!/^[1-9]\d{0,12}$/.test(id)) notFound();
@@ -25,8 +27,15 @@ async function Content({ params }: Props) {
         <Link className="btn-link" href={`/accounting/payroll?month=${p.salary_month}`}>← Payroll</Link>
         <Link className="btn-link" href={`/accounting/salaries/${p.employee_id}`}>Staff record</Link>
         <PrintButton label="Print" />
-        {p.status === "PAID" && <a className="btn-link" href={`/api/payslip-whatsapp/${p.id}`} target="_blank" rel="noopener">Send on WhatsApp</a>}
+        {p.status === "PAID" && (
+          <form action={sendPayslipAction}>
+            <input type="hidden" name="payslip_id" value={String(p.id)} />
+            <input type="hidden" name="back" value={`/accounting/payroll/payslip/${p.id}`} />
+            <button type="submit" className="btn-link btn-link-primary">Send PDF on WhatsApp</button>
+          </form>
+        )}
       </div>
+      {(q.saved || q.error) && <p className="no-print" role="status" style={{ color: q.error ? "#b91c1c" : "#166534", fontWeight: 600 }}>{q.saved ?? q.error}</p>}
       <section data-print-sheet style={{ border: "1px solid #cbd5e1", padding: 24, background: "#fff", color: "#0f172a" }}>
         <Letterhead />
         <PayslipView p={p} />

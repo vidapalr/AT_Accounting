@@ -644,3 +644,9 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - `makeAcceptedCopy` now signs: the acceptance page carries the company e-signature (Documents > Signature) with the letter's check code, and every page of the letter as sent gets two foot lines (signed for the company with check code; accepted by the employee with date and number). Label "(signed copy)". `replace` makes it again and removes the earlier copy.
 - After a WhatsApp acceptance the signed copy is sent to the employee at once (plain message, inside WhatsApp's 24 hours); the acceptance never depends on it.
 - Folder: one row per letter. An accepted send wins over a later Send again; the copy is shown on the letter's row (View signed copy, As sent, Send signed copy, or Add our signature for copies made before).
+
+## Payslip as a PDF on WhatsApp (7 Dec 2026; no migration; tracker 1.33)
+
+- Owner: the payslip message asked the employee to log in. Now Payroll and the payslip page have "Send PDF on WhatsApp": the signed payslip PDF (`src/lib/payslip-pdf.ts`, shared with Keep in folder) is kept in the staff folder (newest copy of the month only) and sent through the WhatsApp API as a document (`sendStaffPaper`, no I accept button).
+- Without a template it reaches staff who messaged within 24 hours (attendance IN); Documents > Letter templates has a separate payslip template (wa_payslip_template, body with name, month, company; no button).
+- The old tap-to-send link (/api/payslip-whatsapp, payslip-send.ts) is removed.
