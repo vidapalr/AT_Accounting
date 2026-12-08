@@ -631,6 +631,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Phase B (8 Dec) added these: see below.
 
+## Reporting structure and payslips on the staff record (8 Dec 2026; migration 126; ISO 9001 clause 5.3)
+
+- Owner: keep the reporting structure (sample register sheet: Proprietor, CEO, CFO, HR Director, HR Manager, division and branch seats) and plan for ISO certification. Standard taken: ISO 9001:2015.
+- Staff > Reporting structure (`/accounting/reporting`, feature salary): seats in `acct_positions` (code made automatically from the unit's first letter, G for the group; unit = group, division, branch or a typed name; title; reports to; functional line with a note; responsibility and authority; staffing Confirmed / Vacant / Planned / To confirm; holder; acting person with who approved and when). One person may hold several seats; one seat holds one person.
+- Every change is written to `acct_position_changes`; "Record approval" makes a numbered revision (`acct_position_revisions`: approved by, approved on, in effect from) and attaches the open changes. Tap-to-send WhatsApp per holder with their position, manager and responsibilities ("reply OK").
+- A seat holder's manager (`acct_employees.reports_to_employee_id`, used by leave and advance requests and letters) is set from the chart: the holder or acting person of the seat above, skipping empty seats upwards, never the person themself; a person's main seat is the one nearest the top. Holders who left count as empty (warning shown). People without a seat keep the manager chosen on their record; the staff Details tab shows the seat and links to the chart.
+- Register sheet: download (`/api/reporting/register`, the template's columns plus an About sheet with the revision) and load back (exceljs): matched by Position ID, new rows get codes, names matched to staff (exact, or a unique single first name), functional line matched by the seat title before "•" (exact, then a unique prefix), loops refused, an empty name keeps the person chosen on screen.
+- Rules pure in `src/lib/reporting-core.ts` (tests/reporting-core.test.mjs). Edge cases: loops (also old ones), seat closing refused while seats report to it, Confirmed without a person and Vacant with one refused, acting only on an empty seat and needs an approver and a date not in the future, approval with nothing changed refused, effective date before approval refused.
+- Staff record, Pay and CTC tab: every payslip run for the person (month, days paid, gross, taken off, paid, status) with Open payslip.
+
 ## Batch, expiry and MRP, phase B (8 Dec 2026; migration 125; tracker 3.17)
 
 - Stock > Expiring soon: each batch row has **Return to supplier** (opens the debit note for the purchase that brought the batch in, quantity filled, reason Other, note "Expired batch ...") and **Write off** (all, or a typed number; asks first). Shown by access (returns / supplier_returns, see and change). Opening-stock batches have no supplier, so only Write off.

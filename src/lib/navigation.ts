@@ -189,6 +189,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Payroll (pay the month)", href: "/accounting/payroll", hint: "Work out pay with PF, ESI, professional tax and income tax, then pay" },
       { label: "Statutory dues and returns", href: "/accounting/payroll/dues", hint: "PF, ESI, professional tax and TDS owed to the government; files to upload; tax certificates" },
       { label: "Staff records", href: "/accounting/salaries", hint: "People, salaries, joining and leaving, letters" },
+      { label: "Reporting structure", href: "/accounting/reporting", hint: "Who reports to whom, each seat's responsibilities, approved revisions (ISO 9001)" },
       { label: "Attendance register", href: "/accounting/attendance", hint: "IN and OUT from WhatsApp, days present, leave and weekly off" },
       { label: "Performance and awards", href: "/accounting/staff-performance", hint: "Sales per person, ROI (sales for each rupee of cost), targets and award winners every quarter, half year and year" },
       { label: "Requests and approvals", href: "/accounting/requests", hint: "Leave, attendance corrections, days at another branch, advances; managers answer here" },
