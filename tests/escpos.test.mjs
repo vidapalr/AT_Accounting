@@ -89,3 +89,10 @@ test("sticker prints the secret code instead of the price when given", async () 
   assert.doesNotMatch(coded, /Rs\./);
   assert.match(coded, /MRP/);
 });
+
+test("medicine bill shows batch and expiry under the item; other items do not", () => {
+  const med = { ...receipt, lines: [{ name: "Paracetamol 500", qty: 1, unit: "STRIP", rate: 30, discount: 0, amount: 30, batch: "B2 exp 03/2027" }, receipt.lines[0]] };
+  const t = toText(receiptSteps(med));
+  assert.match(t, /Paracetamol 500\n\s*Batch B2 exp 03\/2027\n/);
+  assert.equal((t.match(/Batch/g) ?? []).length, 1);
+});

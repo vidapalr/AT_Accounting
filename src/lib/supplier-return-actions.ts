@@ -11,6 +11,7 @@ import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 import { UserError } from "@/lib/stock-damage";
+import { BatchError, batchesReady, moveRemove } from "@/lib/batches";
 import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
 
 const PAGE = "/accounting/supplier-returns";
@@ -70,6 +71,9 @@ export async function createSupplierReturnAction(formData: FormData) {
   const remarks = text("remarks").slice(0, 500);
   const supplierNote = text("supplier_note_no").slice(0, 100);
   const agreedText = text("agreed_value");
+  // A batch chosen on Stock > Expiring soon: that item leaves from that batch only.
+  const onlyBatch = Number(text("batch_id"));
+  const chosenBatch = Number.isInteger(onlyBatch) && onlyBatch > 0 ? onlyBatch : null;
 
   const back = `${PAGE}?purchase=${Number.isInteger(purchaseId) ? purchaseId : ""}&location=${Number.isInteger(locationId) ? locationId : ""}`;
   if (!Number.isInteger(purchaseId) || purchaseId <= 0) go(PAGE, "error", "Choose the purchase bill first.");
@@ -201,18 +205,37 @@ export async function createSupplierReturnAction(formData: FormData) {
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [businessId, returnId, p.lineId, p.variantId, qtyText(p.qtyMilli), unitCost, money(net)]
         );
-        await conn.execute(
-          `INSERT INTO acct_stock_movements
-             (legal_business_id, division_id, location_id, variant_id, movement_date,
-              movement_type, source_type, source_id, source_line_id,
-              quantity_change, unit_cost, total_cost, remarks, created_by)
-           VALUES (?, ?, ?, ?, ?, 'PURCHASE_RETURN', 'SUPPLIER_RETURN', ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            businessId, bill.division_id, sendFrom, p.variantId, date,
-            returnId, p.lineId, `-${qtyText(p.qtyMilli)}`, unitCost, money(net),
-            `Return ${returnNo} of ${bill.purchase_no} to supplier`, user.id,
-          ]
-        );
+        // Items with batches leave from the batches this purchase brought in (expired ones may go back).
+        let prefer: number[] = [];
+        let only: number | null = null;
+        const withBatches = await batchesReady(conn);
+        if (withBatches && chosenBatch !== null) {
+          const [b] = await conn.execute<Row[]>(
+            `SELECT id FROM acct_stock_batches WHERE id = ? AND legal_business_id = ? AND variant_id = ?`,
+            [chosenBatch, businessId, p.variantId]
+          );
+          if (b.length === 1) only = chosenBatch;
+        }
+        if (withBatches && only === null) {
+          const [own] = await conn.execute<Row[]>(
+            `SELECT DISTINCT batch_id FROM acct_stock_movements
+              WHERE legal_business_id = ? AND source_type IN ('PURCHASE', 'PURCHASE_EDIT') AND source_id = ? AND source_line_id = ?
+                AND quantity_change > 0 AND batch_id IS NOT NULL`,
+            [businessId, purchaseId, p.lineId]
+          );
+          prefer = own.map((r) => Number(r.batch_id));
+        }
+        try {
+          await moveRemove(conn, {
+            businessId, divisionId: Number(bill.division_id), locationId: sendFrom, variantId: p.variantId, date,
+            movementType: "PURCHASE_RETURN", sourceType: "SUPPLIER_RETURN", sourceId: returnId, sourceLineId: p.lineId,
+            qtyMilli: p.qtyMilli, unitCost, totalPaise: net,
+            remarks: `Return ${returnNo} of ${bill.purchase_no} to supplier`, userId: user.id,
+          }, only !== null ? { onlyBatchId: only } : { prefer });
+        } catch (e) {
+          if (e instanceof BatchError) throw new UserError(e.detail);
+          throw e;
+        }
       }
 
       await conn.execute(

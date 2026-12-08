@@ -12,6 +12,7 @@ import { loadHome } from "@/lib/home-data";
 import { monthWords } from "@/lib/payroll/payslip-message";
 import { inr, todayInIndia } from "@/lib/reports/money";
 import { bigButton } from "@/lib/ui/styles";
+import { expiryAlert } from "@/lib/batch-alerts";
 
 type Props = { searchParams: Promise<{ photo?: string }> };
 
@@ -41,6 +42,7 @@ async function Content({ searchParams }: Props) {
   const actions = ACTIONS.filter((a) => canOpenPath(user, a.href));
   const progress = data.month ? targetProgress(data.month.sales, data.month.target) : null;
   const msg = q.photo ? PHOTO[q.photo] : undefined;
+  const expiry = canOpenPath(user, "/accounting/expiry") ? await expiryAlert(user, today) : { expired: 0, soon: 0 };
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>
@@ -59,6 +61,14 @@ async function Content({ searchParams }: Props) {
         </div>
         {me && me.status !== "LEFT" && <PhotoUploadButton employeeId={me.id} back="/home" label={me.photo ? "Change photo" : "Add your photo"} />}
       </section>
+
+      {(expiry.expired > 0 || expiry.soon > 0) && (
+        <Notice tone={expiry.expired > 0 ? "error" : "warn"}>
+          {expiry.expired > 0 && <><strong>{expiry.expired}</strong> batch{expiry.expired === 1 ? " has" : "es have"} expired and {expiry.expired === 1 ? "is" : "are"} still in stock. </>}
+          {expiry.soon > 0 && <><strong>{expiry.soon}</strong> batch{expiry.soon === 1 ? "" : "es"} expire{expiry.soon === 1 ? "s" : ""} within 30 days. </>}
+          <Link href="/accounting/expiry?within=30">See them on Expiring soon</Link>
+        </Notice>
+      )}
 
       {actions.length > 0 && (
         <nav aria-label="Quick actions" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 10, marginBottom: 20 }}>

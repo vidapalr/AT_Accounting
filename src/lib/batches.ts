@@ -2,7 +2,7 @@ import "server-only";
 
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 
-import { allocateFefo, lowestMrp, splitPaise, type Bucket, type Part } from "@/lib/batches-core";
+import { allocateFefo, allocateRemoval, lowestMrp, splitPaise, type Bucket, type Part } from "@/lib/batches-core";
 
 /**
  * Stock movements that know batches (tracker 3.17). Every screen that moves stock of an item goes through
@@ -163,6 +163,31 @@ export async function moveOut(conn: PoolConnection, m: Movement, opts: { today: 
     const c = costs[i];
     await insertRow(conn, m, p.batchId, -p.qtyMilli, c, true);
   }
+  return a.parts;
+}
+
+/**
+ * Stock leaving that is not a sale: a write-off or goods going back to the supplier. Expired batches may leave.
+ * With `onlyBatchId` (a batch chosen on the Expiring soon page) only that batch is used; otherwise `prefer`
+ * first, then expired, then nearest expiry, then no-batch stock. Items without batches: one row, as before.
+ * The caller has already checked the item's total stock at the place.
+ */
+export async function moveRemove(conn: PoolConnection, m: Movement, opts: { onlyBatchId?: number | null; prefer?: number[] } = {}): Promise<Part[]> {
+  const ready = await batchesReady(conn);
+  const tracked = ready && (opts.onlyBatchId != null || (await trackedVariants(conn, m.businessId, [m.variantId])).has(m.variantId));
+  if (!tracked) {
+    await insertRow(conn, m, null, -m.qtyMilli, m.totalPaise, false);
+    return [{ batchId: null, qtyMilli: m.qtyMilli, expiry: null, mrpPaise: null }];
+  }
+  const buckets = await batchBuckets(conn, m.businessId, m.locationId, m.variantId);
+  const a = allocateRemoval(buckets, m.qtyMilli, opts.onlyBatchId != null ? { onlyBatchId: opts.onlyBatchId } : { prefer: opts.prefer });
+  if (a.shortMilli > 0n) {
+    throw new BatchError("SHORT", opts.onlyBatchId != null
+      ? `Only ${qtyText(m.qtyMilli - a.shortMilli).replace(/\.000$/, "")} of that batch is at this place.`
+      : "Not enough stock of this item at this place.");
+  }
+  const costs = m.totalPaise === null ? a.parts.map(() => null) : splitPaise(m.totalPaise, a.parts);
+  for (const [i, p] of a.parts.entries()) await insertRow(conn, m, p.batchId, -p.qtyMilli, costs[i], true);
   return a.parts;
 }
 

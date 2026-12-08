@@ -7,13 +7,15 @@ import { canAccess } from "@/lib/access";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { scopeOf, scopeSql } from "@/lib/scope";
 import { daysToExpiry, expiryBand, expiryShort } from "@/lib/batches-core";
-import { batchesForWholeDivisionAction, setBatchTrackingAction } from "@/lib/batch-actions";
+import { batchesForWholeDivisionAction, setBatchTrackingAction, writeOffBatchAction } from "@/lib/batch-actions";
+import ConfirmButton from "@/components/ConfirmButton";
+import Link from "next/link";
 import { Badge, EmptyState, Notice, PageHeader, ResultNotice, Section, StatTile } from "@/components/ui";
 import TableSearch from "@/components/TableSearch";
 import { cell } from "@/lib/ui/styles";
 import { inrShort } from "@/lib/reports/money";
 
-type Props = { searchParams: Promise<{ result?: string; within?: string }> };
+type Props = { searchParams: Promise<{ result?: string; within?: string; note?: string; error?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const BANDS = { EXPIRED: "Expired", "30": "Within 30 days", "60": "31 to 60 days", "90": "61 to 90 days", LATER: "Later", NONE: "No date" } as const;
@@ -29,6 +31,8 @@ async function Content({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const divisionId = await getActiveDivisionId(user);
   const within = [30, 60, 90, 180].includes(Number(q.within)) ? Number(q.within) : 90;
+  const canWriteOff = canAccess(user, "returns", "EDIT");
+  const canReturn = canAccess(user, "supplier_returns", "EDIT");
   const canSwitch = canAccess(user, "products", "EDIT") && scopeOf(user).all;
   const places = scopeSql(user, "l.division_id", "l.branch_id");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
@@ -40,6 +44,9 @@ async function Content({ searchParams }: Props) {
     [rows] = await db.execute<Row[]>(
       `SELECT b.id, b.batch_no, DATE_FORMAT(b.expiry_date, '%Y-%m-%d') AS expiry, CAST(b.mrp AS CHAR) AS mrp,
               p.product_name, v.sku, v.size_label, l.location_name, l.id AS location_id,
+              (SELECT MAX(pm.source_id) FROM acct_stock_movements pm
+                WHERE pm.legal_business_id = b.legal_business_id AND pm.batch_id = b.id
+                  AND pm.source_type IN ('PURCHASE', 'PURCHASE_EDIT') AND pm.quantity_change > 0) AS purchase_id,
               CAST(SUM(m.quantity_change) AS CHAR) AS qty,
               CAST((SELECT CASE WHEN SUM(x.quantity_change) > 0
                                 THEN SUM(CASE WHEN x.quantity_change > 0 THEN x.total_cost ELSE -x.total_cost END) / SUM(x.quantity_change) END
@@ -95,6 +102,8 @@ async function Content({ searchParams }: Props) {
         "not-allowed": { tone: "error", text: "Only the owner or someone who changes products for the whole group can do this." },
         "no-table": { tone: "error", text: "Run database file 124_batches_expiry_mrp.sql in phpMyAdmin first." },
       }} />
+      {q.note && <Notice tone="ok">{q.note.slice(0, 300)}</Notice>}
+      {q.error && <Notice tone="error">{q.error.slice(0, 300)}</Notice>}
       {!ready && <Notice tone="warn">Run database file <strong>124_batches_expiry_mrp.sql</strong> in phpMyAdmin to keep stock by batch and expiry.</Notice>}
 
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", margin: "12px 0" }}>
@@ -115,7 +124,7 @@ async function Content({ searchParams }: Props) {
         {rows.length === 0 ? <EmptyState>Nothing expires within {within} days. Good.</EmptyState> : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ borderCollapse: "collapse", width: "100%" }}>
-              <thead><tr>{["Item", "Batch", "Expiry", "Place", "How many", "MRP", "Value at cost", ""].map((h) => <th key={h} style={{ ...cell, textAlign: "left" }}>{h}</th>)}</tr></thead>
+              <thead><tr>{["Item", "Batch", "Expiry", "Place", "How many", "MRP", "Value at cost", "", ...(canWriteOff || canReturn ? ["What to do"] : [])].map((h) => <th key={h} style={{ ...cell, textAlign: "left" }}>{h}</th>)}</tr></thead>
               <tbody>
                 {rows.map((r) => {
                   const band = expiryBand(String(r.expiry), today);
@@ -134,6 +143,21 @@ async function Content({ searchParams }: Props) {
                           ? <Badge tone="bad">Expired</Badge>
                           : <Badge tone={band === "30" ? "wait" : "info"}>{BANDS[band]}{days !== null ? ` (${days} day${days === 1 ? "" : "s"})` : ""}</Badge>}
                       </td>
+                      {(canWriteOff || canReturn) && (
+                        <td style={cell}><div style={{ display: "grid", gap: 6, minWidth: 150 }}>
+                          {canReturn && r.purchase_id !== null && (
+                            <Link className="btn-link" href={`/accounting/supplier-returns?purchase=${r.purchase_id}&location=${r.location_id}&batch=${r.id}`}>Return to supplier</Link>
+                          )}
+                          {canWriteOff && (
+                            <form action={writeOffBatchAction} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                              <input type="hidden" name="batch_id" value={String(r.id)} />
+                              <input type="hidden" name="location_id" value={String(r.location_id)} />
+                              <input name="quantity" inputMode="decimal" placeholder={`All ${Number(r.qty)}`} aria-label="How many to write off" style={{ width: 70, padding: 6 }} />
+                              <ConfirmButton label="Write off" question={`Write off batch ${r.batch_no} of ${r.product_name} at ${r.location_name}? The stock goes down and the cost is a loss.`} />
+                            </form>
+                          )}
+                        </div></td>
+                      )}
                     </tr>
                   );
                 })}
