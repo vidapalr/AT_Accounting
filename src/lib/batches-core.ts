@@ -128,3 +128,49 @@ export function expiryBand(expiry: string | null, today: string): "EXPIRED" | "3
   if (d <= 90) return "90";
   return "LATER";
 }
+
+/**
+ * Which batches stock leaves from when it is not sold: a write-off (damaged, lost, expired) or goods going back
+ * to the supplier. Expired stock may go here. With `onlyBatchId` only that batch is used. Otherwise the batches
+ * in `prefer` first (for a return: the batches that purchase brought in), then expired batches (oldest first),
+ * then the rest by nearest expiry, then stock with no batch. Never more than the item's total at the place.
+ */
+export function allocateRemoval(
+  buckets: Bucket[],
+  wantMilli: bigint,
+  opts: { onlyBatchId?: number | null; prefer?: number[] } = {}
+): { parts: Part[]; shortMilli: bigint } {
+  const total = buckets.reduce((s, b) => s + b.qtyMilli, 0n);
+  let cap = total < 0n ? 0n : total;
+  const positive = buckets.filter((b) => b.qtyMilli > 0n);
+  let order: Bucket[];
+  if (opts.onlyBatchId !== undefined) {
+    order = positive.filter((b) => b.batchId === opts.onlyBatchId);
+    const one = order[0]?.qtyMilli ?? 0n;
+    if (one < cap) cap = one;
+  } else {
+    const prefer = opts.prefer ?? [];
+    const rank = (b: Bucket) => {
+      const p = b.batchId === null ? -1 : prefer.indexOf(b.batchId);
+      return p >= 0 ? p : prefer.length + (b.batchId === null ? 1 : 0);
+    };
+    order = [...positive].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      const ea = a.expiry ?? "9999-12-31";
+      const eb = b.expiry ?? "9999-12-31";
+      return ea < eb ? -1 : ea > eb ? 1 : (a.batchId ?? 0) - (b.batchId ?? 0);
+    });
+  }
+  let left = wantMilli < cap ? wantMilli : cap;
+  const parts: Part[] = [];
+  for (const b of order) {
+    if (left <= 0n) break;
+    const take = b.qtyMilli < left ? b.qtyMilli : left;
+    parts.push({ batchId: b.batchId, qtyMilli: take, expiry: b.expiry, mrpPaise: b.mrpPaise, batchNo: b.batchNo });
+    left -= take;
+  }
+  const given = parts.reduce((s, p) => s + p.qtyMilli, 0n);
+  return { parts, shortMilli: wantMilli - given };
+}

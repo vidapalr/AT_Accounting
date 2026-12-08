@@ -9,6 +9,7 @@ import { shopBaseUrl } from "@/lib/shop-url";
 import { shareToken } from "@/lib/bill-send";
 import type { ReceiptData } from "@/lib/escpos";
 import { soldByName } from "@/lib/sold-by";
+import { saleLineBatches } from "@/lib/batches";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -38,7 +39,7 @@ export async function receiptFor(
   if (s.status !== "POSTED" && !estimate) return null;
 
   const [lines] = await db.execute<Row[]>(
-    `SELECT p.product_name, v.size_label, v.color_name, v.unit_of_measure, l.quantity, l.unit_price, l.discount_amount, l.line_total,
+    `SELECT l.id, p.product_name, v.size_label, v.color_name, v.unit_of_measure, l.quantity, l.unit_price, l.discount_amount, l.line_total,
             COALESCE(l.cgst_amount, 0) + COALESCE(l.sgst_amount, 0) + COALESCE(l.igst_amount, 0) AS tax
        FROM acct_sales_lines l JOIN acct_product_variants v ON v.id = l.variant_id JOIN acct_products p ON p.id = v.product_id
       WHERE l.legal_business_id = ? AND l.sale_id = ? ORDER BY l.id`,
@@ -49,6 +50,7 @@ export async function receiptFor(
       WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED' GROUP BY payment_method ORDER BY MIN(id)`,
     [businessId, saleId]
   );
+  const batchOf = estimate ? new Map<number, string>() : await saleLineBatches(db, businessId, saleId);
   const brand = await getBrand(businessId);
   const { address } = await branchAddress(businessId, s.branch_id, brand.place);
   const base = shopBaseUrl();
@@ -66,6 +68,7 @@ export async function receiptFor(
     lines: lines.map((l) => ({
       name: [l.product_name, l.size_label, l.color_name].filter(Boolean).join(" / "),
       qty: n(l.quantity), unit: String(l.unit_of_measure), rate: n(l.unit_price), discount: n(l.discount_amount), amount: n(l.line_total),
+      batch: batchOf.get(Number(l.id)) ?? null,
     })),
     subtotal: n(s.subtotal), discount: n(s.discount_amount), delivery: n(s.shipping_charge),
     tax: gst ? lines.reduce((t, l) => t + n(l.tax), 0) : 0, total,

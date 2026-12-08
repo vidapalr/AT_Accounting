@@ -629,7 +629,18 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - `src/lib/batches.ts`: moveIn / moveOut / moveBack / reverseIn / batchForLine. Used by: sale (and corrected sale), sale cancel, customer return, stock move out and receipt, goods receipt, received-purchase edit, opening stock. Everything else (counts, damages, supplier returns, free stock, return edits) still moves by item without a batch; the item total stays right.
 - Purchase and opening-stock forms in medicine/cosmetics divisions ask batch, expiry, MRP per line; the same item may appear twice as two batches. Items with batches need batch and expiry to save and to receive.
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
-- Not yet (phase B): batch-wise stock count, damage and supplier return of expired packs; batch on the thermal print and shared bill page; expiry alert on the home page.
+- Phase B (8 Dec) added these: see below.
+
+## Batch, expiry and MRP, phase B (8 Dec 2026; migration 125; tracker 3.17)
+
+- Stock > Expiring soon: each batch row has **Return to supplier** (opens the debit note for the purchase that brought the batch in, quantity filled, reason Other, note "Expired batch ...") and **Write off** (all, or a typed number; asks first). Shown by access (returns / supplier_returns, see and change). Opening-stock batches have no supplier, so only Write off.
+- Pure `allocateRemoval` (batches-core, tests): stock leaving that is not a sale may take expired batches; one chosen batch only, or preferred batches (the purchase's own) first, then expired, then nearest expiry, then no-batch stock; capped by the item total. `moveRemove` in batches.ts writes the rows.
+- `applyStockDamage` takes `batchId` and writes per batch for items with batches (also counts, WhatsApp damage reports, transfer shortages); cancelling a write-off (owner, Returns) puts the packs back into the same batches (`moveBack`), so an expired batch stays unsellable.
+- Supplier returns leave from the chosen batch, else the batches the purchase line brought in.
+- Count stock (file 125: `acct_stock_count_lines.batch_id` + `batch_key`, unique key uq_count_line_v2): items with batches get one row per batch at the place (and "No batch written" for older stock); shortages are written off from that batch, extra packs are added to that batch (`applyStockFind` batchId). Scanning such an item says to type into its batch row. Before file 125 the count works by item as before.
+- Batch and expiry print under the item on the 58 mm bill (`ReceiptData.lines[].batch`) and show on the shared bill page (/shop/bill).
+- Home: a notice when batches at the person's places have expired and are still in stock, or expire within 30 days, linking to Expiring soon (people who may open it only).
+- Edge cases: double press of Write off finds nothing left and says so; more than the batch holds is refused; a batch id from another item on the return form is ignored (normal batch order); old stock without batch is counted on its own row; before file 124 nothing changes.
 
 ## Branch tabs for people working in several branches (7 Dec 2026; no migration)
 

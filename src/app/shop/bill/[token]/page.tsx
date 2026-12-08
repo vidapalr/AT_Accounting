@@ -16,6 +16,7 @@ import { loadInvoiceGst } from "@/lib/gst/data";
 import { estimateTerms, termsForSale } from "@/lib/bill-terms";
 import { normalizePhone } from "@/lib/whatsapp/core";
 import { inr2 as inr } from "@/lib/format";
+import { saleLineBatches } from "@/lib/batches";
 
 
 export const metadata: Metadata = { title: "Your bill", robots: { index: false, follow: false } };
@@ -39,12 +40,14 @@ async function Content({ params }: { params: Promise<{ token: string }> }) {
   const isEstimate = !!h && Number(h.is_estimate) === 1 && h.status === "DRAFT";
   if (!h || (h.status !== "POSTED" && !isEstimate)) notFound();
   const [lines] = await db.execute<Row[]>(
-    `SELECT p.product_name, v.size_label, v.color_name, sl.quantity, v.unit_of_measure, sl.unit_price, sl.discount_amount, sl.line_total
+    `SELECT sl.id, p.product_name, v.size_label, v.color_name, sl.quantity, v.unit_of_measure, sl.unit_price, sl.discount_amount, sl.line_total
        FROM acct_sales_lines sl
        JOIN acct_product_variants v ON v.legal_business_id = sl.legal_business_id AND v.division_id = sl.division_id AND v.id = sl.variant_id
        JOIN acct_products p ON p.legal_business_id = v.legal_business_id AND p.division_id = v.division_id AND p.id = v.product_id
       WHERE sl.legal_business_id = ? AND sl.sale_id = ? ORDER BY sl.id`, [h.legal_business_id, h.id]
   );
+  // Medicines: batch and expiry of what was sold (tracker 3.17).
+  const batchOf = isEstimate ? new Map<number, string>() : await saleLineBatches(db, Number(h.legal_business_id), Number(h.id));
   const [paid] = await db.execute<Row[]>(
     `SELECT COALESCE(SUM(amount), 0) AS paid FROM acct_sales_payments WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED'`,
     [h.legal_business_id, h.id]
@@ -85,6 +88,7 @@ async function Content({ params }: { params: Promise<{ token: string }> }) {
           {lines.map((l, i) => (
             <tr key={i}>
               <td style={cell}>{String(l.product_name)}{[l.size_label, l.color_name].filter(Boolean).length ? ` (${[l.size_label, l.color_name].filter(Boolean).join(", ")})` : ""}
+                {batchOf.get(Number(l.id)) ? <><br /><span className={styles.muted}>Batch {batchOf.get(Number(l.id))}</span></> : null}
                 <br /><span className={styles.muted}>{inr(Number(l.unit_price))} each{Number(l.discount_amount) > 0 ? `, discount ${inr(Number(l.discount_amount))}` : ""}</span></td>
               <td style={right}>{Number(l.quantity)} {String(l.unit_of_measure ?? "")}</td>
               <td style={right}>{inr(Number(l.line_total))}</td>

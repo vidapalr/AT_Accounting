@@ -3,6 +3,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
 import { UserError } from "@/lib/stock-damage";
+import { moveIn } from "@/lib/batches";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -15,7 +16,7 @@ const qtyText = (milli: bigint) => `${milli / 1000n}.${String(milli % 1000n).pad
  */
 export async function applyStockFind(
   conn: PoolConnection,
-  input: { businessId: number; userId: number; locationId: number; variantId: number; date: string; remarks: string; qtyMilli: bigint }
+  input: { businessId: number; userId: number; locationId: number; variantId: number; date: string; remarks: string; qtyMilli: bigint; batchId?: number | null }
 ): Promise<{ id: number; totalCost: bigint }> {
   const { businessId, locationId, variantId, date, remarks, qtyMilli } = input;
   if (qtyMilli <= 0n) throw new UserError("Nothing extra to add.");
@@ -62,15 +63,13 @@ export async function applyStockFind(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [businessId, loc.division_id, loc.branch_id, locationId, variantId, date, qtyText(qtyMilli), unitCost, money(totalCost), remarks || null, input.userId]
   );
-  await conn.execute(
-    `INSERT INTO acct_stock_movements
-       (legal_business_id, division_id, location_id, variant_id, movement_date,
-        movement_type, source_type, source_id, source_line_id, quantity_change,
-        unit_cost, total_cost, remarks, created_by)
-     VALUES (?, ?, ?, ?, ?, 'ADJUSTMENT_IN', 'STOCK_FIND', ?, ?, ?, ?, ?, ?, ?)`,
-    [businessId, loc.division_id, locationId, variantId, date, header.insertId, header.insertId,
-     qtyText(qtyMilli), unitCost, money(totalCost), `Stock found${remarks ? `: ${remarks}` : ""}`.slice(0, 500), input.userId]
-  );
+  // Extra packs counted in a batch go into that batch (tracker 3.17); otherwise one row, as before.
+  await moveIn(conn, {
+    businessId, divisionId: Number(loc.division_id), locationId, variantId, date,
+    movementType: "ADJUSTMENT_IN", sourceType: "STOCK_FIND", sourceId: header.insertId, sourceLineId: header.insertId,
+    qtyMilli, unitCost, totalPaise: totalCost,
+    remarks: `Stock found${remarks ? `: ${remarks}` : ""}`.slice(0, 500), userId: input.userId,
+  }, input.batchId ?? null);
   await conn.execute(
     `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
      VALUES (?, ?, 'STOCK_FIND_RECORDED', 'STOCK_FIND', ?, ?)`,

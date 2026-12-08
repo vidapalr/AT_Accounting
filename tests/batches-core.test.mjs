@@ -59,3 +59,30 @@ test("expiry bands", () => {
   assert.equal(expiryBand("2028-01-01", T), "LATER");
   assert.equal(expiryBand(null, T), "NONE");
 });
+
+import { allocateRemoval } from "../src/lib/batches-core.ts";
+
+test("removal: one named batch only, and never more than it holds", () => {
+  const b = [B(1, "2026-11-30", 4), B(2, "2027-06-30", 9)];
+  const a = allocateRemoval(b, 6000n, { onlyBatchId: 1 });
+  assert.deepEqual(a.parts.map((p) => [p.batchId, p.qtyMilli]), [[1, 4000n]]);
+  assert.equal(a.shortMilli, 2000n);
+  assert.equal(allocateRemoval(b, 1000n, { onlyBatchId: 7 }).shortMilli, 1000n);
+});
+
+test("removal: expired goes first (it may leave, unlike a sale), no-batch stock last", () => {
+  const a = allocateRemoval([B(null, null, 5), B(2, "2027-06-30", 3), B(1, "2026-10-31", 2)], 6000n);
+  assert.deepEqual(a.parts.map((p) => [p.batchId, p.qtyMilli]), [[1, 2000n], [2, 3000n], [null, 1000n]]);
+  assert.equal(a.shortMilli, 0n);
+});
+
+test("removal: preferred batches (from the purchase) before others", () => {
+  const a = allocateRemoval([B(1, "2026-10-31", 2), B(2, "2027-06-30", 3)], 3000n, { prefer: [2] });
+  assert.deepEqual(a.parts.map((p) => [p.batchId, p.qtyMilli]), [[2, 3000n]]);
+});
+
+test("removal: a minus elsewhere caps the total; an empty place gives nothing", () => {
+  const a = allocateRemoval([B(1, "2027-01-31", 5), B(null, null, -2)], 5000n);
+  assert.equal(a.shortMilli, 2000n);
+  assert.deepEqual(allocateRemoval([], 1000n), { parts: [], shortMilli: 1000n });
+});

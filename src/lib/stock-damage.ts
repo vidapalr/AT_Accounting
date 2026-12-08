@@ -2,6 +2,7 @@ import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
+import { BatchError, moveRemove } from "@/lib/batches";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -24,6 +25,8 @@ export async function applyStockDamage(
     reason: "DAMAGED" | "LOST" | "OTHER";
     remarks: string;
     qtyMilli: bigint;
+    /** A batch chosen on the Expiring soon page; otherwise batches are chosen expired-first (items with batches). */
+    batchId?: number | null;
   }
 ): Promise<{ qtyMilli: bigint; totalCost: bigint; id: number }> {
   const { businessId, locationId, variantId, date, reason, remarks, qtyMilli } = input;
@@ -71,18 +74,17 @@ export async function applyStockDamage(
       qtyText(qtyMilli), unitCost, money(totalCost), reason, remarks || null, user.id,
     ]
   );
-  await conn.execute(
-    `INSERT INTO acct_stock_movements
-       (legal_business_id, division_id, location_id, variant_id, movement_date,
-        movement_type, source_type, source_id, source_line_id, quantity_change,
-        unit_cost, total_cost, remarks, created_by)
-     VALUES (?, ?, ?, ?, ?, 'ADJUSTMENT_OUT', 'STOCK_DAMAGE', ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      businessId, loc.division_id, locationId, variantId, date, header.insertId, header.insertId,
-      `-${qtyText(qtyMilli)}`, unitCost, money(totalCost),
-      `Stock ${reason.toLowerCase()}${remarks ? `: ${remarks}` : ""}`.slice(0, 500), user.id,
-    ]
-  );
+  try {
+    await moveRemove(conn, {
+      businessId, divisionId: Number(loc.division_id), locationId, variantId, date,
+      movementType: "ADJUSTMENT_OUT", sourceType: "STOCK_DAMAGE", sourceId: header.insertId, sourceLineId: header.insertId,
+      qtyMilli, unitCost, totalPaise: totalCost,
+      remarks: `Stock ${reason.toLowerCase()}${remarks ? `: ${remarks}` : ""}`.slice(0, 500), userId: user.id,
+    }, input.batchId != null ? { onlyBatchId: input.batchId } : {});
+  } catch (e) {
+    if (e instanceof BatchError) throw new UserError(e.detail);
+    throw e;
+  }
   await conn.execute(
     `INSERT INTO acct_audit_events
        (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
