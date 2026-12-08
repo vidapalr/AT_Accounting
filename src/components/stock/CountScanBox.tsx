@@ -17,6 +17,10 @@ export default function CountScanBox({ codes }: { codes: Record<string, { id: nu
     if (!code) return;
     const hit = codes[code];
     const box = hit ? (document.querySelector(`input[name="counted_${hit.id}"]`) as HTMLInputElement | null) : null;
+    if (hit && !box && document.querySelector(`input[data-item="${hit.id}"]`)) {
+      setNote(`${hit.name} is counted by batch: type the number in the row of its batch.`);
+      return;
+    }
     if (!hit || !box) { setNote(`No item with code ${code} in this list. Search for it above, then scan again.`); return; }
     const now = (Number(box.value) || 0) + 1;
     box.value = String(now);

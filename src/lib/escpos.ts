@@ -180,7 +180,7 @@ export function encode(steps: Step[], qr?: (data: string) => QrMatrix): Uint8Arr
 export type ReceiptData = {
   group: string; shop: string; address: string; phone: string; gstin: string | null;
   title: string; billNo: string; date: string; customer: string | null; customerPhone: string | null; soldBy?: string | null;
-  lines: Array<{ name: string; qty: number; unit: string; rate: number; discount: number; amount: number }>;
+  lines: Array<{ name: string; qty: number; unit: string; rate: number; discount: number; amount: number; batch?: string | null }>;
   subtotal: number; discount: number; delivery: number; tax: number; total: number;
   payments: Array<{ how: string; amount: number }>; paid: number; due: number;
   terms: string; link: string | null;
@@ -203,6 +203,7 @@ export function receiptSteps(r: ReceiptData): Step[] {
   steps.push({ t: "rule" }, { t: "pair", left: "Item", right: "Amount", bold: true }, { t: "rule" });
   for (const l of r.lines) {
     steps.push({ t: "text", s: l.name });
+    if (l.batch) steps.push({ t: "text", s: `Batch ${l.batch}` });
     const qty = Number.isInteger(l.qty) ? String(l.qty) : l.qty.toFixed(3).replace(/0+$/, "");
     steps.push({ t: "pair", left: `  ${qty} x ${money(l.rate)}`, right: money(l.amount + l.discount) });
     if (l.discount > 0) steps.push({ t: "pair", left: "  Discount", right: `-${money(l.discount)}` });

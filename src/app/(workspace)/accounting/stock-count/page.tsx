@@ -21,7 +21,8 @@ type Row = RowDataPacket & Record<string, string | number | null>;
 
 const qty = (v: string | number | null) => String(Number(v ?? 0));
 const itemName = (r: Row) =>
-  [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" · ");
+  [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" · ") +
+  (r.batch_no ? ` · batch ${r.batch_no}${r.exp ? ` exp ${r.exp}` : ""}` : "");
 
 async function StockCountContent({ searchParams }: Props) {
   const user = await requireAccess("stock_count");
@@ -54,17 +55,21 @@ async function StockCountContent({ searchParams }: Props) {
     );
     count = c[0];
     if (count) {
-      const [l] = await db.execute<Row[]>(
+      const lineSql = (withBatch: boolean) =>
         `SELECT l.id, l.books_qty, l.counted_qty, l.difference, l.written_off, l.found,
                 v.sku, v.size_label, v.color_name, p.product_name
+                ${withBatch ? ", b.batch_no, DATE_FORMAT(b.expiry_date, '%m/%Y') AS exp" : ""}
            FROM acct_stock_count_lines l
            JOIN acct_product_variants v ON v.id = l.variant_id AND v.legal_business_id = l.legal_business_id
            JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
+           ${withBatch ? "LEFT JOIN acct_stock_batches b ON b.id = l.batch_id AND b.legal_business_id = l.legal_business_id" : ""}
           WHERE l.legal_business_id = ? AND l.count_id = ?
-          ORDER BY (l.difference = 0), p.product_name, v.sku`,
-        [businessId, viewId]
-      );
-      lines = l;
+          ORDER BY (l.difference = 0), p.product_name, v.sku${withBatch ? ", b.expiry_date" : ""}`;
+      try {
+        [lines] = await db.execute<Row[]>(lineSql(true), [businessId, viewId]);
+      } catch {
+        [lines] = await db.execute<Row[]>(lineSql(false), [businessId, viewId]); // file 125 not run yet
+      }
     }
   }
 
@@ -85,6 +90,36 @@ async function StockCountContent({ searchParams }: Props) {
       search ? [businessId, place.id, businessId, like, like, search] : [businessId, place.id, businessId]
     );
     items = rows;
+  }
+
+  // Items with batch and expiry are counted per batch once file 125 is run (tracker 3.17).
+  const batchRows = new Map<number, Row[]>();
+  if (items.length > 0) {
+    try {
+      const [ready] = await db.execute<Row[]>(
+        `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_stock_count_lines' AND COLUMN_NAME = 'batch_id'`
+      );
+      if (ready.length > 0) {
+        const ids = items.map((i) => Number(i.id));
+        const [rows] = await db.execute<Row[]>(
+          `SELECT m.variant_id, COALESCE(m.batch_id, 0) AS batch_id, b.batch_no, DATE_FORMAT(b.expiry_date, '%m/%Y') AS exp,
+                  b.expiry_date <= CURDATE() AS expired, CAST(SUM(m.quantity_change) AS CHAR) AS qty
+             FROM acct_stock_movements m
+             JOIN acct_product_variants v ON v.id = m.variant_id AND v.legal_business_id = m.legal_business_id AND v.track_batches = 1
+             LEFT JOIN acct_stock_batches b ON b.id = m.batch_id AND b.legal_business_id = m.legal_business_id
+            WHERE m.legal_business_id = ? AND m.location_id = ? AND m.variant_id IN (${ids.map(() => "?").join(",")})
+            GROUP BY m.variant_id, COALESCE(m.batch_id, 0), b.batch_no, b.expiry_date
+           HAVING SUM(m.quantity_change) <> 0
+            ORDER BY b.expiry_date IS NULL, b.expiry_date`,
+          [businessId, place!.id, ...ids]
+        );
+        for (const r of rows) {
+          const list = batchRows.get(Number(r.variant_id)) ?? [];
+          list.push(r);
+          batchRows.set(Number(r.variant_id), list);
+        }
+      }
+    } catch { /* file 124 not run: count by item */ }
   }
 
   const [recent] = await db.execute<Row[]>(
@@ -248,15 +283,38 @@ async function StockCountContent({ searchParams }: Props) {
           <table style={{ borderCollapse: "collapse", width: "100%" }}>
             <thead><tr><th style={cell}>Item</th><th style={cell}>Books say</th><th style={cell}>You counted</th></tr></thead>
             <tbody>
-              {items.map((i) => (
-                <tr key={String(i.id)}>
-                  <td style={cell}>{itemName(i)} <span style={{ color: "#64748b" }}>({i.sku})</span></td>
-                  <td style={cell}>{qty(i.qty)}</td>
-                  <td style={cell}>
-                    <input name={`counted_${i.id}`} inputMode="decimal" style={{ ...field, width: 100 }} aria-label={`Counted ${i.sku}`} />
-                  </td>
-                </tr>
-              ))}
+              {items.flatMap((i) => {
+                const batches = batchRows.get(Number(i.id));
+                if (!batches || batches.length === 0) {
+                  return [(
+                    <tr key={String(i.id)}>
+                      <td style={cell}>{itemName(i)} <span style={{ color: "#64748b" }}>({i.sku})</span></td>
+                      <td style={cell}>{qty(i.qty)}</td>
+                      <td style={cell}>
+                        <input name={`counted_${i.id}`} inputMode="decimal" style={{ ...field, width: 100 }} aria-label={`Counted ${i.sku}`} />
+                      </td>
+                    </tr>
+                  )];
+                }
+                return [
+                  <tr key={String(i.id)}>
+                    <td style={cell} colSpan={3}><strong>{itemName(i)}</strong> <span style={{ color: "#64748b" }}>({i.sku}) · count each batch</span></td>
+                  </tr>,
+                  ...batches.map((b) => (
+                    <tr key={`${i.id}-${b.batch_id}`}>
+                      <td style={{ ...cell, paddingLeft: 28 }}>
+                        {Number(b.batch_id) === 0 ? "No batch written" : `Batch ${b.batch_no}${b.exp ? ` · exp ${b.exp}` : ""}`}
+                        {Number(b.expired) === 1 && <span style={{ color: "#b91c1c" }}> · expired</span>}
+                      </td>
+                      <td style={cell}>{qty(b.qty)}</td>
+                      <td style={cell}>
+                        <input name={`countedb_${i.id}_${b.batch_id}`} data-item={String(i.id)} inputMode="decimal" style={{ ...field, width: 100 }}
+                          aria-label={`Counted ${i.sku} batch ${b.batch_no ?? "none"}`} />
+                      </td>
+                    </tr>
+                  )),
+                ];
+              })}
               {items.length === 0 && <tr><td style={cell} colSpan={3}>No items have ever been stocked here.</td></tr>}
             </tbody>
           </table>

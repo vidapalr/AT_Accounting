@@ -8,6 +8,8 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { todayInIndia } from "@/lib/reports/money";
+import { moveBack } from "@/lib/batches";
+import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
 
 const PAGE = "/accounting/returns";
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -48,18 +50,13 @@ export async function cancelWriteOffAction(formData: FormData) {
         : "The write-off could not be taken out of the books. Nothing was changed.");
     }
     await conn.execute(`UPDATE acct_stock_damages SET status = 'VOID' WHERE id = ?`, [id]);
-    await conn.execute(
-      `INSERT INTO acct_stock_movements
-         (legal_business_id, division_id, location_id, variant_id, movement_date,
-          movement_type, source_type, source_id, source_line_id, quantity_change,
-          unit_cost, total_cost, remarks, created_by)
-       VALUES (?, ?, ?, ?, ?, 'ADJUSTMENT_IN', 'STOCK_DAMAGE_CANCEL', ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        businessId, w.division_id, w.location_id, w.variant_id, todayInIndia(), id, id,
-        String(w.quantity), String(w.unit_cost), String(w.total_cost),
-        `Write-off ${id} cancelled`, user.id,
-      ]
-    );
+    // Back into the same batches it left from, so an expired batch stays expired and is not sold by mistake.
+    await moveBack(conn, {
+      businessId, divisionId: Number(w.division_id), locationId: Number(w.location_id), variantId: Number(w.variant_id),
+      date: todayInIndia(), movementType: "ADJUSTMENT_IN", sourceType: "STOCK_DAMAGE_CANCEL", sourceId: id, sourceLineId: id,
+      qtyMilli: parseQtyMilli(String(w.quantity)), unitCost: String(w.unit_cost), totalPaise: parsePaise(String(w.total_cost)),
+      remarks: `Write-off ${id} cancelled`, userId: user.id,
+    }, { sourceType: "STOCK_DAMAGE", sourceId: id, sourceLineId: id, movementType: "ADJUSTMENT_OUT" });
     // If it came from a stock count, mark that line as no longer written off.
     await conn.execute(
       `UPDATE acct_stock_count_lines SET written_off = 0, damage_id = NULL WHERE damage_id = ? AND legal_business_id = ?`,

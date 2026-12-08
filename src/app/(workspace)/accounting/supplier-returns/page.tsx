@@ -10,7 +10,7 @@ import { cell, box, field } from "@/lib/ui/styles";
 import { todayInIndia as today } from "@/lib/format";
 
 type Props = {
-  searchParams: Promise<{ purchase?: string; location?: string; saved?: string; error?: string }>;
+  searchParams: Promise<{ purchase?: string; location?: string; batch?: string; saved?: string; error?: string }>;
 };
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -32,6 +32,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
   const query = await searchParams;
   const purchaseId = Number(query.purchase);
   const wantedLocation = Number(query.location);
+  const batchId = Number(query.batch);
 
   const [bills] = await db.execute<Row[]>(
     `SELECT h.id, h.purchase_no, s.supplier_name,
@@ -54,6 +55,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
   let bill: Row | undefined;
   let lines: Row[] = [];
   let sendFromId = 0;
+  let batch: Row | undefined;
   if (Number.isInteger(purchaseId) && purchaseId > 0) {
     const [rows] = await db.execute<Row[]>(
       `SELECT h.id, h.purchase_no, s.supplier_name, h.supplier_invoice_no, w.location_name,
@@ -69,7 +71,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
     if (bill) {
       sendFromId = places.some((p) => Number(p.id) === wantedLocation) ? wantedLocation : Number(bill.receiving_location_id);
       const [lineRows] = await db.execute<Row[]>(
-        `SELECT l.id, p.product_name, v.sku, v.size_label, v.color_name, l.quantity, l.unit_cost,
+        `SELECT l.id, l.variant_id, p.product_name, v.sku, v.size_label, v.color_name, l.quantity, l.unit_cost,
                 COALESCE((
                   SELECT SUM(rl.quantity) FROM acct_supplier_return_lines rl
                   JOIN acct_supplier_returns r ON r.id = rl.return_id
@@ -89,8 +91,28 @@ async function SupplierReturnsContent({ searchParams }: Props) {
         [sendFromId, purchaseId, businessId]
       );
       lines = lineRows;
+      // Came from Stock > Expiring soon with one batch: fill in that batch's packs on its line.
+      if (Number.isInteger(batchId) && batchId > 0) {
+        try {
+          const [b] = await db.execute<Row[]>(
+            `SELECT b.id, b.batch_no, b.variant_id, DATE_FORMAT(b.expiry_date, '%m/%Y') AS exp,
+                    CAST(COALESCE((SELECT SUM(m.quantity_change) FROM acct_stock_movements m
+                      WHERE m.legal_business_id = b.legal_business_id AND m.location_id = ? AND m.batch_id = b.id), 0) AS CHAR) AS qty
+               FROM acct_stock_batches b WHERE b.id = ? AND b.legal_business_id = ?`,
+            [sendFromId, batchId, businessId]
+          );
+          batch = b[0];
+        } catch { batch = undefined; /* file 124 not run */ }
+      }
     }
   }
+  const batchLine = batch ? lines.find((l) => Number(l.variant_id) === Number(batch!.variant_id)) : undefined;
+  const batchFill = (l: Row) => {
+    if (!batch || l !== batchLine) return undefined;
+    const left = Number(l.quantity) - Number(l.returned);
+    const n = Math.min(left, Number(batch.qty));
+    return n > 0 ? String(n) : undefined;
+  };
 
   const [recent] = await db.execute<Row[]>(
     `SELECT r.id, r.return_no, DATE_FORMAT(r.return_date, '%d %b %Y') AS d, s.supplier_name,
@@ -147,6 +169,15 @@ async function SupplierReturnsContent({ searchParams }: Props) {
           <form action={createSupplierReturnAction}>
             <input type="hidden" name="purchase_id" value={String(bill.id)} />
             <input type="hidden" name="location_id" value={String(sendFromId)} />
+            {batch && batchLine && (
+              <>
+                <input type="hidden" name="batch_id" value={String(batch.id)} />
+                <p style={{ background: "#fef9c3", padding: 10, borderRadius: 8 }}>
+                  Sending back batch <strong>{batch.batch_no}</strong>{batch.exp ? ` (expiry ${batch.exp})` : ""}: {Number(batch.qty)} at this place.
+                  The quantity is filled in below; change it if fewer packs go back.
+                </p>
+              </>
+            )}
             <p style={{ color: "#64748b" }}>
               Sending back from: <strong>{places.find((p) => Number(p.id) === sendFromId)?.location_name ?? "—"}</strong>.
               Goods moved to a shop? Change &ldquo;Goods are now at&rdquo; above and press Show items.
@@ -172,7 +203,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
                       <td style={cell}>{String(l.in_stock)}</td>
                       <td style={cell}>{inr(l.unit_cost)}</td>
                       <td style={cell}>
-                        <input name={`qty_${l.id}`} inputMode="decimal" placeholder="0" style={{ ...field, width: 90 }} />
+                        <input name={`qty_${l.id}`} inputMode="decimal" placeholder="0" defaultValue={batchFill(l)} style={{ ...field, width: 90 }} />
                       </td>
                     </tr>
                   ))}
@@ -183,7 +214,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
             <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "end", marginTop: 16 }}>
               <label>Date<br /><input type="date" name="return_date" defaultValue={today()} max={today()} required style={field} /></label>
               <label>Why<br />
-                <select name="reason" required defaultValue="" style={field}>
+                <select name="reason" required defaultValue={batch && batchLine ? "OTHER" : ""} style={field}>
                   <option value="" disabled>Choose…</option>
                   {Object.entries(REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
@@ -199,7 +230,7 @@ async function SupplierReturnsContent({ searchParams }: Props) {
               </label>
             </div>
             <p>
-              <label>Note<br /><input name="remarks" maxLength={500} style={{ ...field, width: "100%", maxWidth: 560 }} /></label>
+              <label>Note<br /><input name="remarks" maxLength={500} defaultValue={batch && batchLine ? `Expired batch ${batch.batch_no}${batch.exp ? ` (${batch.exp})` : ""}` : undefined} style={{ ...field, width: "100%", maxWidth: 560 }} /></label>
             </p>
             <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16, padding: "12px 22px" }}>
               Save and make debit note
