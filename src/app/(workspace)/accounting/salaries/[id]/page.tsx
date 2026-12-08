@@ -31,6 +31,7 @@ import EmploymentPayFields from "@/components/EmploymentPayFields";
 import { ageAt } from "@/lib/payroll/engine";
 import { inr as inrP, parseRupees } from "@/lib/reports/money";
 import { todayInIndia } from "@/lib/format";
+import { monthWords } from "@/lib/payroll/payslip-message";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -66,6 +67,21 @@ async function Content({ params, searchParams }: Props) {
   const [paid] = await db.execute<RowDataPacket[]>(
     `SELECT salary_month, amount, advance_deducted, DATE_FORMAT(paid_on, '%d-%m-%Y') AS p
        FROM acct_salary_payments WHERE legal_business_id = ? AND employee_id = ? ORDER BY salary_month DESC LIMIT 24`,
+    [businessId, Number(id)]).catch(() => [[] as RowDataPacket[]]);
+
+  // Seats this person holds in the reporting structure (file 126); their manager then comes from there.
+  const [seatsHeld] = await db.execute<RowDataPacket[]>(
+    `SELECT p.position_code, p.title, p.unit_name, up.title AS up_title, p.responsibility FROM acct_positions p
+       LEFT JOIN acct_positions up ON up.id = p.reports_to_position_id AND up.legal_business_id = p.legal_business_id
+      WHERE p.legal_business_id = ? AND p.holder_employee_id = ? AND p.status = 'ACTIVE' ORDER BY p.sort_order, p.id`,
+    [businessId, Number(id)]).catch(() => [[] as RowDataPacket[]]);
+  const managerName = e.reports_to_employee_id ? colleagues.find((c) => Number(c.id) === Number(e.reports_to_employee_id)) : undefined;
+
+  // Payslips run for this person (Payroll), newest first: shown under Pay and CTC.
+  const [payslips] = await db.execute<RowDataPacket[]>(
+    `SELECT id, salary_month, status, paid_days, days_in_month, gross, net_pay,
+            emp_pf + emp_esi + emp_pt + emp_tds + advance_deducted AS taken_off, DATE_FORMAT(paid_on, '%d-%m-%Y') AS p
+       FROM acct_payslips WHERE legal_business_id = ? AND employee_id = ? ORDER BY salary_month DESC, id DESC LIMIT 36`,
     [businessId, Number(id)]).catch(() => [[] as RowDataPacket[]]);
 
   // Cost to company of the current salary, and (when asked) the salary that fits a yearly CTC.
@@ -232,7 +248,15 @@ async function Content({ params, searchParams }: Props) {
             <input type="hidden" name="employee_id" value={String(e.id)} />
             <label>Email (letters are emailed too when this is filled)<input name="email" type="email" defaultValue={String(e.email ?? "")} maxLength={150} style={field} /></label>
             <label>Department<input name="department" defaultValue={String(e.department ?? "")} maxLength={100} placeholder="e.g. Sales" style={field} /></label>
-            {"reports_to_employee_id" in e ? (
+            {seatsHeld.length > 0 ? (
+              <div style={{ gridColumn: "1 / -1", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 10 }}>
+                <strong>Position{seatsHeld.length > 1 ? "s" : ""}:</strong>{" "}
+                {seatsHeld.map((p) => `${p.title} (${p.position_code}, ${p.unit_name})${p.up_title ? `, reports to ${p.up_title}` : ""}`).join("; ")}.{" "}
+                Manager for requests: <strong>{managerName ? String(managerName.full_name) : "nobody (the owner decides)"}</strong>.{" "}
+                <Link href="/accounting/reporting">Change it in Reporting structure</Link>
+                <input type="hidden" name="reports_to" value={String(e.reports_to ?? "")} />
+              </div>
+            ) : "reports_to_employee_id" in e ? (
               <label>Manager (answers their requests)
                 <select name="manager_id" defaultValue={e.reports_to_employee_id === null ? "" : String(e.reports_to_employee_id)} style={field}>
                   <option value="">Nobody: the owner decides</option>
@@ -335,6 +359,32 @@ async function Content({ params, searchParams }: Props) {
             </form>
           </section>
           )}
+      <section style={box}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <h2 style={{ margin: 0 }}>Payslips</h2>
+          <Link className="btn-link" href="/accounting/payroll">Run payroll</Link>
+        </div>
+        {payslips.length === 0 ? <p style={{ color: "#64748b" }}>No payslip has been made for {String(e.full_name)} yet. Payslips are made on Payroll.</p> : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr>{["Month", "Days paid", "Gross", "Taken off", "Paid to the person", "Status", ""].map((h) => <th key={h} style={cell}>{h}</th>)}</tr></thead>
+              <tbody>
+                {payslips.map((s) => (
+                  <tr key={String(s.id)}>
+                    <td style={cell}>{monthWords(String(s.salary_month))}</td>
+                    <td style={cell}>{Number(s.paid_days)} of {Number(s.days_in_month)}</td>
+                    <td style={cell}>{inr(s.gross)}</td>
+                    <td style={cell}>{Number(s.taken_off) > 0 ? inr(s.taken_off) : "—"}</td>
+                    <td style={{ ...cell, fontWeight: 600 }}>{inr(s.net_pay)}</td>
+                    <td style={cell}>{s.status === "PAID" ? <Badge tone="ok">Paid{s.p ? ` ${s.p}` : ""}</Badge> : <Badge tone="wait">Not paid yet</Badge>}</td>
+                    <td style={cell}><Link className="btn-link" href={`/accounting/payroll/payslip/${s.id}`}>Open payslip</Link></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
       <section style={box}>
         <h2>Salary paid</h2>
         {paid.length === 0 ? <p>No salary paid yet.</p> : (
