@@ -125,6 +125,7 @@ export const NAVIGATION: NavSection[] = [
     module: "inventory",
     items: [
       { label: "Stock on hand", href: "/accounting/stock", hint: "What is in every warehouse and shop right now" },
+      { label: "Stock value", href: "/accounting/stock-value", hint: "Every item with its value: at cost, today's buying price, selling price; whole company or by place; print, Excel, email for the bank" },
       { label: "Move stock", href: "/accounting/stock-transfers", hint: "Send stock between warehouse and shops" },
       { label: "Print price stickers", href: "/accounting/products/stickers", hint: "Barcode stickers with price or secret code for items in stock" },
       { label: "Count stock", href: "/accounting/stock-count", hint: "Count what is on the shelf and compare with the books" },
