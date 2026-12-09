@@ -15,7 +15,6 @@ import {
 } from "@/lib/journal-posting-actions";
 
 import {
-  reversePostedJournalAction,
 } from "@/lib/journal-reversal-actions";
 import { getBrand } from "@/lib/brand";
 

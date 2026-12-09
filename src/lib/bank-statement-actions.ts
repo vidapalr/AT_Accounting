@@ -6,6 +6,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
+import { audit } from "@/lib/audit";
 import { readStatement } from "@/lib/bank-statement";
 import { runMatching } from "@/lib/bank-statement-data";
 
@@ -52,6 +53,7 @@ export async function importStatementAction(formData: FormData) {
     added += Number((r as { affectedRows?: number }).affectedRows ?? 0);
   }
   const matched = await runMatching(db, businessId, bank);
+  await audit(db, { businessId, userId: user.id, action: "BANK_STATEMENT_UPLOADED", subject: "BANK_ACCOUNT", subjectId: bank, details: { lines: parsed.lines.length, added, matched } });
   return done(bank, "saved",
     `${added} new line(s) added${parsed.lines.length - added > 0 ? `, ${parsed.lines.length - added} already uploaded before` : ""}. ${matched} matched with your books.${parsed.skipped ? ` ${parsed.skipped} row(s) skipped.` : ""}`);
 }
@@ -70,19 +72,26 @@ export async function ignoreLineAction(formData: FormData) {
   const undo = String(formData.get("undo") ?? "") === "1";
   const note = String(formData.get("note") ?? "").trim().slice(0, 300);
   if (!undo && !note) return done(bank, "error", "Write a short reason for ignoring this line.");
-  await db.execute(
+  const [r] = await db.execute(
     `UPDATE acct_bank_statement_lines SET status = ?, note = ? WHERE legal_business_id = ? AND id = ? AND status <> 'MATCHED'`,
     [undo ? "UNMATCHED" : "IGNORED", undo ? null : note, user.legal_business_id, id]
   );
+  if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) {
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: undo ? "BANK_LINE_PUT_BACK" : "BANK_LINE_IGNORED", subject: "BANK_STATEMENT_LINE", subjectId: id, details: { reason: note || null } });
+  }
   return done(bank, "saved", undo ? "Line put back." : "Line ignored.");
 }
 
 export async function unmatchLineAction(formData: FormData) {
   const user = await requireGroupOwner();
   const bank = Number(formData.get("bank_account_id"));
+  const lineId = Number(formData.get("line_id"));
+  const [was] = await db.execute<import("mysql2").RowDataPacket[]>(
+    `SELECT journal_line_id FROM acct_bank_statement_lines WHERE legal_business_id = ? AND id = ? AND status = 'MATCHED'`, [user.legal_business_id, lineId]);
   await db.execute(
     `UPDATE acct_bank_statement_lines SET status = 'UNMATCHED', journal_line_id = NULL WHERE legal_business_id = ? AND id = ? AND status = 'MATCHED'`,
-    [user.legal_business_id, Number(formData.get("line_id"))]
+    [user.legal_business_id, lineId]
   );
+  if (was[0]) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "BANK_MATCH_REMOVED", subject: "BANK_STATEMENT_LINE", subjectId: lineId, details: { journal_line: Number(was[0].journal_line_id) } });
   return done(bank, "saved", "Match removed.");
 }

@@ -1,5 +1,7 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -54,13 +56,22 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
       );
       const ok = new Set(valid.map((r) => Number(r.id)));
       const showOk = shown.filter((id) => ok.has(id));
+      const tickOk = ticked.filter((id) => ok.has(id));
       if (showOk.length) {
+        // Record ticks taken off and put on (the reconciliation is evidence; who ticked what must not vanish).
+        const [had] = await conn.query<RowDataPacket[]>(
+          `SELECT journal_line_id FROM acct_bank_reconcile_ticks WHERE legal_business_id = ? AND bank_account_id = ? AND journal_line_id IN (?)`,
+          [businessId, bankId, showOk]);
+        const before = new Set(had.map((h) => Number(h.journal_line_id)));
+        const after = new Set(tickOk);
+        const off = [...before].filter((id) => !after.has(id));
+        const on = tickOk.filter((id) => !before.has(id));
+        if (off.length || on.length) await audit(conn, { businessId, userId: user.id, action: "BANK_TICKS_CHANGED", subject: "BANK_ACCOUNT", subjectId: bankId, details: { ticked: on, unticked: off } });
         await conn.query(
           `DELETE FROM acct_bank_reconcile_ticks WHERE legal_business_id = ? AND bank_account_id = ? AND journal_line_id IN (${showOk.map(() => "?").join(",")})`,
           [businessId, bankId, ...showOk]
         );
       }
-      const tickOk = ticked.filter((id) => ok.has(id));
       if (tickOk.length) {
         await conn.query(
           `INSERT INTO acct_bank_reconcile_ticks (legal_business_id, bank_account_id, journal_line_id, ticked_by) VALUES ${tickOk.map(() => "(?, ?, ?, ?)").join(",")}`,

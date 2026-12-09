@@ -20,7 +20,6 @@ const MAX_MONEY = 999999999999999999n;
 /** Purchase line value without input credit, in paise. */
 const netPaise = (l: { line_amount: string; credit_paise: number | string }) => toPaise(l.line_amount) - BigInt(String(l.credit_paise));
 const qtyMilliOf = (q: string) => BigInt(Math.round(Number(q) * 1000));
-const paiseText = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
 
 function positiveId(value: FormDataEntryValue | null) {
   if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) {

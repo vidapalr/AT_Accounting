@@ -1,5 +1,7 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+
 import { locationInScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -52,6 +54,7 @@ export async function toggleReporterAction(formData: FormData) {
       WHERE id = ? AND legal_business_id = ?`,
     [id, user.legal_business_id]
   );
+  await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "STOCK_REPORTER_SWITCHED", subject: "STOCK_REPORTER", subjectId: id });
   revalidatePath(PAGE);
   go("result=reporter-updated");
 }

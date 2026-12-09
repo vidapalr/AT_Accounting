@@ -145,7 +145,6 @@ async function AgreementDetailsContent({
     user.legal_business_id,
     agreement.id
   );
-  const latest = versions[0];
   const original = versions[versions.length - 1];
   const pending = versions.some(
     (v) => v.amendment_status === "PENDING"

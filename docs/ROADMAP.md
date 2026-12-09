@@ -631,6 +631,17 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Phase B (8 Dec) added these: see below.
 
+## ISO review of the whole code (9 Dec 2026; no migration)
+
+- Owner: review all code for ISO practice before new work. Mapping and gaps written in `docs/ISO_9001.md`; change checklist now asks for change-log rows, no hard deletes, versioned documents, lint without warnings, `npm audit`.
+- Checked and fine: every workspace page, server action and private API route checks the role (scripted scan, no gaps); queries scoped by company (lead updates now also filter by company); migrations safe to run twice; bcrypt passwords, two-step login, attempt limits, 8-hour sessions, secure cookies; no secrets in git; `npm audit` clean.
+- Fixed: shared `audit()` (`src/lib/audit.ts`, pure `changedFields` in `audit-core.ts`, tests). `saveBusinessSettings` logs every changed setting with old/new (secrets masked) and the shop WhatsApp number now goes through it. Change-log rows with old and new values added for attendance by hand and weekly off, bill terms, budgets, selling prices, shop prices, quantity prices, staff targets, bank ticks, bank statement upload / ignore / match removed, GST settings / product GST / garment rule / GST payment and cancel, tax challan cancel, tax paper removal, loans, loan certificates, party PAN, customer edits, piece tracking, piece back in stock, stock reporter switch, staff paper removal, Aadhaar last 4, letter template save and reset (earlier wording kept = document versions). Sign-ins logged (who, address, device).
+- Fixed: removing a staff paper no longer deletes the file (kept for records). GST payment, tax challan and tax paper cancels only count once.
+- Fixed: Change history showed no details (the database returns the record already read); now short words plus "Full record".
+- Fixed: security headers (no framing by other sites, nosniff, referrer policy, HSTS in production, camera/microphone/location refused) and noindex on every private area (next.config.ts).
+- Tidied: 20 lint warnings (unused code); stock transfer form now warns when the quantity is more than the stock at the source.
+- Not changed, by design: new records keep who made them on the record itself (created_by), so creations are not logged twice.
+
 ## Stock value list (9 Dec 2026; no migration)
 
 - Owner: one page with every item and its price/value, whole company as one stock for the bank, a second value with 10% added (editable), and print/email asking which value. Decision: the bank copy is always at cost (a raised figure given to the bank as stock value would be a false statement to the lender); the marked-up figure stays available, labelled "Cost + X% (not the stock value)", for planning or partners.

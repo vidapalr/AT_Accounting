@@ -490,7 +490,7 @@ export async function reversePostedJournalAction(
       await conn.rollback();
       reversalId = null;
     }
-  } catch (error) {
+  } catch {
     await conn.rollback().catch(() => {});
     console.error("Journal reversal failed");
     outcome = "failed";

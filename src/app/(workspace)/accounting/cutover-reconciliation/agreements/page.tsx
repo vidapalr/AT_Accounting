@@ -53,20 +53,6 @@ interface Opening extends RowDataPacket {
   opening_amount: string;
 }
 
-function validDate(s: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    return false;
-  }
-
-  const [y, m, d] = s.split("-").map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-
-  return (
-    date.getUTCFullYear() === y &&
-    date.getUTCMonth() + 1 === m &&
-    date.getUTCDate() === d
-  );
-}
 
 function toPaise(value: string): bigint {
   if (!/^-?\d+(?:\.\d{1,2})?$/.test(value)) {

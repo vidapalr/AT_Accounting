@@ -34,12 +34,6 @@ type InvoiceRow = RowDataPacket & {
 type Tab = "invoices" | "estimates";
 type Props = { searchParams: Promise<{ tab?: string; q?: string }> };
 
-type TotalsRow = RowDataPacket & {
-  total_sales: string;
-  total_paid: string;
-  total_pending: string;
-};
-
 function inr(value: string | number): string {
   return Number(value).toLocaleString("en-IN", {
     minimumFractionDigits: 2,

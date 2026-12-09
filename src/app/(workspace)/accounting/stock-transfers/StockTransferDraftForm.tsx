@@ -321,7 +321,10 @@ export default function StockTransferDraftForm({
                         updateLine(index, "quantity", event.target.value)
                       }
                       className={styles.control}
+                      aria-invalid={qtyTooHigh || undefined}
+                      style={qtyTooHigh ? { borderColor: "#dc2626" } : undefined}
                     />
+                    {qtyTooHigh && <div role="alert" style={{ color: "#b91c1c", fontSize: 13 }}>More than the {selectedAvailable.toLocaleString("en-IN", { maximumFractionDigits: 3 })} in stock here.</div>}
                   </td>
                   <td>
                     <input

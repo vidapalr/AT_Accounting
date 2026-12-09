@@ -31,12 +31,6 @@ interface Supplier extends RowDataPacket {
   supplier_name: string;
 }
 
-interface Location extends RowDataPacket {
-  id: number;
-  location_code: string;
-  location_name: string;
-}
-
 interface SKU extends RowDataPacket {
   id: number;
   sku: string;

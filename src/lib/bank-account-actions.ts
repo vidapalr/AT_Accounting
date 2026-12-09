@@ -226,7 +226,7 @@ export async function createBankAccountAction(
     if (outcome !== "created") {
       await connection.rollback();
     }
-  } catch (error) {
+  } catch {
     await connection.rollback().catch(() => {});
     // Never log the submitted FormData.
     console.error(

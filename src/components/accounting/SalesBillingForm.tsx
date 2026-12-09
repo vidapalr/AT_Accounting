@@ -157,13 +157,6 @@ type Props = {
   soldByDefault?: string;
 };
 
-const inputStyle: React.CSSProperties = {
-  padding: 9,
-  border: "1px solid #cbd5e1",
-  borderRadius: 6,
-  width: "100%",
-};
-
 function amount(n: number): string {
   return Number.isFinite(n)
     ? n.toLocaleString("en-IN", {

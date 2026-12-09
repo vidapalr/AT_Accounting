@@ -7,6 +7,8 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
 import { DAY_STATUSES } from "@/lib/attendance";
+import { audit } from "@/lib/audit";
+import type { RowDataPacket } from "mysql2";
 
 const PAGE = "/accounting/attendance";
 const text = (f: FormData, n: string) => String(f.get(n) ?? "").trim();
@@ -28,6 +30,10 @@ export async function markAttendanceAction(form: FormData): Promise<void> {
   const time = (t: string) => (/^\d{2}:\d{2}$/.test(t) ? `${t}:00` : null);
   if ((inTime && !time(inTime)) || (outTime && !time(outTime))) go({ ...back, error: "Times look like 10:00." });
   try {
+    // Hand changes to attendance feed salary: keep what it was before (ISO records).
+    const [was] = await db.execute<RowDataPacket[]>(
+      `SELECT status, TIME_FORMAT(in_time, '%H:%i') AS in_time, TIME_FORMAT(out_time, '%H:%i') AS out_time, source FROM acct_attendance
+        WHERE legal_business_id = ? AND employee_id = ? AND work_date = ?`, [user.legal_business_id, employeeId, date]);
     if (status === "CLEAR") {
       await db.execute(`DELETE FROM acct_attendance WHERE legal_business_id = ? AND employee_id = ? AND work_date = ?`, [user.legal_business_id, employeeId, date]);
     } else {
@@ -39,6 +45,8 @@ export async function markAttendanceAction(form: FormData): Promise<void> {
         [user.legal_business_id, employeeId, date, time(inTime), time(outTime), status, text(form, "note").slice(0, 200) || null, user.id]
       );
     }
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: status === "CLEAR" ? "ATTENDANCE_CLEARED" : "ATTENDANCE_MARKED",
+      subject: "EMPLOYEE", subjectId: employeeId, details: { date, before: was[0] ?? null, after: status === "CLEAR" ? null : { status, in_time: inTime || null, out_time: outTime || null } } });
   } catch (error) {
     if (isMissingTable(error)) go({ ...back, error: "Run migration 091 in phpMyAdmin first." });
     throw error;
@@ -70,6 +78,7 @@ export async function markWeeklyOffAction(form: FormData): Promise<void> {
     if (isMissingTable(error)) go({ month, error: "Run migration 091 in phpMyAdmin first." });
     throw error;
   }
+  await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "ATTENDANCE_WEEKLY_OFF", subject: "BUSINESS", subjectId: user.legal_business_id, details: { month, weekday, dates } });
   revalidatePath(PAGE);
   go({ month, saved: `Weekly off marked on ${dates.length} days for monthly staff.` });
 }
