@@ -2,7 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
-  serverExternalPackages: ["pdfkit"],
+  // exceljs pulls in unzipper, whose S3 helper names an optional package we do not use: keep both out of the bundle.
+  serverExternalPackages: ["pdfkit", "exceljs", "unzipper"],
   partialPrefetching: true,
   experimental: {
     cpus: 1,

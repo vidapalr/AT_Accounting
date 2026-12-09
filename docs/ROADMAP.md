@@ -631,6 +631,14 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Phase B (8 Dec) added these: see below.
 
+## Stock value list (9 Dec 2026; no migration)
+
+- Owner: one page with every item and its price/value, whole company as one stock for the bank, a second value with 10% added (editable), and print/email asking which value. Decision: the bank copy is always at cost (a raised figure given to the bank as stock value would be a false statement to the lender); the marked-up figure stays available, labelled "Cost + X% (not the stock value)", for planning or partners.
+- Stock > Stock value (`/accounting/stock-value`, feature reports): Whole company (every place summed per item; transfers cancel out) or By place; division and place filters; columns value at cost (book weighted average: in-costs minus out-costs), at today's buying price (latest goods-received unit cost; never bought on a bill counts at cost), at selling price (suggested, else highest, else shop price), cost + % (for all, or a typed figure per item).
+- Copies: print / save as PDF, Excel (`/api/stock-value/export`, worked out again on the server), email with the Excel attached (`emailStockValueAction`, SMTP settings; bank address remembered as setting bank_manager_email), WhatsApp tap-to-send with the totals. Each asks which values; "for the bank" forces cost and removes the marked-up figure; the marked-up figure never goes without cost.
+- Pure rules `src/lib/stock-value-core.ts` (tests). Edge cases: stock below zero shown in red and left out of totals; empty places dropped; missing prices counted and said; % checked 0–100; email not set up says so.
+- Build: exceljs and unzipper are now server external packages (unzipper 0.12 names an optional S3 package that broke bundling).
+
 ## Reporting structure and payslips on the staff record (8 Dec 2026; migration 126; ISO 9001 clause 5.3)
 
 - Owner: keep the reporting structure (sample register sheet: Proprietor, CEO, CFO, HR Director, HR Manager, division and branch seats) and plan for ISO certification. Standard taken: ISO 9001:2015.
