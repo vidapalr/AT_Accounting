@@ -10,11 +10,13 @@ const actuals = {
   payables: L(120000), otherCurrentLiabilities: L(30000), loans: 0n,
 };
 const inputs = {
-  purpose: "New branch", loanAmount: L(1000000), rateBp: 1100, tenureMonths: 60, moratoriumMonths: 6,
+  purpose: "New branch", loanKind: "TERM", odUseBp: 10000, loanAmount: L(1000000), rateBp: 1100, tenureMonths: 60, moratoriumMonths: 6,
   costLines: [{ label: "Fit-out", amount: L(800000), kind: "FIXED" }, { label: "Stock", amount: L(500000), kind: "WORKING" }],
   ownMoney: L(300000), projectSales: L(1500000), firstYearSales: null, monthlyRunningCosts: null,
   salesGrowthBp: 1000, expenseGrowthBp: 700, grossMarginBp: null, depreciationBp: 1500, taxBp: 2500, years: 5,
   stockDays: null, debtorDays: null, creditorDays: null, startsOn: "2027-04-01",
+  expansion: { perYear: [], setupCost: L(500000), firstStock: L(800000), yearSales: L(3000000), monthlyCosts: L(80000), partnerShareBp: 2500 },
+  factory: { startYear: 0, capex: 0n, yearSales: 0n, marginBp: 2500, monthlyCosts: 0n },
 };
 
 test("EMI matches the bank formula", () => {
@@ -85,4 +87,49 @@ test("year labels and rounding", () => {
   assert.equal(nextFinancialYearStart("2027-02-10"), "2027-04-01");
   assert.equal(yearLabel("2027-04-01", 2), "2029-30");
   assert.equal(bp(L(100), 1250), L(12) + 50n);
+});
+
+import { planByYear, NO_FACTORY } from "../src/lib/bank-report/engine.ts";
+
+test("expansion: openings earn half a year, then full years growing; partners pay their share of set-up and stock", () => {
+  const e = { perYear: [4, 6, 3], setupCost: 1_000_000_00n, firstStock: 2_000_000_00n, yearSales: 6_000_000_00n, monthlyCosts: 1_00_000_00n, partnerShareBp: 2500 };
+  const p = planByYear(e, NO_FACTORY, 4, 1000);
+  assert.deepEqual(p.map((y) => y.branchesAtEnd), [4, 10, 13, 13]);
+  assert.equal(p[0].branchSales, 4n * 3_000_000_00n); // half year
+  assert.equal(p[1].branchSales, 4n * 6_000_000_00n + 6n * 3_000_000_00n);
+  assert.equal(p[2].branchSales, 4n * 6_600_000_00n + 6n * 6_000_000_00n + 3n * 3_000_000_00n); // first cohort grew 10%
+  assert.equal(p[0].branchCosts, 4n * 6n * 1_00_000_00n);
+  assert.equal(p[0].setup, 4_000_000_00n);
+  assert.equal(p[0].partnerMoney, 3_000_000_00n); // 25% of 4 × (10 lakh + 20 lakh)
+  assert.equal(p[3].setup, 0n);
+});
+
+test("factory: starts in its year with half a year, capex once; none when start year is 0", () => {
+  const f = { startYear: 3, capex: 50_00_000_00n, yearSales: 1_00_00_000_00n, marginBp: 3000, monthlyCosts: 5_00_000_00n };
+  const p = planByYear({ perYear: [], setupCost: 0n, firstStock: 0n, yearSales: 0n, monthlyCosts: 0n, partnerShareBp: 0 }, f, 4, 1000);
+  assert.deepEqual(p.map((y) => y.factorySales), [0n, 0n, 50_00_000_00n, 1_00_00_000_00n]);
+  assert.deepEqual(p.map((y) => y.factoryCapex), [0n, 0n, 50_00_000_00n, 0n]);
+  assert.equal(p[2].factoryCosts, 30_00_000_00n);
+  assert.ok(planByYear({ perYear: [], setupCost: 0n, firstStock: 0n, yearSales: 0n, monthlyCosts: 0n, partnerShareBp: 0 }, NO_FACTORY, 3, 0).every((y) => y.factorySales === 0n && y.branchSales === 0n));
+});
+
+test("report with branches and a factory still balances every year; partner money comes in as funds", () => {
+  const r = buildReport(actuals, { ...inputs, years: 5,
+    expansion: { perYear: [3, 5, 4], setupCost: L(1000000), firstStock: L(1500000), yearSales: L(5000000), monthlyCosts: L(150000), partnerShareBp: 2500 },
+    factory: { startYear: 5, capex: L(4000000), yearSales: L(8000000), marginBp: 3000, monthlyCosts: L(300000) } });
+  for (const y of r.years) assert.equal(y.totalAssets, y.totalLiabilities);
+  assert.equal(r.plan[0].partnerMoney, L(1875000));
+  assert.equal(r.years[1].flow.ownIn, inputs.ownMoney + L(1875000));
+  assert.equal(r.years[1].flow.capex, -(L(800000) + L(3000000)));
+  assert.equal(r.years[5].flow.capex, -L(4000000));
+  assert.ok(r.years[5].sales > r.years[4].sales);
+});
+
+test("overdraft: limit stays, interest on the share used, nothing repaid, still balances", () => {
+  const r = buildReport(actuals, { ...inputs, loanKind: "OD", odUseBp: 8000, rateBp: 1000, loanAmount: L(5000000), ownMoney: L(1000000), costLines: [] });
+  assert.equal(r.emi, 0n);
+  assert.ok(r.repayment.every((y) => y.principal === 0n && y.closing === L(5000000) && y.interest === L(400000)));
+  assert.ok(r.years.slice(1).every((y) => y.termLoan === L(5000000)));
+  for (const y of r.years) assert.equal(y.totalAssets, y.totalLiabilities);
+  assert.ok(!r.warnings.some((w) => w.includes("interest-only months")));
 });
