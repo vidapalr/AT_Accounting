@@ -47,6 +47,8 @@ export type AgreementVersion = Place & {
   from: string;
   to: string | null;
   lossCarryForward: boolean;
+  /** Partner branch only: the group's markup on stock and share of sales, taken before the profit is shared. */
+  charges?: { markupBp: number; feeBp: number };
 };
 
 export function placeLevel(p: Place): "GROUP" | "DIVISION" | "BRANCH" {

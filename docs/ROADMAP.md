@@ -631,6 +631,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Phase B (8 Dec) added these: see below.
 
+## Partner branch terms (9 Dec 2026; no migration; tracker 1.42)
+
+- Owner (8 Dec): the group adds 3–5% on the purchase cost of each item for the branch and takes 2% of sales before operating profit; profit shared on operating profit (net when agreed); the partner's money stays until he leaves and he may take some out and put it back; losses in the same ratio as profit; the partner pays 25% of the first stock and the shop set-up; the group buys stock, brands and pays running costs; a document for signing from the chosen terms.
+- New agreement form (Funding > Agreements, profit-linked, one branch): "Partner branch terms" box. Saved in the version's terms (`partner_branch`, `stock_markup_pct`, `sales_fee_pct`, `first_stock_share_pct`, `partner_pays_setup`, `group_pays_running_costs`, `money_stays`); amendments copy them. Loss wording defaults to "same ratio". Rules pure in `src/lib/partner-terms.ts` (tests).
+- Charges (`src/lib/investor-shares/charges.ts`, pure, tests): markup on the branch's cost of goods sold lowers gross; share of sales (bills less returns and discounts) lowers operating and net; applied in `profitLookupFor` for branch places only, so the partner's share is on the charged profit and the division/group side receives the charges. The books keep stock at true cost (company profit and stock value unchanged). Shown on Investor shares ("Group charges on partner branches") and on the partner's own statement.
+- First stock: on the branch's first received bill, the shop pay box offers "Record ₹X paid by <partner>" (the agreed share less what the partner already paid), as investor money paid directly (`src/lib/partner-first-stock.ts`).
+- Agreement paper: `/api/partner-agreement/[id]` (owner) makes the PDF from the latest approved version (draft before approval, unsigned): letterhead, facts, numbered terms (only those chosen), company e-signature with check code (kind AGREEMENT, prefix AG) on every page, partner's acceptance box. Word templates may use `{partner_terms}`.
+- Already in place and reused: profit basis gross/operating/net per agreement; money in and capital paid back as funding transactions (take out and put back) on the statement; losses carried forward against later profit.
+- Not yet: changing partner terms through an amendment screen (they carry over unchanged).
+
 ## Bank project report: written chapters, expansion, factory, OD (9 Dec 2026; migration 127; tracker 1.44)
 
 - Owner: the bank wants a detailed project report with future plans (10–15 branches in 3 years, nighties and tops manufacturing within 5 years), not only numbers; the bank offers an OD.

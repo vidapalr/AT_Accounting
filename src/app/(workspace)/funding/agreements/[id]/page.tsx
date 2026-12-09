@@ -1,5 +1,6 @@
 
 import Link from "next/link";
+import { partnerTermsOf } from "@/lib/partner-terms";
 import { BASIS_OPTIONS } from "@/lib/investor-shares/engine";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
@@ -166,6 +167,7 @@ async function AgreementDetailsContent({
 
   const terms = current.terms;
   const isLoan = terms.funding_type === "LOAN";
+  const partnerTerms = partnerTermsOf(terms as Record<string, unknown>);
 
   return (
     <div className={styles.page}>
@@ -544,6 +546,20 @@ async function AgreementDetailsContent({
             } as Record<string, string>)[query.document] ??
               "Unable to process document."}
           </p>
+        )}
+
+        {partnerTerms && (
+          <div className={styles.policyConfirm}>
+            <h3>Partner branch agreement (PDF to sign)</h3>
+            <p>
+              Made from this agreement&apos;s terms: {Number(partnerTerms.stock_markup_pct) > 0 ? `${partnerTerms.stock_markup_pct}% markup on stock, ` : ""}
+              {Number(partnerTerms.sales_fee_pct) > 0 ? `${partnerTerms.sales_fee_pct}% of sales to the group, ` : ""}
+              {Number(partnerTerms.first_stock_share_pct) > 0 ? `partner pays ${partnerTerms.first_stock_share_pct}% of the first stock, ` : ""}
+              profit and loss in the same ratio. {current.version_status === "APPROVED" ? "It carries your e-signature and check code on every page." : "Before approval it prints as a DRAFT without signature."}
+              Print it, have the partner sign, and upload the signed copy below.
+            </p>
+            <a className="btn-link btn-link-primary" href={`/api/partner-agreement/${agreement.id}`} target="_blank" rel="noreferrer">Open the partner agreement</a>
+          </div>
         )}
 
         <div className={styles.policyConfirm}>

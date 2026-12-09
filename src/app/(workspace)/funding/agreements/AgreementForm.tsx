@@ -48,6 +48,8 @@ export default function AgreementForm({
   const [interestRate, setInterestRate] =
     useState("");
 
+  const [partner, setPartner] = useState(false);
+
   const availableBranches = branches.filter(
     (branch) =>
       String(branch.division_id) === divisionId
@@ -252,6 +254,26 @@ export default function AgreementForm({
               </Field>
             )}
         </>
+      )}
+
+      {fundingType === "PROFIT_LINKED" && scope === "BRANCH" && (
+        <fieldset style={{ gridColumn: "1 / -1", border: "1px solid #cbd5e1", borderRadius: 10, padding: 14 }}>
+          <legend style={{ fontWeight: 600, padding: "0 6px" }}>Partner branch terms (optional)</legend>
+          <label style={{ display: "block", marginBottom: 10 }}>
+            <input type="checkbox" name="partner_branch" value="1" checked={partner} onChange={(e) => setPartner(e.target.checked)} /> This is a partner branch: the group buys stock and runs the brand, the partner shares the profit
+          </label>
+          {partner && (
+            <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+              <Field label="Group markup on stock cost (%)"><input name="stock_markup_pct" type="number" min="0" max="20" step="0.01" placeholder="e.g. 4" /></Field>
+              <Field label="Group share of sales (%)"><input name="sales_fee_pct" type="number" min="0" max="20" step="0.01" placeholder="e.g. 2" /></Field>
+              <Field label="Partner pays of the first stock (%)"><input name="first_stock_share_pct" type="number" min="0" max="100" step="0.01" placeholder="e.g. 25" /></Field>
+              <label><input type="checkbox" name="partner_pays_setup" value="1" defaultChecked /> Partner pays the shop set-up (makeover, advance)</label>
+              <label><input type="checkbox" name="group_pays_running_costs" value="1" defaultChecked /> Group pays the monthly running costs</label>
+              <label><input type="checkbox" name="money_stays" value="1" defaultChecked /> Partner&apos;s money stays until he leaves (he may take some out and put it back)</label>
+              <p style={{ gridColumn: "1 / -1", margin: 0, color: "#64748b" }}>Losses are shared in the same ratio as profit. The markup and the share of sales go to the group before the branch&apos;s profit is shared; the books keep stock at its true cost.</p>
+            </div>
+          )}
+        </fieldset>
       )}
 
       <Field label="Effective From">

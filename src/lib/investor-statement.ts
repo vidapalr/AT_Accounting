@@ -1,7 +1,7 @@
 import "server-only";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
-import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
+import { branchChargesFor, loadShares, shareAllocation } from "@/lib/investor-shares/data";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const paise = (v: unknown) => BigInt(Math.round(Number(v ?? 0) * 100));
@@ -15,6 +15,8 @@ export type InvestorStatement = {
   transactions: { date: string; no: string; agreementNo: string; type: string; amount: bigint; method: string }[];
   profit: { agreementNo: string; basis: string; sharePercent: string; from: string; to: string; profitBase: bigint; share: bigint }[];
   payableByAgreement: { agreementNo: string; payable: bigint }[];
+  /** Partner branches: the group's markup on stock and share of sales taken before the profit was shared. */
+  groupCharges: { branchId: number; markupPct: number; feePct: number; markup: bigint; fee: bigint }[];
 };
 
 const percent = (units: number) => `${(units / 10_000).toFixed(2).replace(/\.?0+$/, "")}%`;
@@ -48,6 +50,12 @@ export async function loadInvestorStatement(db: Pool, businessId: number, partyI
   const mine = versions.filter((v) => v.partyId === partyId);
   const { rows, totals } = await shareAllocation(db, businessId, versions, from, to, { mine, ranges: [{ from, to }] });
 
+  const chargedBranches = [...new Set(mine.filter((v) => v.branchId !== null && v.charges && (v.charges.markupBp > 0 || v.charges.feeBp > 0)).map((v) => v.branchId!))];
+  const groupCharges = await Promise.all(chargedBranches.map(async (b) => {
+    const c = await branchChargesFor(db, businessId, versions, b, from, to);
+    return { branchId: b, markupPct: c.charges.markupBp / 100, feePct: c.charges.feeBp / 100, markup: c.markup, fee: c.fee };
+  }));
+
   const current = new Map<number, (typeof mine)[number]>();
   for (const v of mine) {
     const c = current.get(v.agreementId);
@@ -77,5 +85,6 @@ export async function loadInvestorStatement(db: Pool, businessId: number, partyI
       agreementNo: r.agreementNo, basis: BASIS[r.basis], sharePercent: percent(r.units), from: r.from, to: r.to, profitBase: r.profitBase, share: r.share,
     })),
     payableByAgreement: totals.map((t) => ({ agreementNo: t.agreementNo, payable: t.payable })),
+    groupCharges,
   };
 }

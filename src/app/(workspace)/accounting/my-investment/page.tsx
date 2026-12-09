@@ -102,6 +102,11 @@ async function Content({ searchParams }: Props) {
                 </tbody>
               </table>
             </div>
+            {s.groupCharges.map((g) => (
+              <p key={g.branchId} style={{ color: "#475569" }}>
+                As agreed, the group took {g.markupPct ? `${g.markupPct}% on the cost of stock sold (${inr(g.markup)})` : ""}{g.markupPct && g.feePct ? " and " : ""}{g.feePct ? `${g.feePct}% of sales (${inr(g.fee)})` : ""} for buying, branding and running costs before the branch&apos;s profit above was worked out.
+              </p>
+            ))}
             <p style={{ color: "#64748b" }}>A calculation from the books for these dates. The amount actually paid appears under &ldquo;Money in and out&rdquo; once the owner pays it. A loss reduces later profit and is never charged to you as a payment.</p>
           </>
         )}

@@ -8,6 +8,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireBuyer } from "@/lib/buying-access";
 import { shopMoneySources } from "@/lib/shop-money";
+import { firstStockShare } from "@/lib/partner-first-stock";
 import { billCreditSql } from "@/lib/supplier-ledger";
 import { createPurchasePaymentDraftAction } from "@/lib/purchase-payment-actions";
 import { matchOrder, MATCH_WORDS, TOLERANCE_PERCENT, type MatchLine, type MatchRow } from "@/lib/order-match";
@@ -253,6 +254,10 @@ async function PurchaseDetailContent({
   const billDue = total - amountToPaise(String(credit[0]?.c ?? "0"));
   const paidSoFar = payRows.reduce((sum, r) => sum + amountToPaise(String(r.amount)), 0n);
   const leftToPay = billDue > paidSoFar ? billDue - paidSoFar : 0n;
+  // A partner branch's first stock: the partner pays the agreed share (owner, 8 Dec 2026).
+  const firstShare = atShopBranch && atShopBranch.branch_id !== null
+    ? await firstStockShare(businessId, Number(purchase.id), Number(atShopBranch.branch_id), billDue).catch(() => null)
+    : null;
   const rupeesOf = (p: bigint) => `₹${(Number(p) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
@@ -518,6 +523,26 @@ async function PurchaseDetailContent({
                 </li>
               ))}
             </ul>
+          )}
+          {firstShare && (
+            <div style={{ border: "1px solid #bfdbfe", background: "#eff6ff", borderRadius: 10, padding: 12, margin: "8px 0 14px", maxWidth: 620 }}>
+              <strong>First stock of this branch.</strong> Under the partner agreement, {firstShare.name} pays {firstShare.pct}% of it
+              {firstShare.paidByPartner > 0n ? ` (${rupeesOf(firstShare.paidByPartner)} already paid)` : ""}.
+              {firstShare.amount > 0n && leftToPay > 0n ? (
+                <form action={createPurchasePaymentDraftAction} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+                  <input type="hidden" name="purchase_id" value={purchase.id} />
+                  <input type="hidden" name="return_to" value="purchase" />
+                  <input type="hidden" name="amount" value={(Number(firstShare.amount < leftToPay ? firstShare.amount : leftToPay) / 100).toFixed(2)} />
+                  <input type="hidden" name="paid_from" value={`IDIRECT:${firstShare.partyId}`} />
+                  <input type="hidden" name="payment_date" value={todayInIndia()} />
+                  <select name="payment_method" defaultValue="UPI" aria-label="How the partner paid" style={{ padding: 8 }}>
+                    <option value="UPI">UPI</option><option value="BANK_TRANSFER">Bank transfer</option><option value="CASH">Cash</option><option value="CHEQUE">Cheque</option>
+                  </select>
+                  <button type="submit" className="btn-link btn-link-primary">Record {rupeesOf(firstShare.amount < leftToPay ? firstShare.amount : leftToPay)} paid by {firstShare.name}</button>
+                  <span style={{ color: "#64748b", fontSize: 14 }}>The rest is paid by the group. It counts as {firstShare.name}&apos;s money brought into the branch.</span>
+                </form>
+              ) : <div style={{ marginTop: 6, color: "#166534" }}>{firstShare.name}&apos;s share is paid.</div>}
+            </div>
           )}
           {leftToPay > 0n && (shopMoney.drawers.length > 0 || shopMoney.investors.length > 0) ? (
             <form action={createPurchasePaymentDraftAction} style={{ display: "grid", gap: 12, maxWidth: 520 }}>

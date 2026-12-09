@@ -5,6 +5,7 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 type Executor = Pool | PoolConnection;
 
 import { getProfitReport } from "@/lib/reports/report-data";
+import { afterCharges, chargeBp, NO_CHARGES, type GroupCharges } from "./charges";
 import {
   DEFAULT_OWNER_MIN_UNITS,
   SHARE_SCALE,
@@ -99,6 +100,7 @@ export async function loadShares(db: Executor, businessId: number): Promise<Load
       from: String(r.eff_from),
       to: r.eff_to === null ? null : String(r.eff_to),
       lossCarryForward: divisionId === null ? true : carryByDivision.get(divisionId) ?? true,
+      charges: branchId !== null ? { markupBp: chargeBp(terms.stock_markup_pct), feeBp: chargeBp(terms.sales_fee_pct) } : undefined,
     });
   }
 
@@ -128,11 +130,29 @@ export async function loadShares(db: Executor, businessId: number): Promise<Load
   };
 }
 
-/** Ledger profit for every (from, to) range needed, read once each. */
+/**
+ * The group's charges on a branch on a date: from the partner agreements at that branch in force that day
+ * (the highest if two agreements differ). No partner agreement with charges: none.
+ */
+export function chargesAt(versions: AgreementVersion[], branchId: number, date: string): GroupCharges {
+  let out: GroupCharges = NO_CHARGES;
+  for (const v of versions) {
+    if (v.branchId !== branchId || !v.charges) continue;
+    if (v.from > date || (v.to !== null && v.to < date)) continue;
+    out = { markupBp: Math.max(out.markupBp, v.charges.markupBp), feeBp: Math.max(out.feeBp, v.charges.feeBp) };
+  }
+  return out;
+}
+
+/**
+ * Ledger profit for every (from, to) range needed, read once each. With `versions`, a partner branch's profit is
+ * the profit after the group's charges (markup on stock, share of sales), as its agreement says.
+ */
 export async function profitLookupFor(
   db: Pool,
   businessId: number,
-  ranges: Array<{ from: string; to: string }>
+  ranges: Array<{ from: string; to: string }>,
+  versions: AgreementVersion[] = []
 ): Promise<(place: Place, from: string, to: string) => Figures> {
   const cache = new Map<string, Awaited<ReturnType<typeof getProfitReport>>>();
   for (const r of ranges) {
@@ -150,8 +170,27 @@ export async function profitLookupFor(
           ? s.scope === "DIVISION" && s.divisionId === place.divisionId
           : s.scope === "GROUP"
     );
-    return hit ? { gross: hit.figures.gross, operating: hit.figures.operating, net: hit.figures.net } : zero;
+    if (!hit) return zero;
+    if (place.branchId !== null) {
+      const c = chargesAt(versions, place.branchId, from);
+      if (c.markupBp > 0 || c.feeBp > 0) {
+        const a = afterCharges(hit.figures, c);
+        return { gross: a.gross, operating: a.operating, net: a.net };
+      }
+    }
+    return { gross: hit.figures.gross, operating: hit.figures.operating, net: hit.figures.net };
   };
+}
+
+/** The group's charges taken from a branch over a range (for statements): markup and share of sales. */
+export async function branchChargesFor(db: Pool, businessId: number, versions: AgreementVersion[], branchId: number, from: string, to: string) {
+  const c = chargesAt(versions, branchId, from);
+  if (c.markupBp === 0 && c.feeBp === 0) return { charges: c, markup: 0n, fee: 0n };
+  const scopes = await getProfitReport(db, businessId, from, to);
+  const hit = scopes.find((s) => s.scope === "BRANCH" && s.branchId === branchId);
+  if (!hit) return { charges: c, markup: 0n, fee: 0n };
+  const a = afterCharges(hit.figures, c);
+  return { charges: c, markup: a.markup, fee: a.fee };
 }
 
 /**
@@ -161,7 +200,7 @@ export async function profitLookupFor(
 export async function shareAllocation(db: Pool, businessId: number, versions: AgreementVersion[], from: string, to: string, opts: { mine?: AgreementVersion[]; ranges?: Array<{ from: string; to: string }> } = {}) {
   const all = buildSegments(versions, from, to);
   const segments = opts.mine ? buildSegments(opts.mine, from, to) : all;
-  const lookup = await profitLookupFor(db, businessId, [...(opts.ranges ?? []), ...waterfallRanges(segments, all)]);
+  const lookup = await profitLookupFor(db, businessId, [...(opts.ranges ?? []), ...waterfallRanges(segments, all)], versions);
   return { segments, lookup, ...allocate(segments, lookup, all) };
 }
 

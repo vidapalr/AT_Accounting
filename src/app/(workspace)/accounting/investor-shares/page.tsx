@@ -13,7 +13,7 @@ import {
   type CapacityIssue,
   type Place,
 } from "@/lib/investor-shares/engine";
-import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
+import { branchChargesFor, loadShares, shareAllocation } from "@/lib/investor-shares/data";
 import styles from "../accounting.module.css";
 
 type Props = { searchParams: Promise<{ from?: string; to?: string }> };
@@ -46,6 +46,9 @@ async function Content({ searchParams }: Props) {
   const { versions, ownerMinUnits, names, problems } = await loadShares(db, businessId);
   const { lookup, rows, totals } = await shareAllocation(db, businessId, versions, from, to, { ranges: [{ from, to }] });
   const issues = checkCapacity(versions, ownerMinUnits);
+  // Partner branches: the group's markup on stock and share of sales, taken before the branch's profit is shared.
+  const chargedBranches = [...new Set(versions.filter((v) => v.branchId !== null && v.charges && (v.charges.markupBp > 0 || v.charges.feeBp > 0)).map((v) => v.branchId!))];
+  const charges = await Promise.all(chargedBranches.map(async (b) => ({ branchId: b, ...(await branchChargesFor(db, businessId, versions, b, from, to)) })));
 
   const group = lookup({ divisionId: null, branchId: null }, from, to);
   const totalPayable = totals.reduce((s, t) => s + t.payable, 0n);
@@ -108,6 +111,26 @@ async function Content({ searchParams }: Props) {
       )}
       {ownerKeeps >= 0n && grossBased && (
         <p>Some agreements share gross or operating profit. That is paid before other costs, so check &quot;Owner keeps&quot; each period.</p>
+      )}
+
+      {charges.length > 0 && (
+        <>
+          <h2>Group charges on partner branches</h2>
+          <p style={{ color: "#64748b" }}>Taken by the group before the branch&apos;s profit is shared, as each partner agreement says. The books keep stock at its true cost.</p>
+          <table>
+            <thead><tr><th>Branch</th><th>Markup on stock sold</th><th>Share of sales</th><th>Taken by the group</th></tr></thead>
+            <tbody>
+              {charges.map((c) => (
+                <tr key={c.branchId}>
+                  <td>{names.branches.get(c.branchId) ?? c.branchId}</td>
+                  <td>{c.charges.markupBp ? `${c.charges.markupBp / 100}%: ${inr(c.markup)}` : "—"}</td>
+                  <td>{c.charges.feeBp ? `${c.charges.feeBp / 100}%: ${inr(c.fee)}` : "—"}</td>
+                  <td>{inr(c.markup + c.fee)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
 
       <h2>By agreement</h2>

@@ -5,6 +5,8 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import PizZip from "pizzip";
 import Docxtemplater from "docxtemplater";
+import { parseBasis } from "@/lib/investor-shares/engine";
+import { partnerClauses, partnerTermsOf } from "@/lib/partner-terms";
 
 export type AgreementMergeData = {
   agreementNo: string;
@@ -148,6 +150,14 @@ export async function generateFullAgreementDocx(
     loss_rules: lossRules,
     funding_rules: fundingRules,
     zero_balance_rule: zeroBalanceRule,
+    // Partner branch terms for templates that carry {partner_terms}; the PDF from the agreement page always has them.
+    partner_terms: (() => {
+      const pt = partnerTermsOf(t);
+      if (!pt) return "Not a partner branch agreement.";
+      const basis = { GROSS: "Gross profit", OPERATING: "Operating profit", NET: "Net profit" }[parseBasis(String(t.profit_basis ?? "")).basis];
+      return partnerClauses(pt, { company: input.businessParty, partner: input.investorName, branch: input.fundingScope, sharePct: profitShare, basis })
+        .map((c, i) => `${i + 1}. ${c}`).join("\n");
+    })(),
     payment_rules:
       `Payout frequency: ${display(t.payout_frequency)}; ` +
       `Other conditions: ${display(t.agreement_notes)}`,

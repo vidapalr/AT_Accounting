@@ -8,6 +8,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { nextCode } from "@/lib/codes";
 import { requireGroupOwner } from "@/lib/auth";
+import { readPartnerTerms, SAME_RATIO_LOSS } from "@/lib/partner-terms";
 
 function read(form: FormData, key: string) {
   const v = form.get(key);
@@ -64,7 +65,9 @@ export async function createFundingAgreementAction(
     form,
     "principal_repayment_terms"
   );
-  const loss = read(form, "loss_sharing_terms");
+  const partner = readPartnerTerms((n) => read(form, n));
+  // A partner branch shares losses in the same ratio as profit unless other words are written (owner, 8 Dec 2026).
+  const loss = read(form, "loss_sharing_terms") || (partner && partner !== "invalid" ? SAME_RATIO_LOSS : "");
   const notes = read(form, "agreement_notes");
 
   const frequencies = [
@@ -122,6 +125,8 @@ export async function createFundingAgreementAction(
     !validDate(from) ||
     (to !== "" && (!validDate(to) || to < from)) ||
     !frequencies.includes(frequency) ||
+    partner === "invalid" ||
+    (partner !== null && (scope !== "BRANCH" || !isProfit)) ||
     repayment.length > 10000 ||
     loss.length > 10000 ||
     notes.length > 10000
@@ -307,6 +312,7 @@ export async function createFundingAgreementAction(
         principal_repayment_terms: repayment || null,
         loss_sharing_terms: isProfit ? loss || null : null,
         agreement_notes: notes || null,
+        ...(partner ? { partner_branch: true, ...partner } : {}),
       };
 
       await connection.execute(

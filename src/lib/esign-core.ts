@@ -8,6 +8,7 @@ export const DOC_KINDS = {
   PAYSLIP: { prefix: "PS", words: "Payslip" },
   LETTER: { prefix: "LT", words: "Staff letter" },
   VOUCHER: { prefix: "VC", words: "Payment voucher" },
+  AGREEMENT: { prefix: "AG", words: "Partner agreement" },
 } as const;
 export type DocKind = keyof typeof DOC_KINDS;
 
