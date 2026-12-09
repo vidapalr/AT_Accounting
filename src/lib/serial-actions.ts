@@ -1,5 +1,7 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -24,6 +26,7 @@ export async function setTrackingAction(form: FormData) {
   try {
     if (!Number.isSafeInteger(id) || !(await ownVariant(user.legal_business_id, id))) return go("error", "Item not found.");
     await db.execute(`UPDATE acct_product_variants SET track_serial = ? WHERE legal_business_id = ? AND id = ?`, [on ? 1 : 0, user.legal_business_id, id]);
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: on ? "PIECE_TRACKING_ON" : "PIECE_TRACKING_OFF", subject: "VARIANT", subjectId: id });
   } catch (e) {
     if ((e as { digest?: string }).digest?.startsWith("NEXT_REDIRECT")) throw e;
     return go("error", "Not set up yet: run the database file 071_serials.");
@@ -63,7 +66,9 @@ export async function backInStockAction(form: FormData) {
   const user = await requireAccess("products");
   const id = Number(form.get("serial_id"));
   try {
+    const [was] = await db.execute<import("mysql2").RowDataPacket[]>(`SELECT serial_no, status, sale_id FROM acct_serials WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, id]);
     await db.execute(`UPDATE acct_serials SET status = 'IN_STOCK', sale_id = NULL, sold_on = NULL WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, id]);
+    if (was[0]) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "PIECE_BACK_IN_STOCK", subject: "SERIAL", subjectId: id, details: { serial: was[0].serial_no, was: was[0].status, sale: was[0].sale_id } });
   } catch { return go("error", "Could not change this piece."); }
   revalidatePath(PAGE);
   return go("saved", "The piece is back in stock.");

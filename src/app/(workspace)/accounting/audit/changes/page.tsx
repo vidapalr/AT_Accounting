@@ -14,22 +14,41 @@ const isDate = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v)
 const words = (code: string) => code.replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
 const LIMIT = 300;
 
-/** The saved details as short "name: value" text, never raw JSON. */
-function detailText(json: string | null): string {
-  if (!json) return "";
-  try {
-    const v = JSON.parse(json);
-    if (v && typeof v === "object" && !Array.isArray(v)) {
-      return Object.entries(v as Record<string, unknown>)
-        .filter(([, x]) => x !== null && typeof x !== "object")
-        .map(([k, x]) => `${k.replaceAll("_", " ")}: ${String(x)}`)
-        .join(" · ")
-        .slice(0, 300);
-    }
-    return String(v).slice(0, 300);
-  } catch {
-    return "";
+/** One value as short text: lists and before/after pairs read as words, never raw JSON. */
+function valueText(x: unknown, depth = 0): string {
+  if (x === null || x === undefined || x === "") return "—";
+  if (Array.isArray(x)) {
+    if (x.length === 2 && depth > 0 && x.every((y) => y === null || typeof y !== "object")) return `${valueText(x[0])} → ${valueText(x[1])}`;
+    return x.slice(0, 5).map((y) => valueText(y, depth + 1)).join("; ") + (x.length > 5 ? ` … (${x.length} in all)` : "");
   }
+  if (typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    if ("before" in o && "after" in o && depth > 0) return `${valueText(o.before, depth + 1)} → ${valueText(o.after, depth + 1)}`;
+    return Object.entries(o).map(([k, y]) => `${k.replaceAll("_", " ")}: ${valueText(y, depth + 1)}`).join(", ");
+  }
+  return String(x);
+}
+
+/** The saved details as short "name: value" text, with the full record one click away. */
+function Details({ json }: { json: unknown }) {
+  if (json === null || json === undefined || json === "") return null;
+  let v: unknown = json;
+  // The database may hand the record back already read, or as text.
+  if (typeof json === "string") { try { v = JSON.parse(json); } catch { return <>{json.slice(0, 300)}</>; } }
+  const short = (v && typeof v === "object" && !Array.isArray(v)
+    ? Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k.replaceAll("_", " ")}: ${valueText(x, 1)}`).join(" · ")
+    : valueText(v)).slice(0, 300);
+  const long = JSON.stringify(v, null, 2);
+  return (
+    <>
+      {short}
+      {long.length > 300 && (
+        <details><summary style={{ cursor: "pointer", color: "#2563eb" }}>Full record</summary>
+          <pre style={{ whiteSpace: "pre-wrap", maxHeight: 320, overflow: "auto", fontSize: 12, background: "#f8fafc", padding: 8 }}>{long}</pre>
+        </details>
+      )}
+    </>
+  );
 }
 
 async function ChangesContent({ searchParams }: Props) {
@@ -98,7 +117,7 @@ async function ChangesContent({ searchParams }: Props) {
                 <td style={cell}>{e.who ?? "System"}</td>
                 <td style={cell}>{words(String(e.action))}</td>
                 <td style={cell}>{words(String(e.subject_type))} #{e.subject_id}</td>
-                <td style={cell}>{detailText(e.details_json as string | null)}</td>
+                <td style={{ ...cell, maxWidth: 520 }}><Details json={e.details_json} /></td>
               </tr>
             ))}
             {events.length === 0 && <tr><td style={cell} colSpan={5}>Nothing recorded for these choices.</td></tr>}

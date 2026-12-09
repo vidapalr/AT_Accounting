@@ -1,5 +1,4 @@
 import { timingSafeEqual } from "node:crypto";
-import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { preparePayslips } from "@/lib/payroll/data";

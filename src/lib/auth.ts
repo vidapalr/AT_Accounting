@@ -152,6 +152,21 @@ export async function createSession(userId: number) {
     ]
   );
 
+  // Sign-ins are logged (ISO 27001 A.8.15): who, when, from which address. Never blocks signing in.
+  try {
+    const [u] = await db.execute<RowDataPacket[]>(`SELECT legal_business_id FROM acct_user_access WHERE user_id = ? LIMIT 1`, [userId]);
+    const h = await headers();
+    const ip = (h.get("x-forwarded-for") ?? "").split(",")[0].trim() || h.get("x-real-ip") || "";
+    if (u[0]) {
+      await db.execute(
+        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'SIGNED_IN', 'USER', ?, ?)`,
+        [Number(u[0].legal_business_id), userId, userId, JSON.stringify({ ip: ip.slice(0, 45), device: (h.get("user-agent") ?? "").slice(0, 120) })]
+      );
+    }
+  } catch (e) {
+    console.error("Sign-in log failed:", (e as Error).message);
+  }
+
   const cookieStore = await cookies();
 
   cookieStore.set(COOKIE_NAME, token, {

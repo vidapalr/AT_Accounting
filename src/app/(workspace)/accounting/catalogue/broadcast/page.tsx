@@ -4,7 +4,6 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { botConfigured } from "@/lib/bot/send";
 import { audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
 import { eventKey, estimatePaise, roomLeft } from "@/lib/broadcast-math";
 import { startBroadcastAction, sendBroadcastTestAction } from "@/lib/broadcast-actions";

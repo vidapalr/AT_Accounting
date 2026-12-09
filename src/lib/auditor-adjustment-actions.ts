@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { ResultSetHeader } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
@@ -13,7 +13,6 @@ import { loadChart } from "@/lib/ledger/source-events";
 
 const PAGE = "/accounting/auditor-adjustments";
 const SLOTS = 6;
-type Row = RowDataPacket & Record<string, string | number | null>;
 
 const validDate = (v: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));

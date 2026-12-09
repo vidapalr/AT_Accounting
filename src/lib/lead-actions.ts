@@ -57,19 +57,19 @@ export async function updateLeadAction(form: FormData) {
   const note = text(form, "note", 500);
 
   if (action === "lost") {
-    await db.execute(`UPDATE acct_leads SET status = 'LOST', note = COALESCE(NULLIF(?, ''), note) WHERE id = ?`, [note, id]);
+    await db.execute(`UPDATE acct_leads SET status = 'LOST', note = COALESCE(NULLIF(?, ''), note) WHERE id = ? AND legal_business_id = ?`, [note, id, user.legal_business_id]);
   } else if (action === "reopen") {
-    await db.execute(`UPDATE acct_leads SET status = 'NEW' WHERE id = ?`, [id]);
+    await db.execute(`UPDATE acct_leads SET status = 'NEW' WHERE id = ? AND legal_business_id = ?`, [id, user.legal_business_id]);
   } else if (action === "customer") {
     if (!lead.phone) return go("error", "Add a mobile number first; customers are found by mobile number.");
     const c = await findOrCreateCustomer(db, { businessId: user.legal_business_id, userId: user.id, name: String(lead.full_name), phone10: String(lead.phone) });
-    await db.execute(`UPDATE acct_leads SET status = 'WON', customer_id = ? WHERE id = ?`, [c.id, id]);
+    await db.execute(`UPDATE acct_leads SET status = 'WON', customer_id = ? WHERE id = ? AND legal_business_id = ?`, [c.id, id, user.legal_business_id]);
     revalidatePath(PAGE);
     redirect(`/accounting/customers/${c.id}`);
   } else {
     if (follow && !dateOk(follow)) return go("error", "The follow-up date does not look right.");
-    await db.execute(`UPDATE acct_leads SET follow_up_on = ?, status = IF(? = '', status, 'FOLLOW_UP'), note = ? WHERE id = ?`,
-      [follow || null, follow, note || null, id]);
+    await db.execute(`UPDATE acct_leads SET follow_up_on = ?, status = IF(? = '', status, 'FOLLOW_UP'), note = ? WHERE id = ? AND legal_business_id = ?`,
+      [follow || null, follow, note || null, id, user.legal_business_id]);
   }
   revalidatePath(PAGE);
   return go("saved", "Saved.");

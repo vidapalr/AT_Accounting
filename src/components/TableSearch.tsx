@@ -33,7 +33,7 @@ export default function TableSearch({ placeholder = "Search this list…", inclu
     const watch = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(apply, 120); });
     watch.observe(root, { childList: true, subtree: true });
     return () => { watch.disconnect(); clearTimeout(timer); };
-  }, [q]);
+  }, [q, includeInputs]);
 
   return (
     <div ref={box} className="no-print" style={{ margin: "10px 0", maxWidth: 460 }}>

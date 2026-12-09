@@ -7,6 +7,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
+import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/staff-performance/targets";
 const go = (month: string, kind: "saved" | "error", text: string): never => redirect(`${PAGE}?month=${month}&${kind}=${encodeURIComponent(text)}`);
@@ -28,6 +29,10 @@ export async function saveTargetsAction(form: FormData) {
   const [staff] = await db.execute<RowDataPacket[]>(`SELECT id FROM acct_employees WHERE legal_business_id = ?`, [user.legal_business_id]);
   const ours = new Set(staff.map((s) => Number(s.id)));
   try {
+    const [old] = await db.execute<RowDataPacket[]>(`SELECT employee_id, sales_target FROM acct_staff_targets WHERE legal_business_id = ? AND target_month = ?`, [user.legal_business_id, month]);
+    const was = new Map(old.map((o) => [Number(o.employee_id), Number(o.sales_target)]));
+    const changes = entries.filter(([id, a]) => ours.has(id) && (was.get(id) ?? null) !== (a === null ? null : Number(a))).map(([id, a]) => ({ employee: id, before: was.get(id) ?? null, after: a === null ? null : Number(a) }));
+    if (changes.length) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "STAFF_TARGETS_CHANGED", subject: "BUSINESS", subjectId: user.legal_business_id, details: { month, changes } });
     for (const [id, amount] of entries) {
       if (!ours.has(id)) continue;
       if (amount === null) await db.execute(`DELETE FROM acct_staff_targets WHERE legal_business_id = ? AND employee_id = ? AND target_month = ?`, [user.legal_business_id, id, month]);
@@ -61,6 +66,7 @@ export async function copyTargetsAction(form: FormData) {
       [month, user.id, user.legal_business_id, before]);
     revalidatePath(PAGE);
     const n = (res as { affectedRows?: number }).affectedRows ?? 0;
+    if (n > 0) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "STAFF_TARGETS_COPIED", subject: "BUSINESS", subjectId: user.legal_business_id, details: { from: before, to: month, count: n } });
     go(month, n > 0 ? "saved" : "error", n > 0 ? `${n} targets copied from last month. Change any that differ and save.` : "Last month had no targets to copy (or everyone already has one).");
   } catch (e) {
     if (isMissingTable(e)) go(month, "error", "Not set up yet. Run the database file 113_helper_and_targets in phpMyAdmin.");

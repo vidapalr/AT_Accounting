@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db";
 import { requireGroupWideChange } from "@/lib/auth";
+import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/products/quantity-prices";
 
@@ -56,6 +57,8 @@ export async function saveQtyPricesAction(form: FormData) {
         [p4, p10, id, businessId]
       );
     }
+    await audit(conn, { businessId, userId: user.id, action: "QUANTITY_PRICES_SAVED", subject: "BUSINESS", subjectId: businessId,
+      details: { off4, off10, items: updates.length } });
     await conn.commit();
   } catch (error) {
     await conn.rollback().catch(() => {});

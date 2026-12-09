@@ -1,5 +1,8 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+import type { RowDataPacket as AuditRow } from "mysql2";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -21,17 +24,16 @@ export async function saveLetterTemplateAction(form: FormData): Promise<void> {
   const body = String(form.get("body") ?? "").replace(/\r\n/g, "\n").trim().slice(0, 20000);
   const needsAcceptance = form.get("needs_acceptance") === "1" ? 1 : 0;
   if (!heading || !body) redirect(`${PAGE}?type=${type}&result=empty`);
+  // Document control: the wording it replaces is kept in the change log, so every earlier version can be read back.
+  const [old] = await db.execute<AuditRow[]>(`SELECT heading, body, needs_acceptance FROM acct_letter_templates WHERE legal_business_id = ? AND letter_type = ?`, [user.legal_business_id, type]);
   await db.execute(
     `INSERT INTO acct_letter_templates (legal_business_id, letter_type, heading, body, needs_acceptance, updated_by)
      VALUES (?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE heading = VALUES(heading), body = VALUES(body), needs_acceptance = VALUES(needs_acceptance), updated_by = VALUES(updated_by)`,
     [user.legal_business_id, type, heading, body, needsAcceptance, user.id]
   );
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'LETTER_TEMPLATE_SAVED', 'LETTER_TEMPLATE', 0, ?)`,
-    [user.legal_business_id, user.id, JSON.stringify({ type })]
-  );
+  await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LETTER_TEMPLATE_SAVED", subject: "LETTER_TEMPLATE", subjectId: 0,
+    details: { type, before: old[0] ? { heading: old[0].heading, body: old[0].body, needs_acceptance: Number(old[0].needs_acceptance) } : "standard wording", after: { heading, body, needs_acceptance: needsAcceptance } } });
   revalidatePath(PAGE);
   redirect(`${PAGE}?type=${type}&result=saved`);
 }
@@ -41,7 +43,9 @@ export async function resetLetterTemplateAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
   const type = String(form.get("letter_type") ?? "");
   if (!isType(type)) redirect(`${PAGE}?result=invalid`);
+  const [old] = await db.execute<AuditRow[]>(`SELECT heading, body FROM acct_letter_templates WHERE legal_business_id = ? AND letter_type = ?`, [user.legal_business_id, type]);
   await db.execute(`DELETE FROM acct_letter_templates WHERE legal_business_id = ? AND letter_type = ?`, [user.legal_business_id, type]);
+  if (old[0]) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LETTER_TEMPLATE_RESET", subject: "LETTER_TEMPLATE", subjectId: 0, details: { type, before: { heading: old[0].heading, body: old[0].body } } });
   revalidatePath(PAGE);
   redirect(`${PAGE}?type=${type}&result=reset`);
 }
@@ -49,12 +53,10 @@ export async function resetLetterTemplateAction(form: FormData): Promise<void> {
 /** Every letter back to the standard (corporate) wording: removes all of the company's own wording. */
 export async function resetAllLetterTemplatesAction(): Promise<void> {
   const user = await requireAccess("salary");
+  const [old] = await db.execute<AuditRow[]>(`SELECT letter_type, heading, body FROM acct_letter_templates WHERE legal_business_id = ?`, [user.legal_business_id]);
   await db.execute(`DELETE FROM acct_letter_templates WHERE legal_business_id = ?`, [user.legal_business_id]);
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'LETTER_TEMPLATES_RESET', 'LETTER_TEMPLATE', 0, '{}')`,
-    [user.legal_business_id, user.id]
-  );
+  await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LETTER_TEMPLATES_RESET", subject: "LETTER_TEMPLATE", subjectId: 0,
+    details: { before: old.map((o) => ({ type: o.letter_type, heading: o.heading, body: o.body })) } });
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=resetall`);
 }

@@ -8,7 +8,6 @@ import { Suspense } from "react";
 import DocumentHeader from "@/components/DocumentHeader";
 import BillTerms from "@/components/BillTerms";
 import { estimateTerms, termsForSale } from "@/lib/bill-terms";
-import { getShopSettings } from "@/lib/shop";
 import { getBrand } from "@/lib/brand";
 import { setInvoiceAddressAction, voidEstimateAction } from "@/lib/sales-actions";
 import BillWatermark from "@/components/BillWatermark";
@@ -160,7 +159,6 @@ async function InvoiceDetails({ params, searchParams }: Props) {
   const gst = isEstimate ? null : await loadInvoiceGst(db, businessId, Number(invoice.id));
   const docWord = isEstimate ? "Estimate" : gst?.kind === "TAX_INVOICE" ? "Tax invoice" : gst?.kind === "BILL_OF_SUPPLY" ? "Bill of supply" : "Invoice";
   const docNo = isEstimate ? String(invoice.estimate_no ?? invoice.invoice_no) : String(invoice.invoice_no);
-  const shop = await getShopSettings(businessId);
   const printedBefore = await printCount(businessId, isEstimate ? "ESTIMATE" : "INVOICE", Number(invoice.id));
   const autoSend = (await autoSendSettings(businessId)).on;
   // Just confirmed at the counter: show "saved", print the bill by itself and say how WhatsApp went.

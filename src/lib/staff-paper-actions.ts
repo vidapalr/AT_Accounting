@@ -1,5 +1,7 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -10,11 +12,10 @@ import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { detectDocumentType, deleteStaffFile, MAX_DOCUMENT_SIZE, saveStaffFile } from "@/lib/document-storage";
 import { aadhaarLast4, folderOf, isPaperKind, paperLabel } from "@/lib/staff-papers";
 import { loadStaffLetter, type LetterQuery } from "@/lib/staff-letter-data";
-import { paperToPdf } from "@/lib/paper-pdf";
 import { letterPackToPdf } from "@/lib/letter-pack-pdf";
 import { makeAcceptedCopy, sendStaffPaper } from "@/lib/letter-send";
 import { getBrand } from "@/lib/brand";
-import { markImageBytes, signDocument } from "@/lib/esign";
+import { signDocument } from "@/lib/esign";
 import { requestOrigin } from "@/lib/tenant";
 import { payslipPdf, sendPayslipPdf } from "@/lib/payslip-pdf";
 
@@ -73,8 +74,9 @@ export async function removeStaffPaperAction(form: FormData): Promise<void> {
     [user.legal_business_id, id, paperId]
   ).catch(() => [[] as Row[]]);
   if (rows.length !== 1) go(page, { tab: "papers", error: "That paper is not in this folder." });
+  // Taken off the folder only: the file itself is kept (employment records are retained; ISO 9001 7.5.3).
   await db.query(`UPDATE acct_employee_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, paperId]);
-  await deleteStaffFile(String(rows[0].storage_key)).catch(() => {});
+  await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "STAFF_PAPER_REMOVED", subject: "EMPLOYEE", subjectId: id, details: { paper: paperId, kind: String(rows[0].kind) } });
   revalidatePath(page);
   go(page, { tab: "papers", saved: `${paperLabel(String(rows[0].kind))} removed from the folder.` });
 }
@@ -89,6 +91,7 @@ export async function saveAadhaarAction(form: FormData): Promise<void> {
   if (typed && last4 === null) go(page, { tab: "papers", error: "An Aadhaar number is 12 digits." });
   try {
     await db.query(`UPDATE acct_employees SET aadhaar_last4 = ? WHERE legal_business_id = ? AND id = ?`, [last4 || null, user.legal_business_id, id]);
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "AADHAAR_LAST4_SAVED", subject: "EMPLOYEE", subjectId: id });
   } catch (error) {
     if (isRedirect(error)) throw error;
     if (!isMissingColumn(error)) throw error;

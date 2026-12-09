@@ -1,5 +1,8 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+import { saveBusinessSettings } from "@/lib/business-settings";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -24,12 +27,7 @@ export async function saveShopWhatsappAction(formData: FormData) {
   const user = await requireAccess("products");
   const phone = normalizePhone(String(formData.get("whatsapp") ?? ""));
   if (!phone) redirect("/accounting/catalogue?shop=invalid");
-  await db.execute(
-    `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by)
-     VALUES (?, 'shop_whatsapp', ?, ?)
-     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
-    [user.legal_business_id, phone, user.id]
-  );
+  await saveBusinessSettings(user.legal_business_id, { shop_whatsapp: phone }, user.id);
   revalidatePath("/shop");
   redirect("/accounting/catalogue?shop=saved");
 }
@@ -92,6 +90,12 @@ export async function saveShopPricesAction(formData: FormData) {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+    const ids = updates.map(([, id]) => id);
+    const [old] = ids.length ? await conn.query<import("mysql2").RowDataPacket[]>(
+      `SELECT id, shop_price FROM acct_product_variants WHERE legal_business_id = ? AND id IN (?)`, [businessId, ids]) : [[] as import("mysql2").RowDataPacket[]];
+    const was = new Map(old.map((o) => [Number(o.id), o.shop_price === null ? null : Number(o.shop_price)]));
+    const changes = updates.filter(([p, id]) => (was.get(id) ?? null) !== (p === null ? null : Number(p))).map(([p, id]) => ({ item: id, before: was.get(id) ?? null, after: p === null ? null : Number(p) }));
+    if (changes.length) await audit(conn, { businessId, userId: user.id, action: "SHOP_PRICES_CHANGED", subject: "BUSINESS", subjectId: businessId, details: { changes: changes.slice(0, 500) } });
     for (const [price, id] of updates) {
       await conn.execute(
         `UPDATE acct_product_variants SET shop_price = ? WHERE id = ? AND legal_business_id = ?`,

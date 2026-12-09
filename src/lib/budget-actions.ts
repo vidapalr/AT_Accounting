@@ -7,6 +7,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { monthRange, rupeesToPaise } from "@/lib/budget-math";
+import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/budgets";
 
@@ -38,6 +39,8 @@ export async function saveBudgetsAction(form: FormData): Promise<void> {
          ON DUPLICATE KEY UPDATE sales_target = VALUES(sales_target), expense_limit = VALUES(expense_limit), updated_by = VALUES(updated_by)`,
         [biz, month, id, sales.toString(), exp.toString(), user.id]);
     }
+    await audit(conn, { businessId: biz, userId: user.id, action: "BUDGETS_SAVED", subject: "BUSINESS", subjectId: biz,
+      details: { month, branches: rows.map(([id, s, e]) => ({ branch: id, sales: s, spending: e })) } });
     await conn.commit();
   } catch (error) {
     if (conn) await conn.rollback().catch(() => undefined);

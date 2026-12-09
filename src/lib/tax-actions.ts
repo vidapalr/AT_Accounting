@@ -1,5 +1,7 @@
 "use server";
 
+import { audit, changedFields } from "@/lib/audit";
+
 /** Income tax and year-end pack: settings, challans, the tax statement, papers, loans, PAN. */
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -114,9 +116,11 @@ export async function addChallanAction(form: FormData): Promise<void> {
 export async function cancelChallanAction(form: FormData): Promise<void> {
   const user = await requireAccess("tax");
   const year = yearOf(form) ?? 0;
-  await on089(CHALLANS, year, () =>
-    db.execute(`UPDATE acct_tax_challans SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, Number(text(form, "id"))])
-  );
+  const challanId = Number(text(form, "id"));
+  await on089(CHALLANS, year, async () => {
+    const [r] = await db.execute(`UPDATE acct_tax_challans SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ? AND status <> 'CANCELLED'`, [user.legal_business_id, challanId]);
+    if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "TAX_CHALLAN_CANCELLED", subject: "TAX_CHALLAN", subjectId: challanId, details: { year } });
+  });
   revalidatePath(BASE);
   go(CHALLANS, { year: String(year), saved: "Payment removed." });
 }
@@ -191,9 +195,11 @@ export async function removeTaxPaperAction(form: FormData): Promise<void> {
   const user = await requireAccess("tax");
   const year = yearOf(form) ?? 0;
   const page = text(form, "back") === "loans" ? `${BASE}/loans` : STATEMENT;
-  await on089(page, year, () =>
-    db.execute(`UPDATE acct_tax_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, Number(text(form, "id"))])
-  );
+  const paperId = Number(text(form, "id"));
+  await on089(page, year, async () => {
+    const [r] = await db.execute(`UPDATE acct_tax_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ? AND status <> 'REMOVED'`, [user.legal_business_id, paperId]);
+    if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "TAX_PAPER_REMOVED", subject: "TAX_DOCUMENT", subjectId: paperId, details: { year } });
+  });
   revalidatePath(BASE);
   go(page, { year: String(year), saved: "Paper removed from the list." });
 }
@@ -226,6 +232,14 @@ export async function saveLoanAction(form: FormData): Promise<void> {
   const values = [lender, kind, text(form, "lender_account_no").slice(0, 40) || null, takenOn, rupees(principal!), Math.round(rate * 100), months, firstMonth || null, emi ? rupees(emi) : null, text(form, "note").slice(0, 250) || null];
   await on089(LOANS, year, async () => {
     if (id) {
+      const [old] = await db.query<RowDataPacket[]>(
+        `SELECT lender_name, loan_kind, lender_account_no, DATE_FORMAT(taken_on, '%Y-%m-%d') AS taken_on, principal, rate_bps, tenure_months, first_emi_month, emi, note, status
+           FROM acct_loans WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, id]);
+      const keys = ["lender_name", "loan_kind", "lender_account_no", "taken_on", "principal", "rate_bps", "tenure_months", "first_emi_month", "emi", "note"];
+      const after: Record<string, unknown> = Object.fromEntries(keys.map((k, i) => [k, values[i]]));
+      after.status = text(form, "status") === "CLOSED" ? "CLOSED" : "OPEN";
+      const diff = changedFields(old[0], after);
+      if (Object.keys(diff).length) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LOAN_CHANGED", subject: "LOAN", subjectId: id, details: diff });
       await db.execute(
         `UPDATE acct_loans SET lender_name = ?, loan_kind = ?, lender_account_no = ?, taken_on = ?, principal = ?, rate_bps = ?, tenure_months = ?, first_emi_month = ?, emi = ?, note = ?, status = ?
           WHERE legal_business_id = ? AND id = ?`,
@@ -238,6 +252,7 @@ export async function saveLoanAction(form: FormData): Promise<void> {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [user.legal_business_id, code, ...values, user.id]
       );
+      await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LOAN_ADDED", subject: "LOAN", subjectId: 0, details: { loan_code: code, lender } });
     }
   });
   revalidatePath(LOANS);
@@ -270,6 +285,7 @@ export async function saveLoanYearAction(form: FormData): Promise<void> {
                                certified_closing = VALUES(certified_closing), updated_by = VALUES(updated_by)`,
       [loanId, user.legal_business_id, year, interest, principal, closing, user.id]
     );
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "LOAN_CERTIFICATE_SAVED", subject: "LOAN", subjectId: loanId, details: { year, interest, principal, closing } });
   });
   revalidatePath(LOANS);
   go(LOANS, { year: String(year), saved: "Certificate figures saved." });
@@ -310,7 +326,11 @@ export async function savePartyPanAction(form: FormData): Promise<void> {
   const pan = text(form, "pan").toUpperCase();
   if (!isPan(pan)) go(FIGURES, { year: String(year), error: "A PAN is 5 letters, 4 numbers and 1 letter, e.g. ABCDE1234F." });
   const table = text(form, "party") === "supplier" ? "acct_suppliers" : "acct_customers";
-  await on089(FIGURES, year, () => db.execute(`UPDATE ${table} SET pan = ? WHERE legal_business_id = ? AND id = ?`, [pan, user.legal_business_id, Number(text(form, "id"))]));
+  const partyId = Number(text(form, "id"));
+  await on089(FIGURES, year, async () => {
+    await db.execute(`UPDATE ${table} SET pan = ? WHERE legal_business_id = ? AND id = ?`, [pan, user.legal_business_id, partyId]);
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "PARTY_PAN_SAVED", subject: table === "acct_suppliers" ? "SUPPLIER" : "CUSTOMER", subjectId: partyId, details: { pan } });
+  });
   revalidatePath(FIGURES);
   go(FIGURES, { year: String(year), saved: "PAN saved." });
 }

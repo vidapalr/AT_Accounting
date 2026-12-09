@@ -1,5 +1,7 @@
 "use server";
 
+import { audit, changedFields } from "@/lib/audit";
+
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
@@ -132,7 +134,7 @@ export async function updateCustomerAction(form: FormData): Promise<void> {
 
   // Only the owner changes the credit limit.
   const [current] = await db.execute<RowDataPacket[]>(
-    `SELECT credit_limit FROM acct_customers WHERE legal_business_id = ? AND id = ?`,
+    `SELECT full_name, phone, customer_type, address, city, gstin, credit_limit, whatsapp_opt_in, notes FROM acct_customers WHERE legal_business_id = ? AND id = ?`,
     [businessId, id]
   );
   if (current.length === 0) redirect(`${PAGE}?result=invalid`);
@@ -150,6 +152,10 @@ export async function updateCustomerAction(form: FormData): Promise<void> {
         data.gstin, limit, data.optIn, data.notes, businessId, id,
       ]
     );
+    const diff = changedFields(current[0], { full_name: data.name, phone: data.phone, customer_type: data.type, address: data.address, city: data.city,
+      gstin: data.gstin, credit_limit: limit === null ? null : Number(limit), whatsapp_opt_in: data.optIn, notes: data.notes });
+    if (current[0] && Number(current[0].credit_limit) === Number(limit)) delete diff.credit_limit;
+    if (Object.keys(diff).length) await audit(db, { businessId, userId: user.id, action: "CUSTOMER_CHANGED", subject: "CUSTOMER", subjectId: id, details: diff });
   } catch (error) {
     console.error("Customer update failed:", error);
     redirect(`${back}?result=failed`);

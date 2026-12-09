@@ -5,6 +5,8 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db";
 import { requireGroupWideChange } from "@/lib/auth";
+import { audit } from "@/lib/audit";
+import type { RowDataPacket } from "mysql2";
 
 const PAGE = "/accounting/products/selling-prices";
 
@@ -35,6 +37,20 @@ export async function saveSellingPricesAction(form: FormData) {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+    // Price changes are kept in the change log with the old price (only the items that really changed).
+    const ids = [...rows.keys()];
+    const [old] = ids.length ? await conn.query<RowDataPacket[]>(
+      `SELECT variant_id, min_price, max_price, suggested_price FROM acct_selling_prices WHERE legal_business_id = ? AND variant_id IN (?)`, [businessId, ids]) : [[] as RowDataPacket[]];
+    const was = new Map(old.map((o) => [Number(o.variant_id), o]));
+    const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    const changes = ids.flatMap((id) => {
+      const r = rows.get(id)!;
+      const o = was.get(id);
+      const before = [num(o?.min_price), num(o?.max_price), num(o?.suggested_price)];
+      const after = [num(r.min), num(r.max), num(r.sug)];
+      return before.some((b, i) => b !== after[i]) ? [{ item: id, before, after }] : [];
+    });
+    if (changes.length) await audit(conn, { businessId, userId: user.id, action: "SELLING_PRICES_CHANGED", subject: "BUSINESS", subjectId: businessId, details: { changes: changes.slice(0, 500), more: Math.max(0, changes.length - 500) } });
     for (const [id, r] of rows) {
       if (r.min === null && r.max === null && r.sug === null) {
         await conn.execute("DELETE FROM acct_selling_prices WHERE legal_business_id = ? AND variant_id = ?", [businessId, id]);

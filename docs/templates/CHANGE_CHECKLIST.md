@@ -17,6 +17,8 @@ Copy this list into the pull request or delivery note and tick each line. A chan
 - [ ] **No copied code.** Styles from `src/lib/ui/styles.ts`, money and dates from `src/lib/format.ts`, screen parts from `src/components/ui`. If you are about to paste a block from another file, move it to a shared module instead.
 - [ ] Every page and server action starts with `requireAccess()` / `requireGroupOwner()`; every query filters by `legal_business_id`.
 - [ ] Money in paise (`bigint`); posted journals never edited (reverse instead).
+- [ ] **Records (ISO 9001 7.5.3).** Every change to an existing record, every removal and every setting writes to the change log with `audit()` (`src/lib/audit.ts`), with the old and new value, inside the same transaction. New records keep `created_by`. Records are never hard-deleted: mark them REMOVED / CANCELLED / VOID and keep files. Settings go through `saveBusinessSettings()` (logs itself).
+- [ ] Documents people sign or print (letters, terms, agreements) keep their earlier versions (change log or a version table).
 - [ ] Business logic in `src/lib` (pure functions where possible), not inside pages, so the future mobile app can reuse it.
 - [ ] Plain words on screen, big buttons, works on a phone (owner's design rules in `CLAUDE.md`).
 
@@ -26,7 +28,7 @@ Copy this list into the pull request or delivery note and tick each line. A chan
 
 ## 4. Tests and checks
 - [ ] Unit test for every new pure function (`tests/*.test.mjs`).
-- [ ] `npm.cmd test`, `npm.cmd run lint`, `npm.cmd run build` all pass.
+- [ ] `npm.cmd test`, `npm.cmd run lint` (no warnings), `npm.cmd run build` all pass; `npm audit` shows no known weaknesses.
 - [ ] Opened the screen on a phone-sized window and a desktop.
 
 ## 5. Delivery

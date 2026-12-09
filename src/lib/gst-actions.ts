@@ -1,5 +1,7 @@
 "use server";
 
+import { audit } from "@/lib/audit";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -46,6 +48,11 @@ export async function saveGstSettingsAction(formData: FormData) {
     ["gst_effective_date", registered ? effective : ""],
     ["gst_composition_rate", compRate],
   ];
+  const [oldRows] = await db.query<import("mysql2").RowDataPacket[]>(
+    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN (?)`, [user.legal_business_id, values.map(([k]) => k)]);
+  const before = Object.fromEntries(oldRows.map((r) => [String(r.setting_key), String(r.setting_value)]));
+  const changed = values.filter(([k, v]) => (before[k] ?? "") !== v).map(([k, v]) => ({ setting: k, before: before[k] ?? null, after: v }));
+  if (changed.length) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "GST_SETTINGS_CHANGED", subject: "BUSINESS", subjectId: user.legal_business_id, details: { changed } });
   for (const [key, value] of values) {
     await db.execute(
       `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by)
@@ -97,6 +104,7 @@ export async function saveProductGstAction(formData: FormData) {
           if (!isMissingColumn(e)) throw e; // migration 090 not run: the price rule is kept for later
         });
     }
+    await audit(conn, { businessId: user.legal_business_id, userId: user.id, action: "PRODUCT_GST_SAVED", subject: "BUSINESS", subjectId: user.legal_business_id });
     await conn.commit();
   } catch {
     await conn.rollback();
@@ -115,6 +123,7 @@ export async function saveProductGstAction(formData: FormData) {
 export async function applyGarmentRuleAction() {
   const user = await requireGroupWideChange("products", "/accounting/products/gst");
   try {
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "GST_GARMENT_RULE_APPLIED", subject: "BUSINESS", subjectId: user.legal_business_id });
     await db.execute(
       `UPDATE acct_products SET gst_rate = 5, gst_rate_high = 18, gst_price_limit = 2500
         WHERE legal_business_id = ? AND (hsn_code LIKE '61%' OR hsn_code LIKE '62%' OR hsn_code LIKE '63%')`,
@@ -170,7 +179,7 @@ export async function recordGstPaymentAction(formData: FormData) {
   try {
     await conn.beginTransaction();
     const no = await nextCode(conn, { table: "acct_gst_payments", column: "payment_no", prefix: "GSTP-", width: 4, where: "legal_business_id = ?", params: [businessId] });
-    await conn.execute(
+    const [ins] = await conn.execute<import("mysql2").ResultSetHeader>(
       `INSERT INTO acct_gst_payments (legal_business_id, payment_no, scheme, period_from, period_to, paid_on, settled_cgst, settled_sgst, settled_igst,
          itc_cgst, itc_sgst, itc_igst, rcm_cash, composition_tax, interest_fee, cash_total, paid_from, bank_account_id, cash_account_id, challan_ref, note, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -179,6 +188,7 @@ export async function recordGstPaymentAction(formData: FormData) {
        bank ? "BANK" : "CASH", bank ? Number(bank[1]) : null, cash ? Number(cash[1]) : null,
        String(formData.get("challan_ref") ?? "").trim().slice(0, 40) || null, String(formData.get("note") ?? "").trim().slice(0, 250) || null, user.id]
     );
+    await audit(conn, { businessId, userId: user.id, action: "GST_PAYMENT_RECORDED", subject: "GST_PAYMENT", subjectId: ins.insertId, details: { payment_no: no, period: range.label, cash_total: pText(cashTotal) } });
     await conn.commit();
   } catch (e) {
     await conn.rollback();
@@ -195,7 +205,11 @@ export async function recordGstPaymentAction(formData: FormData) {
 export async function cancelGstPaymentAction(formData: FormData) {
   const user = await requireAccess("tax");
   const ym = String(formData.get("ym") ?? "");
-  await db.execute(`UPDATE acct_gst_payments SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, Number(formData.get("id"))]);
+  const id = Number(formData.get("id"));
+  const [r] = await db.execute(`UPDATE acct_gst_payments SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ? AND status <> 'CANCELLED'`, [user.legal_business_id, id]);
+  if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) {
+    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "GST_PAYMENT_CANCELLED", subject: "GST_PAYMENT", subjectId: id });
+  }
   revalidatePath(GST_PAGE);
   redirect(`${GST_PAGE}?ym=${encodeURIComponent(ym)}&saved=${encodeURIComponent("Payment removed.")}`);
 }

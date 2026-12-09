@@ -8,7 +8,7 @@ import { requireAccess } from "@/lib/auth";
 import { canRedoCashClosing } from "@/lib/access";
 import { closeCashDayAction } from "@/lib/cash-closing-actions";
 import { dayBefore, loadCashMovements, previousClosing } from "@/lib/cash-closing";
-import { drawerVsBooks, expectedCash, paiseText } from "@/lib/cash-math";
+import { drawerVsBooks, expectedCash } from "@/lib/cash-math";
 import { getAccountPositions } from "@/lib/reports/report-data";
 import NoteCounter from "@/components/accounting/NoteCounter";
 import { NOTE_KINDS, cleanNotes, expectedNotes, notesValue } from "@/lib/cash-notes";

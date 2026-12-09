@@ -4,7 +4,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { loadBookLines } from "@/lib/bank-statement-data";
-import { importStatementAction, ignoreLineAction, rematchAction, unmatchLineAction } from "@/lib/bank-statement-actions";
+import { importStatementAction, ignoreLineAction, rematchAction } from "@/lib/bank-statement-actions";
 import { cellTopCompact as cell, box } from "@/lib/ui/styles";
 
 type Props = { searchParams: Promise<{ bank?: string; saved?: string; error?: string }> };
