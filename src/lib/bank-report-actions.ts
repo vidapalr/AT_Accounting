@@ -8,6 +8,8 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { scopeOf } from "@/lib/scope";
 import { parseRupees, todayInIndia } from "@/lib/reports/money";
+import { audit } from "@/lib/audit";
+import { CHAPTERS, cleanChapters } from "@/lib/bank-report/chapters";
 import { COST_ROWS, inputsToJson, nextFinancialYearStart, type CostKind, type CostLine, type Inputs } from "@/lib/bank-report/engine";
 
 const PAGE = "/accounting/bank-report";
@@ -64,6 +66,8 @@ function readInputs(form: FormData): Inputs {
   return {
     purpose: String(form.get("purpose") ?? "").trim().slice(0, 140),
     loanAmount: money(form.get("loan_amount")),
+    loanKind: form.get("loan_kind") === "OD" ? "OD" : "TERM",
+    odUseBp: pct(form.get("od_use"), 100, 0, 100),
     rateBp: pct(form.get("rate"), 11, 0, 40),
     tenureMonths,
     moratoriumMonths: whole(form.get("moratorium_months"), 0, 0, Math.min(36, tenureMonths)),
@@ -82,6 +86,15 @@ function readInputs(form: FormData): Inputs {
     debtorDays: maybeDays(form.get("debtor_days")),
     creditorDays: maybeDays(form.get("creditor_days")),
     startsOn: /^\d{4}-04-01$/.test(String(form.get("starts_on") ?? "")) ? String(form.get("starts_on")) : nextFinancialYearStart(todayInIndia()),
+    expansion: {
+      perYear: Array.from({ length: 7 }, (_, k) => whole(form.get(`exp_y${k + 1}`), 0, 0, 100)),
+      setupCost: money(form.get("exp_setup")), firstStock: money(form.get("exp_stock")), yearSales: money(form.get("exp_sales")),
+      monthlyCosts: money(form.get("exp_costs")), partnerShareBp: pct(form.get("exp_partner"), 0, 0, 100),
+    },
+    factory: {
+      startYear: whole(form.get("fac_start"), 0, 0, 7), capex: money(form.get("fac_capex")), yearSales: money(form.get("fac_sales")),
+      marginBp: pct(form.get("fac_margin"), 25, 0, 95), monthlyCosts: money(form.get("fac_costs")),
+    },
   };
 }
 
@@ -157,4 +170,46 @@ export async function removeBankReportAction(form: FormData): Promise<void> {
   await db.execute(`UPDATE acct_bank_reports SET status = 'INACTIVE', updated_by = ? WHERE id = ? AND legal_business_id = ?`, [user.id, id, user.legal_business_id]);
   revalidatePath(PAGE);
   back("removed");
+}
+
+/**
+ * Save the written chapters. A chapter left exactly as the app's draft is not stored, so it keeps following the
+ * figures; "Put the draft back" removes your wording for one chapter. Any change takes off the review tick.
+ */
+export async function saveBankChaptersAction(form: FormData): Promise<void> {
+  const user = await whoMayEdit();
+  const biz = user.legal_business_id;
+  const id = Number(form.get("id"));
+  if (!Number.isInteger(id) || id <= 0) back("save-first");
+  const reset = String(form.get("reset") ?? "");
+  let before: Record<string, string> = {};
+  try {
+    const [rows] = await db.execute<RowDataPacket[]>(`SELECT chapters_json FROM acct_bank_reports WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`, [id, biz]);
+    if (!rows[0]) back("missing");
+    before = cleanChapters(rows[0].chapters_json ? JSON.parse(String(rows[0].chapters_json)) : {}) as Record<string, string>;
+  } catch (e) {
+    if ((e as { code?: string }).code === "ER_BAD_FIELD_ERROR") back("no-chapters", id);
+    if ((e as { digest?: string }).digest?.startsWith?.("NEXT_REDIRECT")) throw e;
+    throw e;
+  }
+  const next: Record<string, string> = { ...before };
+  for (const c of CHAPTERS) {
+    if (reset) continue;
+    const text = String(form.get(`ch_${c.key}`) ?? "").replace(/\r\n/g, "\n").trim().slice(0, 8000);
+    const draft = String(form.get(`draft_${c.key}`) ?? "").replace(/\r\n/g, "\n").trim();
+    if (!text || text === draft) delete next[c.key];
+    else next[c.key] = text;
+  }
+  if (reset && CHAPTERS.some((c) => c.key === reset)) delete next[reset];
+  const changed = CHAPTERS.filter((c) => (before[c.key] ?? null) !== (next[c.key] ?? null)).map((c) => c.key);
+  if (changed.length) {
+    await db.execute(
+      `UPDATE acct_bank_reports SET chapters_json = ?, reviewed_by = NULL, reviewed_at = NULL, updated_by = ? WHERE id = ? AND legal_business_id = ?`,
+      [JSON.stringify(next), user.id, id, biz]
+    );
+    await audit(db, { businessId: biz, userId: user.id, action: "BANK_REPORT_CHAPTERS_SAVED", subject: "BANK_REPORT", subjectId: id,
+      details: { chapters: changed.map((k) => ({ chapter: k, before: before[k] ?? "draft", after: next[k] ?? "draft" })) } });
+  }
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?id=${id}&result=${changed.length ? "chapters-saved" : "chapters-same"}#chapters`);
 }

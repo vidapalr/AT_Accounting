@@ -75,3 +75,56 @@ export async function loadActuals(businessId: number, to: string): Promise<Actua
   a.months = a.netSales > 0n || a.runningExpenses > 0n ? monthsBetween(from, to) : 0;
   return a;
 }
+
+/** What the app knows about the business for the written chapters (the report's own figures are added by the page). */
+export async function loadBusinessFacts(businessId: number): Promise<{
+  legalName: string; legalForm: string | null; startedYear: number | null; booksSince: string | null; gstin: string | null; udyam: string | null;
+  owner: string | null; divisions: Array<{ name: string; trade: string | null; branches: Array<{ name: string; city: string | null; openedOn: string | null }> }>;
+  staff: number; seats: Array<{ title: string; holder: string | null }>; products: number; customers: number; documents: string[];
+}> {
+  const safe = async <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => { try { return await fn(); } catch { return fallback; } };
+  const [biz] = await db.execute<Row[]>(`SELECT * FROM acct_legal_businesses WHERE id = ?`, [businessId]);
+  const b = biz[0] ?? {};
+  const [first] = await db.execute<Row[]>(`SELECT DATE_FORMAT(MIN(entry_date), '%d-%m-%Y') AS d FROM acct_journal_entries WHERE legal_business_id = ? AND status = 'POSTED'`, [businessId]);
+  const owner = await safe(async () => {
+    const [seat] = await db.execute<Row[]>(
+      `SELECT e.full_name FROM acct_positions p JOIN acct_employees e ON e.id = p.holder_employee_id AND e.legal_business_id = p.legal_business_id
+        WHERE p.legal_business_id = ? AND p.status = 'ACTIVE' AND p.reports_to_position_id IS NULL AND e.status <> 'LEFT' ORDER BY p.sort_order, p.id LIMIT 1`, [businessId]);
+    if (seat[0]) return String(seat[0].full_name);
+    const [u] = await db.execute<Row[]>(
+      `SELECT u.full_name FROM acct_user_access a JOIN acct_app_users u ON u.id = a.user_id WHERE a.legal_business_id = ? AND a.role = 'GROUP_OWNER' ORDER BY u.id LIMIT 1`, [businessId]);
+    return u[0] ? String(u[0].full_name) : null;
+  }, null);
+  const [divs] = await db.execute<Row[]>(`SELECT id, name, trade_type FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY name`, [businessId]).catch(() => [[] as Row[]]);
+  const [brs] = await db.execute<Row[]>(
+    `SELECT division_id, branch_name, city, DATE_FORMAT(opened_on, '%d-%m-%Y') AS opened FROM acct_branches WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY branch_name`, [businessId]);
+  const count = async (sql: string) => safe(async () => { const [r] = await db.execute<Row[]>(sql, [businessId]); return Number(r[0]?.n ?? 0); }, 0);
+  const seats = await safe(async () => {
+    const [r] = await db.execute<Row[]>(
+      `SELECT p.title, CASE WHEN e.status = 'LEFT' THEN NULL ELSE e.full_name END AS holder FROM acct_positions p
+         LEFT JOIN acct_employees e ON e.id = p.holder_employee_id AND e.legal_business_id = p.legal_business_id
+        WHERE p.legal_business_id = ? AND p.status = 'ACTIVE' ORDER BY p.sort_order, p.id`, [businessId]);
+    return r.map((x) => ({ title: String(x.title), holder: x.holder === null ? null : String(x.holder) }));
+  }, [] as Array<{ title: string; holder: string | null }>);
+  const DOC_WORDS: Record<string, string> = { GST_CERTIFICATE: "GST registration", PAN_DOCUMENT: "PAN", UDYAM_CERTIFICATE: "Udyam (MSME) registration", REGISTRATION_CERTIFICATE: "business registration" };
+  const documents = await safe(async () => {
+    const [r] = await db.execute<Row[]>(
+      `SELECT document_type, document_name FROM acct_business_documents WHERE legal_business_id = ? AND status = 'ACTIVE' AND document_type <> 'AGREEMENT' ORDER BY id`, [businessId]);
+    return [...new Set(r.map((x) => DOC_WORDS[String(x.document_type)] ?? String(x.document_name)))];
+  }, [] as string[]);
+  const text = (v: unknown) => (v === null || v === undefined || String(v).trim() === "" ? null : String(v));
+  return {
+    legalName: String(b.legal_name ?? b.trading_name ?? ""), legalForm: text(b.legal_form),
+    startedYear: b.registration_year ? Number(b.registration_year) : null, booksSince: text(first[0]?.d),
+    gstin: text(b.gstin), udyam: text(b.udyam_registration_no), owner,
+    divisions: divs.map((d) => ({
+      name: String(d.name), trade: text(d.trade_type),
+      branches: brs.filter((x) => Number(x.division_id) === Number(d.id)).map((x) => ({ name: String(x.branch_name), city: text(x.city), openedOn: text(x.opened) })),
+    })),
+    staff: await count(`SELECT COUNT(*) AS n FROM acct_employees WHERE legal_business_id = ? AND status <> 'LEFT'`),
+    seats,
+    products: await count(`SELECT COUNT(*) AS n FROM acct_products WHERE legal_business_id = ? AND status = 'ACTIVE'`),
+    customers: await count(`SELECT COUNT(*) AS n FROM acct_customers WHERE legal_business_id = ?`),
+    documents,
+  };
+}
