@@ -32,8 +32,92 @@ export type Actuals = {
 export type CostKind = "FIXED" | "WORKING";
 export type CostLine = { label: string; amount: bigint; kind: CostKind };
 
+/**
+ * New branches opened over the projection years (owner, 9 Dec 2026: 10–15 branches in 3 years). A branch opened in
+ * a year is counted for half that year (openings spread through the year), then a full year growing at the sales
+ * growth rate. Branch partners may pay a share of the set-up and first stock (counted as their money brought in).
+ */
+export type Expansion = {
+  /** New branches opened in projection year 1, 2, 3 ... */
+  perYear: number[];
+  setupCost: bigint;
+  firstStock: bigint;
+  /** Sales of one branch in its first full year. */
+  yearSales: bigint;
+  /** Rent, salaries, power of one branch, per month. */
+  monthlyCosts: bigint;
+  /** Share of set-up and first stock paid by the branch partner (basis points). */
+  partnerShareBp: number;
+};
+
+/** Own manufacturing (owner, 9 Dec 2026: nighties and tops within 5 years). startYear 0 = no factory in the plan. */
+export type Factory = {
+  startYear: number;
+  capex: bigint;
+  /** Sales to outside buyers in the first full year. */
+  yearSales: bigint;
+  marginBp: number;
+  monthlyCosts: bigint;
+};
+
+export const NO_EXPANSION: Expansion = { perYear: [], setupCost: 0n, firstStock: 0n, yearSales: 0n, monthlyCosts: 0n, partnerShareBp: 0 };
+export const NO_FACTORY: Factory = { startYear: 0, capex: 0n, yearSales: 0n, marginBp: 2500, monthlyCosts: 0n };
+
+export type PlanYear = {
+  newBranches: number;
+  branchesAtEnd: number;
+  branchSales: bigint;
+  branchCosts: bigint;
+  setup: bigint;
+  partnerMoney: bigint;
+  factorySales: bigint;
+  factoryCosts: bigint;
+  factoryCapex: bigint;
+};
+
+/**
+ * The plan year by year (1..n), pure. Openings in a year earn half a year; later years a full year grown by
+ * `growthBp`. The factory starts in `startYear` (half a year), then grows the same way.
+ */
+export function planByYear(e: Expansion, f: Factory, n: number, growthBp: number): PlanYear[] {
+  const out: PlanYear[] = [];
+  let open = 0;
+  for (let y = 1; y <= n; y++) {
+    const fresh = Math.max(0, Math.min(100, Math.round(e.perYear[y - 1] ?? 0)));
+    let sales = 0n;
+    let costs = 0n;
+    for (let k = 1; k <= y; k++) {
+      const cohort = Math.max(0, Math.min(100, Math.round(e.perYear[k - 1] ?? 0)));
+      if (!cohort) continue;
+      const c = BigInt(cohort);
+      if (k === y) {
+        sales += (e.yearSales * c) / 2n;
+        costs += e.monthlyCosts * 6n * c;
+      } else {
+        sales += grow(e.yearSales, growthBp, y - k - 1) * c;
+        costs += e.monthlyCosts * 12n * c;
+      }
+    }
+    open += fresh;
+    const setup = e.setupCost * BigInt(fresh);
+    const partnerMoney = bp((e.setupCost + e.firstStock) * BigInt(fresh), e.partnerShareBp);
+    const fy = f.startYear > 0 && y >= f.startYear ? y - f.startYear : -1;
+    out.push({
+      newBranches: fresh, branchesAtEnd: open, branchSales: sales, branchCosts: costs, setup, partnerMoney,
+      factorySales: fy < 0 ? 0n : fy === 0 ? f.yearSales / 2n : grow(f.yearSales, growthBp, fy - 1),
+      factoryCosts: fy < 0 ? 0n : f.monthlyCosts * (fy === 0 ? 6n : 12n),
+      factoryCapex: fy === 0 ? f.capex : 0n,
+    });
+  }
+  return out;
+}
+
 export type Inputs = {
   purpose: string;
+  /** TERM: repaid in monthly instalments. OD: an overdraft limit renewed every year, interest on the amount used. */
+  loanKind?: "TERM" | "OD";
+  /** OD only: average share of the limit in use (basis points; 10000 = fully used, the safe assumption). */
+  odUseBp?: number;
   loanAmount: bigint;
   /** Yearly interest, basis points (11.5% = 1150). */
   rateBp: number;
@@ -61,6 +145,8 @@ export type Inputs = {
   creditorDays: number | null;
   /** First day of projection year 1 (YYYY-MM-DD). */
   startsOn: string;
+  expansion: Expansion;
+  factory: Factory;
 };
 
 export type YearFigures = {
@@ -115,6 +201,7 @@ export type Report = {
   fixedCost: bigint;
   workingCost: bigint;
   years: YearFigures[];
+  plan: PlanYear[];
   repayment: RepaymentYear[];
   averageDscr: number | null;
   minimumDscr: number | null;
@@ -245,10 +332,12 @@ export function buildReport(a: Actuals, i: Inputs): Report {
   if (projectCost > 0n && i.loanAmount + i.ownMoney !== projectCost) {
     warnings.push(`Loan plus your own money (${rupees(i.loanAmount + i.ownMoney)}) is not equal to the project cost (${rupees(projectCost)}).`);
   }
-  if (i.loanAmount > 0n && i.tenureMonths <= i.moratoriumMonths) warnings.push("The interest-only months are as long as the loan: nothing would be repaid. Shorten the holiday or lengthen the loan.");
+  if (i.loanKind !== "OD" && i.loanAmount > 0n && i.tenureMonths <= i.moratoriumMonths) warnings.push("The interest-only months are as long as the loan: nothing would be repaid. Shorten the holiday or lengthen the loan.");
 
   const labels = Array.from({ length: n }, (_, k) => yearLabel(i.startsOn, k));
-  const { emi, rows: repayment } = repaymentSchedule(i.loanAmount, i.rateBp, i.tenureMonths, i.moratoriumMonths, n, labels);
+  const { emi, rows: repayment } = i.loanKind === "OD"
+    ? odSchedule(i.loanAmount, i.rateBp, i.odUseBp ?? 10000, labels)
+    : repaymentSchedule(i.loanAmount, i.rateBp, i.tenureMonths, i.moratoriumMonths, n, labels);
 
   // Year 0 position from the books; net worth is what is left, so it always balances.
   const totalAssets0 = a.cashBank + a.receivables + a.inventory + a.otherCurrentAssets + a.fixedAssetsNet + a.otherAssets;
@@ -283,14 +372,17 @@ export function buildReport(a: Actuals, i: Inputs): Report {
   year0.pat = year0.pbt;
   year0.netMarginPct = year0.sales > 0n ? Math.round((Number(year0.pat) / Number(year0.sales)) * 1000) / 10 : null;
 
+  const plan = planByYear(i.expansion ?? NO_EXPANSION, i.factory ?? NO_FACTORY, n, i.salesGrowthBp);
   const out: YearFigures[] = [year0];
   let prev = year0;
   for (let y = 1; y <= n; y++) {
-    const sales = grow(baseSales, i.salesGrowthBp, y) + grow(i.projectSales, i.salesGrowthBp, y - 1);
-    const gross = bp(sales, marginBp);
+    const p = plan[y - 1];
+    const shopSales = grow(baseSales, i.salesGrowthBp, y) + grow(i.projectSales, i.salesGrowthBp, y - 1) + p.branchSales;
+    const sales = shopSales + p.factorySales;
+    const gross = bp(shopSales, marginBp) + bp(p.factorySales, (i.factory ?? NO_FACTORY).marginBp);
     const cogs = sales - gross;
-    const expenses = grow(baseExpenses, i.expenseGrowthBp, y);
-    const capex = y === 1 ? fixedCost : 0n;
+    const expenses = grow(baseExpenses, i.expenseGrowthBp, y) + p.branchCosts + p.factoryCosts;
+    const capex = (y === 1 ? fixedCost : 0n) + p.setup + p.factoryCapex;
     const depreciation = bp(prev.fixedAssets + capex, i.depreciationBp);
     const r = repayment[y - 1];
     const interest = r.interest;
@@ -302,7 +394,7 @@ export function buildReport(a: Actuals, i: Inputs): Report {
     const receivables = scale(sales, debtorDays, 365);
     const payables = scale(cogs, creditorDays, 365);
     const loanIn = y === 1 ? i.loanAmount : 0n;
-    const ownIn = y === 1 ? i.ownMoney : 0n;
+    const ownIn = (y === 1 ? i.ownMoney : 0n) + p.partnerMoney;
     const workingCapital = (inventory - prev.inventory) + (receivables - prev.receivables) - (payables - prev.payables);
     const net = pat + depreciation - workingCapital - capex + loanIn + ownIn - r.principal;
 
@@ -333,7 +425,7 @@ export function buildReport(a: Actuals, i: Inputs): Report {
   const minimumDscr = dscrs.length ? Math.min(...dscrs) : null;
   if (averageDscr !== null && averageDscr < 1.25) warnings.push(`Average DSCR is ${averageDscr.toFixed(2)}; banks usually want at least 1.25 (profit should cover instalments 1.25 times).`);
 
-  return { emi, projectCost, fixedCost, workingCost, years: out, repayment, averageDscr, minimumDscr, baseNote, warnings };
+  return { emi, projectCost, fixedCost, workingCost, years: out, plan, repayment, averageDscr, minimumDscr, baseNote, warnings };
 }
 
 type Base = Omit<YearFigures, "dscr" | "currentRatio" | "debtEquity" | "tolTnw" | "netMarginPct" | "breakEvenSales" | "currentAssets" | "wcGap" | "ownMargin" | "mpbf">;
@@ -381,6 +473,8 @@ export function inputsFromJson(text: string | null | undefined, startsOn: string
   return {
     purpose: typeof raw.purpose === "string" ? raw.purpose : "",
     loanAmount: money(raw.loanAmount) ?? 0n,
+    loanKind: raw.loanKind === "OD" ? "OD" : "TERM",
+    odUseBp: Math.max(0, Math.min(10000, num(raw.odUseBp, 10000))),
     rateBp: num(raw.rateBp, DEFAULT_INPUTS.rateBp),
     tenureMonths: num(raw.tenureMonths, DEFAULT_INPUTS.tenureMonths),
     moratoriumMonths: num(raw.moratoriumMonths, DEFAULT_INPUTS.moratoriumMonths),
@@ -402,6 +496,8 @@ export function inputsFromJson(text: string | null | undefined, startsOn: string
     debtorDays: maybe(raw.debtorDays),
     creditorDays: maybe(raw.creditorDays),
     startsOn: typeof raw.startsOn === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.startsOn) ? raw.startsOn : startsOn,
+    expansion: readExpansion(raw.expansion, money, num),
+    factory: readFactory(raw.factory, money, num),
   };
 }
 
@@ -409,4 +505,32 @@ export function inputsFromJson(text: string | null | undefined, startsOn: string
 export function nextFinancialYearStart(today: string): string {
   const y = Number(today.slice(0, 4));
   return today.slice(5) < "04-01" ? `${y}-04-01` : `${y + 1}-04-01`;
+}
+
+function readExpansion(v: unknown, money: (v: unknown) => bigint | null, num: (v: unknown, d: number) => number): Expansion {
+  if (!v || typeof v !== "object") return { ...NO_EXPANSION, perYear: [] };
+  const o = v as Record<string, unknown>;
+  return {
+    perYear: Array.isArray(o.perYear) ? o.perYear.slice(0, 10).map((x) => Math.max(0, Math.min(100, Math.round(Number(x) || 0)))) : [],
+    setupCost: money(o.setupCost) ?? 0n, firstStock: money(o.firstStock) ?? 0n, yearSales: money(o.yearSales) ?? 0n,
+    monthlyCosts: money(o.monthlyCosts) ?? 0n, partnerShareBp: Math.max(0, Math.min(10000, num(o.partnerShareBp, 0))),
+  };
+}
+
+function readFactory(v: unknown, money: (v: unknown) => bigint | null, num: (v: unknown, d: number) => number): Factory {
+  if (!v || typeof v !== "object") return { ...NO_FACTORY };
+  const o = v as Record<string, unknown>;
+  return {
+    startYear: Math.max(0, Math.min(10, Math.round(num(o.startYear, 0)))), capex: money(o.capex) ?? 0n, yearSales: money(o.yearSales) ?? 0n,
+    marginBp: Math.max(0, Math.min(9500, num(o.marginBp, NO_FACTORY.marginBp))), monthlyCosts: money(o.monthlyCosts) ?? 0n,
+  };
+}
+
+/**
+ * An overdraft: the limit stays (renewed every year), nothing is repaid in instalments, and interest is paid each
+ * year on the average amount used. Shown in the same table as a term loan so the report reads the same.
+ */
+export function odSchedule(limit: bigint, rateBp: number, useBp: number, labels: string[]): { emi: bigint; rows: RepaymentYear[] } {
+  const used = bp(limit, useBp);
+  return { emi: 0n, rows: labels.map((label) => ({ label, opening: limit, interest: bp(used, rateBp), principal: 0n, closing: limit })) };
 }

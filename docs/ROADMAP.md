@@ -631,6 +631,13 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Selling refuses expired stock ("batch-expired") and a price above the lowest MRP taken ("above-mrp"); the bill shows "Batch B2 exp 03/2027".
 - Phase B (8 Dec) added these: see below.
 
+## Bank project report: written chapters, expansion, factory, OD (9 Dec 2026; migration 127; tracker 1.44)
+
+- Owner: the bank wants a detailed project report with future plans (10–15 branches in 3 years, nighties and tops manufacturing within 5 years), not only numbers; the bank offers an OD.
+- Engine (`bank-report/engine.ts`, pure, tests): `Expansion` (new branches per year, set-up, first stock, first-year sales and monthly costs per branch, partner's share of set-up and first stock) and `Factory` (start year, machines, outside sales, margin, monthly costs); `planByYear` (openings count half a year, then full years growing with sales). Added into sales, gross (factory at its own margin), running costs, capex, and funds brought in (partners' money). `loanKind` TERM or OD: `odSchedule` keeps the limit, interest on the share used, no instalments. Old saved reports read with no plan and a term loan.
+- Chapters (`bank-report/chapters.ts`, pure, tests): ten chapters drafted from `loadBusinessFacts` (legal name and form, owner from the top seat or owner login, divisions with trade and branch towns, staff, seats, products, customers, documents, books since) plus the report's figures; facts only the owner knows appear as [gaps], highlighted, counted and warned. Owner's wording saved in `acct_bank_reports.chapters_json` (file 127); a chapter equal to its draft is not stored so it follows the figures; "Put the draft back"; saving clears the review tick; change log keeps old wording.
+- Page: sections 4 New branches, 5 Own manufacturing, 6 Written chapters; the report prints Part A (chapters, expansion table) then Part B (figures). OD shown as "Bank overdraft (OD)" and interest a year.
+
 ## ISO review of the whole code (9 Dec 2026; no migration)
 
 - Owner: review all code for ISO practice before new work. Mapping and gaps written in `docs/ISO_9001.md`; change checklist now asks for change-log rows, no hard deletes, versioned documents, lint without warnings, `npm audit`.

@@ -11,9 +11,11 @@ import { Badge, EmptyState, Field, Notice, PageHeader, ResultNotice, Section, St
 import { bigButton, cell, fieldFull, formGrid, muted } from "@/lib/ui/styles";
 import { inrShort, todayInIndia } from "@/lib/reports/money";
 import { dmy } from "@/lib/format";
-import { loadActuals } from "@/lib/bank-report/data";
-import { buildReport, COST_ROWS, inputsFromJson, nextFinancialYearStart, type YearFigures } from "@/lib/bank-report/engine";
-import { removeBankReportAction, reviewBankReportAction, saveBankReportAction } from "@/lib/bank-report-actions";
+import { loadActuals, loadBusinessFacts } from "@/lib/bank-report/data";
+import { CHAPTERS, cleanChapters, draftAll, gapsIn, type ChapterKey, type Facts } from "@/lib/bank-report/chapters";
+import { getBrand } from "@/lib/brand";
+import { buildReport, COST_ROWS, inputsFromJson, nextFinancialYearStart, yearLabel, type YearFigures } from "@/lib/bank-report/engine";
+import { removeBankReportAction, reviewBankReportAction, saveBankChaptersAction, saveBankReportAction } from "@/lib/bank-report-actions";
 
 type Props = { searchParams: Promise<{ id?: string; result?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -26,6 +28,10 @@ const MESSAGES = {
   missing: { tone: "error", text: "That report was not found." },
   "not-allowed": { tone: "error", text: "Only the owner or the accountant (for the whole group) can change this report." },
   "no-table": { tone: "error", text: "The report could not be saved yet: run database file 121_bank_reports.sql in phpMyAdmin first." },
+  "chapters-saved": { tone: "ok", text: "Chapters saved. The review tick was taken off: check the report again before sending it." },
+  "chapters-same": { tone: "info", text: "Nothing in the chapters was changed." },
+  "save-first": { tone: "error", text: "Save the report first (the loan details above), then write the chapters." },
+  "no-chapters": { tone: "error", text: "Your own wording cannot be saved yet: run database file 127_bank_report_chapters.sql in phpMyAdmin first." },
 } as const;
 
 const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
@@ -72,14 +78,19 @@ async function Content({ searchParams }: Props) {
 
   let saved: Row[] = [];
   let tableReady = true;
+  let chaptersReady = true;
   try {
-    [saved] = await db.execute<Row[]>(
-      `SELECT r.id, r.title, r.inputs_json, DATE_FORMAT(r.reviewed_at, '%Y-%m-%d') AS reviewed_on, u.full_name AS reviewer,
+    const sql = (withChapters: boolean) => `SELECT r.id, r.title, r.inputs_json, ${withChapters ? "r.chapters_json" : "NULL AS chapters_json"}, DATE_FORMAT(r.reviewed_at, '%Y-%m-%d') AS reviewed_on, u.full_name AS reviewer,
               DATE_FORMAT(COALESCE(r.updated_at, r.created_at), '%Y-%m-%d') AS changed_on
          FROM acct_bank_reports r LEFT JOIN acct_app_users u ON u.id = r.reviewed_by
-        WHERE r.legal_business_id = ? AND r.status = 'ACTIVE' ORDER BY r.id DESC`,
-      [biz]
-    );
+        WHERE r.legal_business_id = ? AND r.status = 'ACTIVE' ORDER BY r.id DESC`;
+    try {
+      [saved] = await db.execute<Row[]>(sql(true), [biz]);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e;
+      chaptersReady = false;
+      [saved] = await db.execute<Row[]>(sql(false), [biz]);
+    }
   } catch (e) {
     if ((e as { code?: string }).code !== "ER_NO_SUCH_TABLE") throw e;
     tableReady = false;
@@ -92,6 +103,31 @@ async function Content({ searchParams }: Props) {
   const [y0, ...future] = report.years;
   const last = future[future.length - 1];
   const reviewed = Boolean(current?.reviewed_on);
+
+  // Written chapters: the app's drafts from the books and records, with the owner's own wording where saved.
+  const brand = await getBrand(biz);
+  const known = await loadBusinessFacts(biz);
+  const lastIdx = report.years.length - 1;
+  const facts: Facts = {
+    ...known, company: brand.groupName,
+    purpose: inputs.purpose, loan: inputs.loanAmount, loanKind: inputs.loanKind ?? "TERM", interestYear: report.repayment[0]?.interest ?? 0n, ownMoney: inputs.ownMoney, emi: report.emi, tenureMonths: inputs.tenureMonths, rateBp: inputs.rateBp,
+    averageDscr: report.averageDscr, actualSales: actuals.netSales, actualMonths: actuals.months,
+    actualMarginPct: actuals.netSales > 0n ? Math.round(Number(((actuals.netSales - actuals.costOfGoods) * 1000n) / actuals.netSales)) / 10 : null,
+    stockValue: actuals.inventory, lastYearLabel: lastIdx > 0 ? report.years[lastIdx].label : null,
+    lastYearSales: lastIdx > 0 ? report.years[lastIdx].sales : null, lastYearProfit: lastIdx > 0 ? report.years[lastIdx].pat : null,
+    plan: { perYear: inputs.expansion.perYear.slice(0, future.length), setupCost: inputs.expansion.setupCost, firstStock: inputs.expansion.firstStock,
+      yearSales: inputs.expansion.yearSales, monthlyCosts: inputs.expansion.monthlyCosts, partnerSharePct: inputs.expansion.partnerShareBp / 100,
+      branchesAtEnd: report.plan[report.plan.length - 1]?.branchesAtEnd ?? 0, yearLabels: future.map((y) => y.label) },
+    factory: { startLabel: inputs.factory.startYear > 0 && inputs.factory.startYear <= future.length ? future[inputs.factory.startYear - 1].label : null,
+      capex: inputs.factory.capex, yearSales: inputs.factory.yearSales, monthlyCosts: inputs.factory.monthlyCosts, marginPct: inputs.factory.marginBp / 100 },
+  };
+  const drafts = draftAll(facts);
+  let own: Partial<Record<ChapterKey, string>> = {};
+  try { own = cleanChapters(current?.chapters_json ? JSON.parse(String(current.chapters_json)) : {}); } catch { own = {}; }
+  const chapterText = (k: ChapterKey) => own[k] ?? drafts[k];
+  const allGaps = CHAPTERS.flatMap((c) => gapsIn(chapterText(c.key)).map((g) => ({ chapter: c.title, gap: g })));
+  const withGaps = (text: string) => text.split(/(\[[^\]\n]{1,120}\])/g).map((part, i) =>
+    /^\[[^\]]+\]$/.test(part) ? <mark key={i} style={{ background: "#fef08a", padding: "0 2px" }}>{part}</mark> : part);
 
   const costRows = Array.from({ length: COST_ROWS }, (_, k) => inputs.costLines[k] ?? null);
   const rupeesValue = (p: bigint | null) => (p && p > 0n ? String(p / 100n) : "");
@@ -131,7 +167,14 @@ async function Content({ searchParams }: Props) {
             <div style={formGrid}>
               <Field label="Name of this report"><input name="title" defaultValue={current ? String(current.title) : ""} placeholder="e.g. Kukatpally branch loan" style={fieldFull} /></Field>
               <Field label="What the loan is for"><input name="purpose" defaultValue={inputs.purpose} placeholder="e.g. Open a new pharmacy branch" style={fieldFull} /></Field>
-              <Field label="Loan amount asked (₹)"><input name="loan_amount" inputMode="decimal" defaultValue={rupeesValue(inputs.loanAmount)} style={fieldFull} /></Field>
+              <Field label="Kind of loan">
+                <select name="loan_kind" defaultValue={inputs.loanKind ?? "TERM"} style={fieldFull}>
+                  <option value="OD">Overdraft (OD): a limit renewed every year</option>
+                  <option value="TERM">Term loan: repaid in monthly instalments</option>
+                </select>
+              </Field>
+              <Field label="OD: share of the limit usually in use (%)" hint="Only for an OD; 100 is the safe guess"><input name="od_use" inputMode="decimal" defaultValue={pctText(inputs.odUseBp ?? 10000)} style={fieldFull} /></Field>
+              <Field label="Loan amount or OD limit asked (₹)"><input name="loan_amount" inputMode="decimal" defaultValue={rupeesValue(inputs.loanAmount)} style={fieldFull} /></Field>
               <Field label="Interest a year (%)"><input name="rate" inputMode="decimal" defaultValue={pctText(inputs.rateBp)} style={fieldFull} /></Field>
               <Field label="Loan period (months)"><input name="tenure_months" inputMode="numeric" defaultValue={inputs.tenureMonths} style={fieldFull} /></Field>
               <Field label="Interest-only months at the start" hint="Banks call it moratorium; 0 if none"><input name="moratorium_months" inputMode="numeric" defaultValue={inputs.moratoriumMonths} style={fieldFull} /></Field>
@@ -190,9 +233,64 @@ async function Content({ searchParams }: Props) {
               </div>
             </details>
           </Section>
+          <Section title="4. New branches (expansion plan)">
+            <p style={muted}>How many new branches open in each projected year. Each is counted for half its first year (openings spread through the year), then a full year growing with sales.</p>
+            <div style={formGrid}>
+              {Array.from({ length: Math.max(3, inputs.years) }, (_, k) => (
+                <Field key={k} label={`New branches in ${yearLabel(inputs.startsOn, k)}`}>
+                  <input name={`exp_y${k + 1}`} inputMode="numeric" defaultValue={inputs.expansion.perYear[k] ? String(inputs.expansion.perYear[k]) : ""} placeholder="0" style={fieldFull} />
+                </Field>
+              ))}
+              <Field label="Set-up cost of one branch (₹)" hint="Interiors, furniture, counter, signboard"><input name="exp_setup" inputMode="decimal" defaultValue={rupeesValue(inputs.expansion.setupCost)} style={fieldFull} /></Field>
+              <Field label="First stock of one branch (₹)"><input name="exp_stock" inputMode="decimal" defaultValue={rupeesValue(inputs.expansion.firstStock)} style={fieldFull} /></Field>
+              <Field label="Sales of one branch in its first full year (₹)"><input name="exp_sales" inputMode="decimal" defaultValue={rupeesValue(inputs.expansion.yearSales)} style={fieldFull} /></Field>
+              <Field label="Running costs of one branch a month (₹)" hint="Rent, salaries, power"><input name="exp_costs" inputMode="decimal" defaultValue={rupeesValue(inputs.expansion.monthlyCosts)} style={fieldFull} /></Field>
+              <Field label="Partner pays (% of set-up and first stock)" hint="e.g. 25; 0 if the group pays all"><input name="exp_partner" inputMode="decimal" defaultValue={inputs.expansion.partnerShareBp ? pctText(inputs.expansion.partnerShareBp) : ""} style={fieldFull} /></Field>
+            </div>
+          </Section>
+          <Section title="5. Own manufacturing (optional)">
+            <div style={formGrid}>
+              <Field label="Starts in projection year" hint="0 or empty = not in this plan">
+                <select name="fac_start" defaultValue={String(inputs.factory.startYear)} style={fieldFull}>
+                  <option value="0">Not in this plan</option>
+                  {Array.from({ length: inputs.years }, (_, k) => <option key={k} value={k + 1}>{yearLabel(inputs.startsOn, k)}</option>)}
+                </select>
+              </Field>
+              <Field label="Machines and set-up (₹)"><input name="fac_capex" inputMode="decimal" defaultValue={rupeesValue(inputs.factory.capex)} style={fieldFull} /></Field>
+              <Field label="Outside sales in first full year (₹)"><input name="fac_sales" inputMode="decimal" defaultValue={rupeesValue(inputs.factory.yearSales)} style={fieldFull} /></Field>
+              <Field label="Margin on those sales (%)"><input name="fac_margin" inputMode="decimal" defaultValue={pctText(inputs.factory.marginBp)} style={fieldFull} /></Field>
+              <Field label="Running costs a month (₹)" hint="Wages, rent, power"><input name="fac_costs" inputMode="decimal" defaultValue={rupeesValue(inputs.factory.monthlyCosts)} style={fieldFull} /></Field>
+            </div>
+          </Section>
           <button type="submit" className="btn-link btn-link-primary" style={bigButton}>{current ? "Save changes" : "Save report"}</button>
           {current && <span style={{ ...muted, marginLeft: 12 }}>Saving any change takes off the accountant&apos;s review tick.</span>}
         </form>
+      )}
+
+      {canEdit && (
+        <Section title="6. Written chapters">
+          <div id="chapters" />
+          {!current ? <p style={muted}>Save the report first; then write the chapters here.</p> : (
+            <form action={saveBankChaptersAction}>
+              <input type="hidden" name="id" value={String(current.id)} />
+              {!chaptersReady && <Notice tone="warn">Run database file <strong>127_bank_report_chapters.sql</strong> in phpMyAdmin to save your own wording. The drafts below still print.</Notice>}
+              <p style={muted}>Each chapter starts as a draft from your books and records. Words in <mark style={{ background: "#fef08a" }}>[square brackets]</mark> are facts only you know: replace them. A chapter you do not change keeps following the figures.</p>
+              {CHAPTERS.map((c) => (
+                <div key={c.key} style={{ margin: "14px 0" }}>
+                  <label style={{ display: "block", fontWeight: 600 }}>
+                    {c.title} {own[c.key] ? <Badge tone="info">Your wording</Badge> : <Badge tone="plain">Draft from the app</Badge>}
+                    {gapsIn(chapterText(c.key)).length > 0 && <> <Badge tone="wait">{gapsIn(chapterText(c.key)).length} to fill</Badge></>}
+                  </label>
+                  <span style={muted}>{c.hint}</span>
+                  <textarea name={`ch_${c.key}`} defaultValue={chapterText(c.key)} rows={Math.min(14, Math.max(4, Math.ceil(chapterText(c.key).length / 110)))} style={{ ...fieldFull, marginTop: 4, lineHeight: 1.5 }} />
+                  <input type="hidden" name={`draft_${c.key}`} value={drafts[c.key]} />
+                  {own[c.key] && <button type="submit" name="reset" value={c.key} className="btn-link" style={{ marginTop: 4 }}>Put the draft back</button>}
+                </div>
+              ))}
+              <button type="submit" className="btn-link btn-link-primary" style={bigButton}>Save chapters</button>
+            </form>
+          )}
+        </Section>
       )}
 
       <Section title="Report">
@@ -216,18 +314,50 @@ async function Content({ searchParams }: Props) {
 
         <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", margin: "12px 0" }}>
           <StatTile label="Loan asked" value={inrShort(inputs.loanAmount)} />
-          <StatTile label="Monthly instalment" value={report.emi > 0n ? inrShort(report.emi) : "—"} note={inputs.moratoriumMonths > 0 ? `after ${inputs.moratoriumMonths} interest-only months` : undefined} />
+          <StatTile label={inputs.loanKind === "OD" ? "Interest a year (OD)" : "Monthly instalment"} value={inputs.loanKind === "OD" ? inrShort(report.repayment[0]?.interest ?? 0n) : report.emi > 0n ? inrShort(report.emi) : "—"} note={inputs.moratoriumMonths > 0 ? `after ${inputs.moratoriumMonths} interest-only months` : undefined} />
           <StatTile label="Average DSCR" value={ratioText(report.averageDscr)} note="banks want 1.25 or more" />
           <StatTile label={`Sales in ${last?.label ?? "last year"}`} value={last ? inrShort(last.sales) : "—"} note="projection" />
         </div>
 
+        {allGaps.length > 0 && (
+          <Notice tone="warn">{allGaps.length} fact{allGaps.length === 1 ? " is" : "s are"} still to fill in the written chapters (highlighted in yellow), e.g. {allGaps.slice(0, 3).map((g) => g.gap).join("; ")}. Fill them before sending the report.</Notice>
+        )}
+        <h2 style={{ marginTop: 24 }}>Part A: The project</h2>
+        {CHAPTERS.filter((c) => !(c.key === "factory" && !facts.factory.startLabel && !own.factory)).map((c) => (
+          <div key={c.key} style={{ breakInside: "avoid" }}>
+            <h3>{c.title}</h3>
+            {chapterText(c.key).split(/\n{2,}/).map((para, i) => <p key={i} style={{ lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{withGaps(para)}</p>)}
+          </div>
+        ))}
+        {report.plan.some((p) => p.newBranches > 0 || p.factorySales > 0n) && (
+          <>
+            <h3>Expansion plan in figures</h3>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ borderCollapse: "collapse", width: "100%" }}>
+                <thead><tr>{["Year", "New branches", "Branches added so far", "Set-up spent", "Partners' money in", "Sales of new branches", "Their running costs", "Factory sales", "Factory set-up"].map((h) => <th key={h} style={h === "Year" ? { ...head, textAlign: "left" } : head}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {report.plan.map((p, k) => (
+                    <tr key={k}>
+                      <td style={cell}>{future[k]?.label}</td><td style={num}>{p.newBranches || "—"}</td><td style={num}>{p.branchesAtEnd || "—"}</td>
+                      <td style={num}>{money(p.setup || null)}</td><td style={num}>{money(p.partnerMoney || null)}</td><td style={num}>{money(p.branchSales || null)}</td>
+                      <td style={num}>{money(p.branchCosts || null)}</td><td style={num}>{money(p.factorySales || null)}</td><td style={num}>{money(p.factoryCapex || null)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p style={muted}>These are included in the profit, balance sheet and cash flow below. Partners&apos; money counts as funds brought in, not a loan.</p>
+          </>
+        )}
+        <h2 style={{ marginTop: 24 }}>Part B: Figures</h2>
         <h3>Project at a glance</h3>
         <table style={{ borderCollapse: "collapse", width: "100%", maxWidth: 720 }}>
           <tbody>
             <tr><td style={cell}>Purpose</td><td style={cell}>{inputs.purpose || "—"}</td></tr>
             <tr><td style={cell}>Loan asked</td><td style={num}>{inrShort(inputs.loanAmount)}</td></tr>
             <tr><td style={cell}>Interest</td><td style={num}>{pctText(inputs.rateBp)}% a year</td></tr>
-            <tr><td style={cell}>Period</td><td style={num}>{inputs.tenureMonths} months{inputs.moratoriumMonths ? `, first ${inputs.moratoriumMonths} interest only` : ""}</td></tr>
+            <tr><td style={cell}>Kind</td><td style={num}>{inputs.loanKind === "OD" ? "Overdraft limit, renewed every year" : "Term loan"}</td></tr>
+            {inputs.loanKind !== "OD" && <tr><td style={cell}>Period</td><td style={num}>{inputs.tenureMonths} months{inputs.moratoriumMonths ? `, first ${inputs.moratoriumMonths} interest only` : ""}</td></tr>}
             <tr><td style={cell}>Monthly instalment (EMI)</td><td style={num}>{money(report.emi > 0n ? report.emi : null)}</td></tr>
             <tr><td style={cell}>Average / lowest DSCR</td><td style={num}>{ratioText(report.averageDscr)} / {ratioText(report.minimumDscr)}</td></tr>
           </tbody>
@@ -270,7 +400,7 @@ async function Content({ searchParams }: Props) {
           ["Cash and bank", (y) => money(y.cash)],
           ["Total assets", (y) => money(y.totalAssets), true],
           ["Owner's funds (net worth)", (y) => money(y.netWorth)],
-          ["This bank loan", (y) => money(y.termLoan)],
+          [inputs.loanKind === "OD" ? "Bank overdraft (OD)" : "This bank loan", (y) => money(y.termLoan)],
           ["Other loans", (y) => money(y.otherLoans)],
           ["Owed to suppliers", (y) => money(y.payables)],
           ["Other current liabilities", (y) => money(y.otherCurrentLiabilities)],
@@ -284,7 +414,7 @@ async function Content({ searchParams }: Props) {
           ["More (−) or less (+) money in stock, dues and credit", (y) => money(y.flow?.workingCapital ?? null)],
           ["Spent on assets", (y) => money(y.flow?.capex ?? null)],
           ["Bank loan received", (y) => money(y.flow?.loanIn ?? null)],
-          ["Own money put in", (y) => money(y.flow?.ownIn ?? null)],
+          ["Own and partners' money put in", (y) => money(y.flow?.ownIn ?? null)],
           ["Loan repaid", (y) => money(y.flow?.repaid ?? null)],
           ["Change in cash", (y) => money(y.flow?.net ?? null), true],
           ["Cash at year end", (y) => money(y.cash), true],
