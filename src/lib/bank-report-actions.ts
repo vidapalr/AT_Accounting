@@ -8,7 +8,9 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { scopeOf } from "@/lib/scope";
 import { parseRupees, todayInIndia } from "@/lib/reports/money";
-import { audit } from "@/lib/audit";
+import { audit, changedFields } from "@/lib/audit";
+import { checkFacts, cleanFacts, FACTS } from "@/lib/bank-report/facts";
+import { loadActuals, loadBookRefs } from "@/lib/bank-report/data";
 import { CHAPTERS, cleanChapters } from "@/lib/bank-report/chapters";
 import { COST_ROWS, inputsToJson, nextFinancialYearStart, type CostKind, type CostLine, type Inputs } from "@/lib/bank-report/engine";
 
@@ -183,10 +185,13 @@ export async function saveBankChaptersAction(form: FormData): Promise<void> {
   if (!Number.isInteger(id) || id <= 0) back("save-first");
   const reset = String(form.get("reset") ?? "");
   let before: Record<string, string> = {};
+  let keep: Record<string, unknown> = {};
   try {
     const [rows] = await db.execute<RowDataPacket[]>(`SELECT chapters_json FROM acct_bank_reports WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`, [id, biz]);
     if (!rows[0]) back("missing");
-    before = cleanChapters(rows[0].chapters_json ? JSON.parse(String(rows[0].chapters_json)) : {}) as Record<string, string>;
+    const raw = rows[0].chapters_json ? JSON.parse(String(rows[0].chapters_json)) : {};
+    before = cleanChapters(raw) as Record<string, string>;
+    keep = { _facts: raw._facts ?? {}, _confirmed: raw._confirmed ?? {} };
   } catch (e) {
     if ((e as { code?: string }).code === "ER_BAD_FIELD_ERROR") back("no-chapters", id);
     if ((e as { digest?: string }).digest?.startsWith?.("NEXT_REDIRECT")) throw e;
@@ -205,11 +210,53 @@ export async function saveBankChaptersAction(form: FormData): Promise<void> {
   if (changed.length) {
     await db.execute(
       `UPDATE acct_bank_reports SET chapters_json = ?, reviewed_by = NULL, reviewed_at = NULL, updated_by = ? WHERE id = ? AND legal_business_id = ?`,
-      [JSON.stringify(next), user.id, id, biz]
+      [JSON.stringify({ ...next, ...keep }), user.id, id, biz]
     );
     await audit(db, { businessId: biz, userId: user.id, action: "BANK_REPORT_CHAPTERS_SAVED", subject: "BANK_REPORT", subjectId: id,
       details: { chapters: changed.map((k) => ({ chapter: k, before: before[k] ?? "draft", after: next[k] ?? "draft" })) } });
   }
   revalidatePath(PAGE);
   redirect(`${PAGE}?id=${id}&result=${changed.length ? "chapters-saved" : "chapters-same"}#chapters`);
+}
+
+/**
+ * Save the facts typed beside the chapters (owner, 10 Dec 2026). The same checks as on screen run again here:
+ * an error is refused (nothing saved); a warning is saved with the owner's tick "I have checked this figure",
+ * kept against the exact warning, so a changed number has to be checked again. The review tick comes off.
+ */
+export async function saveBankFactsAction(form: FormData): Promise<void> {
+  const user = await whoMayEdit();
+  const biz = user.legal_business_id;
+  const id = Number(form.get("id"));
+  if (!Number.isInteger(id) || id <= 0) back("save-first");
+  const typed: Record<string, string> = {};
+  for (const f of FACTS) typed[f.key] = String(form.get(`fact_${f.key}`) ?? "");
+  const facts = cleanFacts(typed);
+  const today = todayInIndia();
+  const actuals = await loadActuals(biz, today);
+  const refs = await loadBookRefs(biz, actuals);
+  const flags = checkFacts(facts, { thisYear: Number(today.slice(0, 4)), booksStartYear: refs.booksStartYear, averageBillPaise: refs.averageBillPaise, billCount: refs.billCount });
+  const errors = flags.filter((f) => f.level === "error");
+  if (errors.length) redirect(`${PAGE}?id=${id}&facts_error=${encodeURIComponent(errors.map((e) => e.text).join(" ").slice(0, 400))}#facts`);
+
+  const [rows] = await db.execute<RowDataPacket[]>(`SELECT chapters_json FROM acct_bank_reports WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`, [id, biz]).catch((e) => {
+    if ((e as { code?: string }).code === "ER_BAD_FIELD_ERROR") back("no-chapters", id);
+    throw e;
+  });
+  if (!rows[0]) back("missing");
+  const raw = rows[0].chapters_json ? JSON.parse(String(rows[0].chapters_json)) : {};
+  const confirmed: Record<string, string> = {};
+  for (const [k, v] of form.entries()) {
+    const m = /^confirm_([a-z_]+)$/.exec(k);
+    if (m && typeof v === "string" && v) confirmed[m[1]] = v.slice(0, 500);
+  }
+  const beforeFacts = cleanFacts(raw._facts);
+  const changed = changedFields(beforeFacts, facts);
+  await db.execute(
+    `UPDATE acct_bank_reports SET chapters_json = ?, reviewed_by = NULL, reviewed_at = NULL, updated_by = ? WHERE id = ? AND legal_business_id = ?`,
+    [JSON.stringify({ ...raw, _facts: facts, _confirmed: confirmed }), user.id, id, biz]
+  );
+  if (Object.keys(changed).length) await audit(db, { businessId: biz, userId: user.id, action: "BANK_REPORT_FACTS_SAVED", subject: "BANK_REPORT", subjectId: id, details: changed });
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?id=${id}&result=facts-saved#facts`);
 }

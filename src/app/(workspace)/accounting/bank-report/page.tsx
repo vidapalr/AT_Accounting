@@ -11,13 +11,15 @@ import { Badge, EmptyState, Field, Notice, PageHeader, ResultNotice, Section, St
 import { bigButton, cell, fieldFull, formGrid, muted } from "@/lib/ui/styles";
 import { inrShort, todayInIndia } from "@/lib/reports/money";
 import { dmy } from "@/lib/format";
-import { loadActuals, loadBusinessFacts } from "@/lib/bank-report/data";
+import { loadActuals, loadBookRefs, loadBusinessFacts } from "@/lib/bank-report/data";
 import { CHAPTERS, cleanChapters, draftAll, gapsIn, type ChapterKey, type Facts } from "@/lib/bank-report/chapters";
+import { checkFacts, checkPlan, cleanFacts, unconfirmed } from "@/lib/bank-report/facts";
+import BankFactsPanel from "@/components/bank/BankFactsPanel";
 import { getBrand } from "@/lib/brand";
 import { buildReport, COST_ROWS, inputsFromJson, nextFinancialYearStart, yearLabel, type YearFigures } from "@/lib/bank-report/engine";
 import { removeBankReportAction, reviewBankReportAction, saveBankChaptersAction, saveBankReportAction } from "@/lib/bank-report-actions";
 
-type Props = { searchParams: Promise<{ id?: string; result?: string }> };
+type Props = { searchParams: Promise<{ id?: string; result?: string; facts_error?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const MESSAGES = {
@@ -28,6 +30,7 @@ const MESSAGES = {
   missing: { tone: "error", text: "That report was not found." },
   "not-allowed": { tone: "error", text: "Only the owner or the accountant (for the whole group) can change this report." },
   "no-table": { tone: "error", text: "The report could not be saved yet: run database file 121_bank_reports.sql in phpMyAdmin first." },
+  "facts-saved": { tone: "ok", text: "Facts saved and put into the chapters. The review tick was taken off: check the report again before sending it." },
   "chapters-saved": { tone: "ok", text: "Chapters saved. The review tick was taken off: check the report again before sending it." },
   "chapters-same": { tone: "info", text: "Nothing in the chapters was changed." },
   "save-first": { tone: "error", text: "Save the report first (the loan details above), then write the chapters." },
@@ -121,9 +124,23 @@ async function Content({ searchParams }: Props) {
     factory: { startLabel: inputs.factory.startYear > 0 && inputs.factory.startYear <= future.length ? future[inputs.factory.startYear - 1].label : null,
       capex: inputs.factory.capex, yearSales: inputs.factory.yearSales, monthlyCosts: inputs.factory.monthlyCosts, marginPct: inputs.factory.marginBp / 100 },
   };
-  const drafts = draftAll(facts);
-  let own: Partial<Record<ChapterKey, string>> = {};
-  try { own = cleanChapters(current?.chapters_json ? JSON.parse(String(current.chapters_json)) : {}); } catch { own = {}; }
+  let stored: Record<string, unknown> = {};
+  try { stored = current?.chapters_json ? JSON.parse(String(current.chapters_json)) : {}; } catch { stored = {}; }
+  const factValues = cleanFacts(stored._facts);
+  const confirmed: Record<string, string> = stored._confirmed && typeof stored._confirmed === "object" ? (stored._confirmed as Record<string, string>) : {};
+  const own: Partial<Record<ChapterKey, string>> = cleanChapters(stored);
+  const drafts = draftAll(facts, factValues);
+  // Figures checked against the books: the owner's facts and the plan's own numbers (owner, 10 Dec 2026).
+  const bookRefs = await loadBookRefs(biz, actuals);
+  const factRefs = { thisYear: Number(today.slice(0, 4)), booksStartYear: bookRefs.booksStartYear, averageBillPaise: bookRefs.averageBillPaise, billCount: bookRefs.billCount };
+  const planFlags = checkPlan({
+    marginPct: (inputs.grossMarginBp ?? (actuals.netSales > 0n ? Number(((actuals.netSales - actuals.costOfGoods) * 10000n) / actuals.netSales) : 3000)) / 100,
+    salesGrowthPct: inputs.salesGrowthBp / 100, branchYearSales: inputs.expansion.yearSales, branchMonthlyCosts: inputs.expansion.monthlyCosts,
+    newBranches: inputs.expansion.perYear.slice(0, future.length).reduce((a, b) => a + b, 0), partnerSharePct: inputs.expansion.partnerShareBp / 100,
+    factoryMarginPct: inputs.factory.marginBp / 100, factoryStarts: inputs.factory.startYear > 0, dscr: report.averageDscr,
+    loan: inputs.loanAmount, projectCost: report.projectCost,
+  }, { actualMarginPct: facts.actualMarginPct, actualSalesPerBranchYear: bookRefs.salesPerBranchYear, actualCostsPerBranchMonth: bookRefs.costsPerBranchMonth });
+  const openChecks = unconfirmed([...checkFacts(factValues, factRefs), ...planFlags], confirmed);
   const chapterText = (k: ChapterKey) => own[k] ?? drafts[k];
   const allGaps = CHAPTERS.flatMap((c) => gapsIn(chapterText(c.key)).map((g) => ({ chapter: c.title, gap: g })));
   const withGaps = (text: string) => text.split(/(\[[^\]\n]{1,120}\])/g).map((part, i) =>
@@ -270,11 +287,13 @@ async function Content({ searchParams }: Props) {
       {canEdit && (
         <Section title="6. Written chapters">
           <div id="chapters" />
+          {q.facts_error && <Notice tone="error">Not saved: {q.facts_error.slice(0, 400)}</Notice>}
           {!current ? <p style={muted}>Save the report first; then write the chapters here.</p> : (
+            <div style={{ display: "grid", gap: 20, gridTemplateColumns: "minmax(0, 1fr) minmax(280px, 380px)", alignItems: "start" }}>
             <form action={saveBankChaptersAction}>
               <input type="hidden" name="id" value={String(current.id)} />
               {!chaptersReady && <Notice tone="warn">Run database file <strong>127_bank_report_chapters.sql</strong> in phpMyAdmin to save your own wording. The drafts below still print.</Notice>}
-              <p style={muted}>Each chapter starts as a draft from your books and records. Words in <mark style={{ background: "#fef08a" }}>[square brackets]</mark> are facts only you know: replace them. A chapter you do not change keeps following the figures.</p>
+              <p style={muted}>Each chapter starts as a draft from your books and records. Words in <mark style={{ background: "#fef08a" }}>[square brackets]</mark> are facts only you know: <strong>type them once in &ldquo;Facts for the report&rdquo; on the right</strong> and every draft chapter picks them up. A chapter you rewrite here keeps your words (facts changed later do not update it; &ldquo;Put the draft back&rdquo; returns it to the draft).</p>
               {CHAPTERS.map((c) => (
                 <div key={c.key} style={{ margin: "14px 0" }}>
                   <label style={{ display: "block", fontWeight: 600 }}>
@@ -289,6 +308,12 @@ async function Content({ searchParams }: Props) {
               ))}
               <button type="submit" className="btn-link btn-link-primary" style={bigButton}>Save chapters</button>
             </form>
+            <aside id="facts" style={{ position: "sticky", top: 12, maxHeight: "calc(100vh - 24px)", overflowY: "auto" }}>
+              <BankFactsPanel reportId={Number(current.id)} values={factValues} confirmed={confirmed} planFlags={planFlags}
+                refs={{ thisYear: factRefs.thisYear, booksStartYear: factRefs.booksStartYear, averageBill: factRefs.averageBillPaise === null ? null : String(factRefs.averageBillPaise), billCount: factRefs.billCount }}
+                chapterTitles={Object.fromEntries(CHAPTERS.map((c) => [c.key, c.title]))} />
+            </aside>
+            </div>
           )}
         </Section>
       )}
@@ -319,6 +344,9 @@ async function Content({ searchParams }: Props) {
           <StatTile label={`Sales in ${last?.label ?? "last year"}`} value={last ? inrShort(last.sales) : "—"} note="projection" />
         </div>
 
+        {openChecks.length > 0 && (
+          <Notice tone="warn">{openChecks.length} figure{openChecks.length === 1 ? " differs" : "s differ"} from the books or look unusual and {openChecks.length === 1 ? "has" : "have"} not been checked yet: {openChecks.slice(0, 2).map((f) => f.text).join(" ")} See &ldquo;Facts for the report&rdquo;.</Notice>
+        )}
         {allGaps.length > 0 && (
           <Notice tone="warn">{allGaps.length} fact{allGaps.length === 1 ? " is" : "s are"} still to fill in the written chapters (highlighted in yellow), e.g. {allGaps.slice(0, 3).map((g) => g.gap).join("; ")}. Fill them before sending the report.</Notice>
         )}

@@ -7,6 +7,8 @@
  * rewrite any chapter; a chapter left as the draft follows the app's figures as they change.
  */
 
+import { FACTS, moneyOf, type FactValues } from "./facts.ts";
+
 export type ChapterKey =
   | "summary" | "business" | "products" | "market" | "marketing" | "expansion" | "factory" | "team" | "risks" | "compliance";
 
@@ -84,8 +86,20 @@ const TRADE: Record<string, string> = {
 const tradeWords = (t: string | null) => (t ? TRADE[t] ?? t.toLowerCase().replaceAll("_", " ") : "[what this division sells]");
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
-/** The draft of one chapter from the facts. */
-export function draftChapter(key: ChapterKey, f: Facts): string {
+/** The draft of one chapter from the facts and the owner's typed facts (`v`; a missing one shows as [its label]). */
+export function draftChapter(key: ChapterKey, f: Facts, v: FactValues = {}): string {
+  const g = (k: string) => {
+    const val = (v[k] ?? "").trim();
+    if (val) {
+      const def = FACTS.find((d) => d.key === k);
+      if (def?.kind === "money") { const p = moneyOf(val); return p === null ? val : `₹${(Number(p) / 100).toLocaleString("en-IN")}`; }
+      if (def?.kind === "number") { const n = Number(val.replace(/[,\s]/g, "")); return Number.isFinite(n) ? n.toLocaleString("en-IN") : val; }
+      return val;
+    }
+    return `[${FACTS.find((d) => d.key === k)?.label ?? k}]`;
+  };
+  /** An optional fact: its sentence only when typed. */
+  const opt = (k: string, sentence: (x: string) => string) => ((v[k] ?? "").trim() ? sentence(v[k].trim()) : "");
   const branches = f.divisions.flatMap((d) => d.branches);
   const towns = [...new Set(branches.map((b) => b.city).filter((c): c is string => !!c))];
   const planned = f.plan.perYear.reduce((s, n) => s + n, 0);
@@ -105,10 +119,10 @@ export function draftChapter(key: ChapterKey, f: Facts): string {
     case "business":
       return [
         `${f.legalName || f.company}${f.company && f.legalName && f.company !== f.legalName ? ` (trading as ${f.company})` : ""} is a ${f.legalForm ? f.legalForm.toLowerCase().replaceAll("_", " ") : "[proprietorship / partnership / private limited company]"} run by ${f.owner ?? "[promoter's name]"}.`,
-        `The business started in ${f.startedYear ?? "[year the business started]"}${f.booksSince ? `; its books have been kept in this accounting system since ${f.booksSince}` : ""}.`,
+        `The business started in ${(v.started_year ?? "").trim() || f.startedYear || g("started_year")}${f.booksSince ? `; its books have been kept in this accounting system since ${f.booksSince}` : ""}.`,
         f.divisions.length ? `It trades through ${f.divisions.length} division${f.divisions.length === 1 ? "" : "s"}: ${list(f.divisions.map((d) => `${d.name} (${tradeWords(d.trade)}${d.branches.length ? `, ${d.branches.length} branch${d.branches.length === 1 ? "" : "es"}` : ""})`))}.` : "[Divisions and branches].",
         towns.length ? `Branches are in ${list(towns)}.` : "Branches are in [town names].",
-        `The promoter's background: [education, years of experience in retail, other businesses].`,
+        `The promoter's background: ${g("promoter_background")}.`,
         f.gstin ? `GST registration: ${f.gstin}.` : "",
         f.udyam ? `Udyam registration: ${f.udyam}.` : "",
       ].filter(Boolean).join(" ");
@@ -116,36 +130,36 @@ export function draftChapter(key: ChapterKey, f: Facts): string {
       return [
         f.divisions.length ? `The group sells ${list([...new Set(f.divisions.map((d) => tradeWords(d.trade)))])}.` : "The group sells [products].",
         f.products > 0 ? `About ${f.products.toLocaleString("en-IN")} products are on the books, each with its own code, size and colour.` : "",
-        `Typical prices range from [lowest price] to [highest price]; most sales are around [usual bill value].`,
-        `Customers are mainly [ladies / families / age group, income group] from [town and nearby villages]${f.customers > 0 ? `; ${f.customers.toLocaleString("en-IN")} customers are recorded by mobile number for repeat sales and offers` : ""}.`,
+        `Typical prices range from ${g("price_low")} to ${g("price_high")}; most sales are around ${g("usual_bill")}.`,
+        `Customers are mainly ${g("customer_profile")} from ${g("customer_area")}${f.customers > 0 ? `; ${f.customers.toLocaleString("en-IN")} customers are recorded by mobile number for repeat sales and offers` : ""}.`,
         `Customers buy both for cash and on credit; credit limits are set per customer and followed up by WhatsApp.`,
       ].filter(Boolean).join(" ");
     case "market":
       return [
-        `The branches serve ${towns.length ? list(towns) : "[towns]"} and the villages around them, with a population of about [population served].`,
-        `Demand is steady through the year and peaks at [festivals and wedding season months].`,
-        `The main competitors are [two or three competitors in each town]. Customers choose us for [reasons: price, range, trust, service, location].`,
-        `[Any market facts: new housing, colleges, offices nearby, footfall].`,
-      ].join(" ");
+        `The branches serve ${towns.length ? list(towns) : "[towns]"} and the villages around them, with a population of about ${g("population")}.`,
+        `Demand is steady through the year and peaks in ${g("peak_months")}.`,
+        `The main competitors are ${g("competitors")}. Customers choose us for ${g("why_choose")}.`,
+        opt("market_notes", (x) => `${x}.`),
+      ].filter(Boolean).join(" ");
     case "marketing":
       return [
         `New stock is shared with customers on WhatsApp with photos the same day it arrives, and a loyalty scheme (points and coupons) brings them back.`,
-        `Offers are planned for [festival seasons]; the shop window and in-store display are refreshed [how often].`,
+        `Offers are planned for ${g("offer_seasons")}; the shop window and in-store display are refreshed ${g("display_refresh")}.`,
         `Branding is handled by the group for every branch so that each new branch starts with a known name.`,
-        `[Other plans: social media, tie-ups, home delivery, online shop].`,
-      ].join(" ");
+        opt("other_marketing", (x) => `${x}.`),
+      ].filter(Boolean).join(" ");
     case "expansion":
       return planned > 0 ? [
         `The group plans to open ${planned} new branch${planned === 1 ? "" : "es"}: ${list(planYears)}.`,
         f.plan.setupCost > 0n ? `Each branch needs about ${lakhs(f.plan.setupCost)} for the shop set-up (interiors, furniture, billing counter) and ${f.plan.firstStock > 0n ? lakhs(f.plan.firstStock) : "[first stock]"} of first stock.` : "Each branch needs [set-up cost] for the shop set-up and [first stock] of first stock.",
         f.plan.partnerSharePct > 0 ? `A local partner in each branch pays ${f.plan.partnerSharePct}% of the set-up and first stock; the group buys stock, runs the brand and pays the monthly running costs, and profit is shared as agreed in writing.` : "",
         f.plan.yearSales > 0n ? `A branch is expected to sell about ${lakhs(f.plan.yearSales)} in its first full year, with running costs of about ${lakhs(f.plan.monthlyCosts)} a month.` : "A branch is expected to sell [first-year sales] with running costs of [monthly costs].",
-        `New towns are chosen for [how towns are chosen]. Openings are spread through the year, so each new branch is counted for half its first year in the figures.`,
+        `New towns are chosen by ${g("town_choice")}. Openings are spread through the year, so each new branch is counted for half its first year in the figures.`,
       ].filter(Boolean).join(" ") : "[Number of new branches each year, where, the cost of each and how they are paid for.]";
     case "factory":
       return f.factory.startLabel ? [
         `From ${f.factory.startLabel} the group plans to make its own nighties and tops, sold through its branches and to other shops.`,
-        `The unit needs about ${f.factory.capex > 0n ? lakhs(f.factory.capex) : "[machines and set-up cost]"} for [number] stitching machines, cutting tables and [place/size of the unit], with [number] workers.`,
+        `The unit needs about ${f.factory.capex > 0n ? lakhs(f.factory.capex) : "[machines and set-up cost]"} for ${g("machines")} stitching machines and cutting tables at ${g("unit_place")}, with ${g("workers")} workers.`,
         f.factory.yearSales > 0n ? `Outside sales are expected at about ${lakhs(f.factory.yearSales)} in the first full year at a margin of ${f.factory.marginPct}%, with running costs of about ${lakhs(f.factory.monthlyCosts)} a month.` : "",
         `Making its own goods gives the branches better margins and control over quality and designs.`,
       ].filter(Boolean).join(" ") : "[Manufacturing is not part of this loan's period. Leave this chapter out, or describe the plan.]";
@@ -155,29 +169,29 @@ export function draftChapter(key: ChapterKey, f: Facts): string {
         `The business is run by ${f.owner ?? "[promoter]"}${filled.length ? `, with ${list(filled.slice(0, 8).map((s) => `${s.holder} as ${s.title}`))}` : ""}.`,
         f.seats.length ? `Responsibilities are written down in a reporting structure of ${f.seats.length} positions, approved and kept up to date.` : "",
         `${f.staff} staff are employed${branches.length ? ` across ${branches.length} branch${branches.length === 1 ? "" : "es"}` : ""}; salaries, attendance and PF/ESI are kept in the system.`,
-        `[Experience of key people].`,
+        `Experience: ${g("key_experience")}.`,
       ].filter(Boolean).join(" ");
     }
     case "risks":
       return [
-        `Strengths: [e.g. years in the trade, loyal customers, group buying power, own brand].`,
+        `Strengths: ${g("strengths")}.`,
         `Risk: slow-moving stock. Handled by: stock checked by age and by branch every month, transfers between branches, and festival offers to clear old stock.`,
         `Risk: a new branch takes time to pick up. Handled by: a local partner who shares the cost and knows the town, and the group's buying and branding from day one.`,
         `Risk: cash tied up in credit sales. Handled by: credit limits per customer and WhatsApp reminders.`,
         `Risk: staff dishonesty or errors. Handled by: daily cash closing per counter, role-based logins, and a full change log of every edit.`,
-        `[Any other risk and how it is handled].`,
-      ].join(" ");
+        opt("other_risk", (x) => `${x}.`),
+      ].filter(Boolean).join(" ");
     case "compliance":
       return [
         f.documents.length ? `Registrations and licences held: ${list(f.documents.slice(0, 12))}.` : "Registrations and licences held: [GST, Udyam, shop and establishment, trade licence].",
-        `The books are kept in a double-entry accounting system with daily postings, month-end closing, bank reconciliation and an auditor login; income tax returns are filed [regularly / by whom].`,
-        `[Existing loans, if any, and their repayment record].`,
+        `The books are kept in a double-entry accounting system with daily postings, month-end closing, bank reconciliation and an auditor login; income tax returns are filed ${g("itr_by")}.`,
+        `Existing loans: ${g("existing_loans")}.`,
       ].join(" ");
   }
 }
 
-export function draftAll(f: Facts): Record<ChapterKey, string> {
-  return Object.fromEntries(CHAPTERS.map((c) => [c.key, draftChapter(c.key, f)])) as Record<ChapterKey, string>;
+export function draftAll(f: Facts, v: FactValues = {}): Record<ChapterKey, string> {
+  return Object.fromEntries(CHAPTERS.map((c) => [c.key, draftChapter(c.key, f, v)])) as Record<ChapterKey, string>;
 }
 
 /** Saved chapters: only keys we know, text trimmed; a chapter saved as exactly its draft is not stored (so it stays live). */

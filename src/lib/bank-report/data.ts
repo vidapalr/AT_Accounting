@@ -128,3 +128,27 @@ export async function loadBusinessFacts(businessId: number): Promise<{
     documents,
   };
 }
+
+/** What the books say, for checking the owner's typed facts and the plan (bank report checks, 10 Dec 2026). */
+export async function loadBookRefs(businessId: number, actuals: Actuals): Promise<{
+  booksStartYear: number | null; averageBillPaise: bigint | null; billCount: number;
+  salesPerBranchYear: bigint | null; costsPerBranchMonth: bigint | null; branchesWithSales: number;
+}> {
+  const [first] = await db.execute<Row[]>(`SELECT YEAR(MIN(entry_date)) AS y FROM acct_journal_entries WHERE legal_business_id = ? AND status = 'POSTED'`, [businessId]);
+  const [bills] = await db.execute<Row[]>(
+    `SELECT COUNT(*) AS n, CAST(COALESCE(SUM(grand_total), 0) AS CHAR) AS total, COUNT(DISTINCT branch_id) AS branches FROM acct_sales_headers
+      WHERE legal_business_id = ? AND status = 'POSTED' AND COALESCE(is_estimate, 0) = 0 AND invoice_date BETWEEN ? AND ?`,
+    [businessId, actuals.from, actuals.to]);
+  const n = Number(bills[0]?.n ?? 0);
+  const total = BigInt(Math.round(Number(bills[0]?.total ?? 0) * 100));
+  const branches = Number(bills[0]?.branches ?? 0);
+  const months = actuals.months;
+  return {
+    booksStartYear: first[0]?.y ? Number(first[0].y) : null,
+    averageBillPaise: n > 0 ? total / BigInt(n) : null,
+    billCount: n,
+    salesPerBranchYear: months > 0 && branches > 0 ? (actuals.netSales * 12n) / BigInt(months) / BigInt(branches) : null,
+    costsPerBranchMonth: months > 0 && branches > 0 ? actuals.runningExpenses / BigInt(months) / BigInt(branches) : null,
+    branchesWithSales: branches,
+  };
+}
