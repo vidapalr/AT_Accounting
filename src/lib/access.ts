@@ -213,6 +213,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/collect-dues", "ai_work"],
   ["/accounting/budgets", "reports"],
   ["/accounting/bank-report", "reports"],
+  ["/accounting/bank-pack", "reports"],
   ["/accounting/sales-purchase-report", "reports"],
   ["/accounting/product-profitability", "reports"],
   ["/accounting/account-balances", "reports"],

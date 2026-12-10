@@ -211,6 +211,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Sales and purchase report", href: "/accounting/sales-purchase-report", hint: "Day-by-day sales, purchases and profit" },
       { label: "Product profit", href: "/accounting/product-profitability", hint: "Which products earn the most" },
       { label: "Bank project report", href: "/accounting/bank-report", hint: "Project report (DPR) and CMA for a bank loan: past from the books, future as projections" },
+      { label: "Monthly bank pack", href: "/accounting/bank-pack", hint: "Each month for the overdraft: sales, purchases, stock at cost, profit, balance sheet, drawing power; saved versions to print, email or WhatsApp" },
       { label: "Budget against actual", href: "/accounting/budgets", hint: "Monthly targets and spending limits per branch" },
     ],
   },
