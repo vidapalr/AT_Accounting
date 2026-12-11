@@ -6,6 +6,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
+import { linkInvestorPaidBillsAction } from "@/lib/investor-bill-link-actions";
 
 type BalanceRow = RowDataPacket & {
   agreement_id: number;
@@ -29,6 +30,10 @@ type PurchaseFundingRow = RowDataPacket & {
   payment_source: string;
   funding_treatment: string;
   agreement_no: string | null;
+  funding_party_id: number;
+  funding_agreement_id: number | null;
+  division_name: string | null;
+  purchase_no: string;
 };
 
 function inr(value: string | number): string {
@@ -45,8 +50,9 @@ const cell: React.CSSProperties = {
   borderBottom: "1px solid #e2e8f0",
 };
 
-async function InvestmentAccountsContent() {
+async function InvestmentAccountsContent({ searchParams }: { searchParams: Promise<{ linked?: string; error?: string }> }) {
   const user = await requireGroupOwner();
+  const { linked, error } = await searchParams;
   const businessId = user.legal_business_id;
 
   const [balances] = await db.execute<BalanceRow[]>(
@@ -124,7 +130,11 @@ async function InvestmentAccountsContent() {
          pp.amount,
          pp.payment_source,
          pp.funding_treatment,
-         a.agreement_no
+         a.agreement_no,
+         pp.funding_party_id,
+         pp.funding_agreement_id,
+         ph.purchase_no,
+         dv.name AS division_name
 
        FROM acct_purchase_payments pp
 
@@ -144,6 +154,10 @@ async function InvestmentAccountsContent() {
          ON a.id = pp.funding_agreement_id
         AND a.legal_business_id = pp.legal_business_id
 
+       LEFT JOIN acct_divisions dv
+         ON dv.id = pp.division_id
+        AND dv.legal_business_id = pp.legal_business_id
+
        WHERE pp.legal_business_id = ?
          AND pp.status = 'VERIFIED'
          AND pp.payment_source IN (
@@ -154,6 +168,26 @@ async function InvestmentAccountsContent() {
        ORDER BY pp.payment_date DESC, pp.id DESC`,
       [businessId]
     );
+
+  // Agreements each investor can link a bill to (with the place it is for).
+  const [agreementList] = await db.execute<RowDataPacket[]>(
+    `SELECT a.id, a.agreement_no, a.party_id, a.division_id, d.name AS division_name, b.branch_name
+       FROM acct_funding_agreements a
+       LEFT JOIN acct_divisions d ON d.id = a.division_id AND d.legal_business_id = a.legal_business_id
+       LEFT JOIN acct_branches b ON b.id = a.branch_id AND b.legal_business_id = a.legal_business_id
+      WHERE a.legal_business_id = ? AND a.status IN ('ACTIVE','DRAFT') ORDER BY a.agreement_no`,
+    [businessId]
+  );
+  const agreementsOf = (partyId: number) => agreementList.filter((a) => Number(a.party_id) === Number(partyId));
+  const agreementText = (a: RowDataPacket) => `${a.agreement_no} (${a.branch_name ?? a.division_name ?? "whole group"})`;
+  const unlinkedBy = new Map<number, { name: string; count: number; total: number }>();
+  for (const r of purchaseFunding) {
+    if (r.funding_treatment === "AGREEMENT" && r.funding_agreement_id !== null) continue;
+    const u = unlinkedBy.get(Number(r.funding_party_id)) ?? { name: r.investor_name, count: 0, total: 0 };
+    u.count += 1;
+    u.total += Number(r.amount);
+    unlinkedBy.set(Number(r.funding_party_id), u);
+  }
 
   // Stock investors brought in with no bill (Opening stock, migration 122): counts as money they put in.
   let stockIn: RowDataPacket[] = [];
@@ -326,13 +360,29 @@ async function InvestmentAccountsContent() {
       </p>
 
       <section style={{ marginTop: 36 }}>
-        <h2>Investor-Paid Supplier Purchases</h2>
+        <h2 id="investor-bills">Supplier bills paid from an investor&rsquo;s money</h2>
 
         <p>
-          These payments are recorded separately
-          until we reconcile them against funding
-          transactions and agreement classifications.
+          Choose the agreement each payment belongs to, so it counts for the right branch and share
+          (Money in each place, statements). &ldquo;Temporary advance&rdquo; means it is not part of any agreement yet.
+          The books do not change: it is the investor&rsquo;s money either way.
         </p>
+        {linked && <p style={{ color: "#166534", fontWeight: 600 }}>{linked.slice(0, 300)}</p>}
+        {error && <p style={{ color: "#b91c1c", fontWeight: 600 }}>Not done: {error.slice(0, 300)}</p>}
+
+        {[...unlinkedBy.entries()].map(([partyId, u]) => (
+          <form key={partyId} action={linkInvestorPaidBillsAction} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", padding: 12, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, marginBottom: 10 }}>
+            <input type="hidden" name="party_id" value={partyId} />
+            <input type="hidden" name="all" value="1" />
+            <span><strong>{u.name}</strong>: {u.count} payment(s), ₹{inr(u.total)} not linked. Link all to</span>
+            <select name="agreement_id" required defaultValue="" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1" }}>
+              <option value="" disabled>Choose agreement</option>
+              {agreementsOf(partyId).map((a) => <option key={String(a.id)} value={String(a.id)}>{agreementText(a)}</option>)}
+            </select>
+            <button type="submit" className="btn-link btn-link-primary">Link all</button>
+            <span style={{ color: "#64748b", fontSize: 13 }}>Only bills in the agreement&rsquo;s division are linked.</span>
+          </form>
+        ))}
 
         <div style={{ overflowX: "auto" }}>
           <table style={{
@@ -345,10 +395,10 @@ async function InvestmentAccountsContent() {
                   "Date",
                   "Investor",
                   "Supplier",
-                  "Purchase ID",
+                  "Bill",
+                  "Division",
                   "Amount",
-                  "Funding Treatment",
-                  "Agreement",
+                  "Agreement (choose and save)",
                 ].map(heading => (
                   <th key={heading} style={cell}>
                     {heading}
@@ -363,13 +413,18 @@ async function InvestmentAccountsContent() {
                   <td style={cell}>{row.payment_date}</td>
                   <td style={cell}>{row.investor_name}</td>
                   <td style={cell}>{row.supplier_name}</td>
-                  <td style={cell}>{row.purchase_id}</td>
+                  <td style={cell}><Link href={`/accounting/purchases/${row.purchase_id}`}>{row.purchase_no}</Link></td>
+                  <td style={cell}>{row.division_name ?? ""}</td>
                   <td style={cell}>₹{inr(row.amount)}</td>
                   <td style={cell}>
-                    {row.funding_treatment}
-                  </td>
-                  <td style={cell}>
-                    {row.agreement_no ?? "Not linked"}
+                    <form action={linkInvestorPaidBillsAction} style={{ display: "flex", gap: 6 }}>
+                      <input type="hidden" name="payment_id" value={row.payment_id} />
+                      <select name="agreement_id" defaultValue={row.funding_treatment === "AGREEMENT" && row.funding_agreement_id !== null ? String(row.funding_agreement_id) : "ADVANCE"} aria-label={`Agreement for ${row.purchase_no}`} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #cbd5e1" }}>
+                        <option value="ADVANCE">Temporary advance (not linked)</option>
+                        {agreementsOf(row.funding_party_id).map((a) => <option key={String(a.id)} value={String(a.id)}>{agreementText(a)}</option>)}
+                      </select>
+                      <button type="submit" className="btn-link">Save</button>
+                    </form>
                   </td>
                 </tr>
               ))}
@@ -414,12 +469,12 @@ async function InvestmentAccountsContent() {
   );
 }
 
-export default function InvestmentAccountsPage() {
+export default function InvestmentAccountsPage({ searchParams }: { searchParams: Promise<{ linked?: string; error?: string }> }) {
   return (
     <Suspense fallback={
       <p>Loading investment balances...</p>
     }>
-      <InvestmentAccountsContent />
+      <InvestmentAccountsContent searchParams={searchParams} />
     </Suspense>
   );
 }

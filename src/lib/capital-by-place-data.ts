@@ -143,6 +143,7 @@ export async function loadInvestorMovements(businessId: number, to: string, part
        FROM acct_purchase_payments pp
        JOIN acct_funding_parties p ON p.id = pp.funding_party_id AND p.legal_business_id = pp.legal_business_id
        LEFT JOIN acct_funding_agreements a ON a.id = pp.funding_agreement_id AND a.legal_business_id = pp.legal_business_id
+                                          AND pp.funding_treatment = 'AGREEMENT'
       WHERE pp.legal_business_id = ? AND pp.status = 'VERIFIED' AND pp.payment_date <= ?
         AND pp.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH')${only}`,
     args()

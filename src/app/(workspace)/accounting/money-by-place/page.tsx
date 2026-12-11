@@ -115,7 +115,7 @@ async function Content({ searchParams }: Props) {
         <Notice tone="info">{ownerData.waiting} of your entries are not in the books yet; they are counted here already and go into the books with the next posting.</Notice>
       )}
       {noAgreement > 0n && (
-        <Notice tone="warn">{inr(noAgreement)} of supplier bills were paid from investors&rsquo; money with no agreement chosen, so they count at the division, not a branch. Link them on <Link href="/accounting/investment-accounts">Investor money by account</Link>.</Notice>
+        <Notice tone="warn">{inr(noAgreement)} of supplier bills were paid from investors&rsquo; money with no agreement chosen, so they count at the division, not a branch. Choose their agreement on <Link href="/accounting/investment-accounts#investor-bills">Investor money by account</Link> (Agreement column, or &ldquo;Link all&rdquo;).</Notice>
       )}
 
       <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }]} />
