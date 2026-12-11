@@ -137,35 +137,113 @@ export async function loadInvestorMovements(businessId: number, to: string, part
     });
   }
 
+  // Their own bank accounts (Bank accounts, owner Investor): money that went through them follows the same rules
+  // as the books: paid out of them = money they put in; shop money paid into them = money they hold (taken back).
+  const [accRows] = await db.execute<Row[]>(
+    `SELECT b.id, b.funding_party_id, p.full_name FROM acct_bank_accounts b
+       JOIN acct_funding_parties p ON p.id = b.funding_party_id AND p.legal_business_id = b.legal_business_id
+      WHERE b.legal_business_id = ? AND b.ownership_type = 'INVESTOR'${partyId === undefined ? "" : " AND b.funding_party_id = ?"}`,
+    partyId === undefined ? [businessId] : [businessId, partyId]
+  );
+  const ownerOfAccount = new Map(accRows.map((a) => [Number(a.id), { party_id: Number(a.funding_party_id), full_name: String(a.full_name) }]));
+  const accIds = [...ownerOfAccount.keys()];
+  const inAcc = (col: string) => (accIds.length ? `${col} IN (${accIds.join(",")})` : "FALSE");
+  const [partyRows] = await db.execute<Row[]>(`SELECT id, full_name FROM acct_funding_parties WHERE legal_business_id = ?`, [businessId]);
+  const partyName = new Map(partyRows.map((r) => [Number(r.id), String(r.full_name)]));
+  /** The investor of a row: their own account first, else the investor named on it. */
+  const whoOf = (bankId: unknown, partyCol: unknown) => {
+    const byAcc = bankId === null || bankId === undefined ? undefined : ownerOfAccount.get(Number(bankId));
+    const pid = byAcc?.party_id ?? (partyCol === null || partyCol === undefined ? null : Number(partyCol));
+    if (pid === null || (partyId !== undefined && pid !== partyId)) return null;
+    return { kind: "INVESTOR" as const, partyId: pid, name: byAcc?.full_name ?? partyName.get(pid) ?? `Investor ${pid}` };
+  };
+  const push = (w: ReturnType<typeof whoOf>, m: Omit<Movement, "who">) => { if (w) out.push({ who: w, ...m }); };
+
   for (const r of await optional(
     `SELECT pp.payment_no, pp.amount, DATE_FORMAT(pp.payment_date, '%Y-%m-%d') AS d, pp.division_id AS pay_division,
-            a.division_id, a.branch_id, a.id AS agreement_id, p.id AS party_id, p.full_name
+            pp.source_bank_account_id, pp.funding_party_id, pp.funding_treatment, a.division_id, a.branch_id, a.id AS agreement_id
        FROM acct_purchase_payments pp
-       JOIN acct_funding_parties p ON p.id = pp.funding_party_id AND p.legal_business_id = pp.legal_business_id
+       JOIN acct_purchase_headers h ON h.id = pp.purchase_id AND h.legal_business_id = pp.legal_business_id AND h.status = 'POSTED'
        LEFT JOIN acct_funding_agreements a ON a.id = pp.funding_agreement_id AND a.legal_business_id = pp.legal_business_id
                                           AND pp.funding_treatment = 'AGREEMENT'
       WHERE pp.legal_business_id = ? AND pp.status = 'VERIFIED' AND pp.payment_date <= ?
-        AND pp.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH')${only}`,
-    args()
+        AND COALESCE(pp.payment_method, '') <> 'SET_OFF'
+        AND pp.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH')`,
+    [businessId, to]
   )) {
     const linked = r.agreement_id !== null;
-    out.push({
-      who: who(r), kind: "IN", amount: paise(r.amount),
+    push(whoOf(r.source_bank_account_id, r.funding_party_id), {
+      kind: "IN", amount: paise(r.amount),
       divisionId: linked ? id(r.division_id) : id(r.pay_division), branchId: linked ? id(r.branch_id) : null, date: String(r.d),
       source: linked ? "Supplier bill paid from their money" : "Supplier bill paid from their money (no agreement chosen)", ref: String(r.payment_no ?? ""),
     });
   }
 
   for (const r of await optional(
-    `SELECT e.expense_no, ep.amount, DATE_FORMAT(ep.payment_date, '%Y-%m-%d') AS d, e.division_id, e.branch_id, p.id AS party_id, p.full_name
+    `SELECT e.expense_no, ep.amount, DATE_FORMAT(ep.payment_date, '%Y-%m-%d') AS d, e.division_id, e.branch_id, ep.bank_account_id, ep.funding_party_id
        FROM acct_expense_payments ep
        JOIN acct_expenses e ON e.id = ep.expense_id AND e.legal_business_id = ep.legal_business_id
-       JOIN acct_funding_parties p ON p.id = ep.funding_party_id AND p.legal_business_id = ep.legal_business_id
       WHERE ep.legal_business_id = ? AND ep.status = 'RECORDED' AND ep.payment_date <= ?
-        AND ep.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH')${only}`,
-    args()
+        AND ep.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH')`,
+    [businessId, to]
   )) {
-    out.push({ who: who(r), kind: "IN", amount: paise(r.amount), divisionId: id(r.division_id), branchId: id(r.branch_id), date: String(r.d), source: "Shop bill paid from their money", ref: String(r.expense_no ?? "") });
+    push(whoOf(r.bank_account_id, r.funding_party_id), { kind: "IN", amount: paise(r.amount), divisionId: id(r.division_id), branchId: id(r.branch_id), date: String(r.d), source: "Shop bill paid from their money", ref: String(r.expense_no ?? "") });
+  }
+
+  // Deposits and advances (rent deposit and the like) paid from their money, and refunds of them into their account.
+  for (const r of await optional(
+    `SELECT a.advance_no, t.transaction_type, t.amount, DATE_FORMAT(t.transaction_date, '%Y-%m-%d') AS d, a.division_id, a.branch_id,
+            t.bank_account_id, t.funding_party_id
+       FROM acct_advance_transactions t JOIN acct_advances a ON a.id = t.advance_id AND a.legal_business_id = t.legal_business_id
+      WHERE t.legal_business_id = ? AND t.status = 'CONFIRMED' AND t.transaction_date <= ?
+        AND t.transaction_type IN ('ADVANCE_PAID','REFUND_RECEIVED')
+        AND (t.payment_source IN ('INVESTOR_BANK','INVESTOR_CASH') OR (t.payment_source IS NULL AND ${inAcc("t.bank_account_id")}))`,
+    [businessId, to]
+  )) {
+    const paid = String(r.transaction_type) === "ADVANCE_PAID";
+    push(whoOf(r.bank_account_id, r.funding_party_id), {
+      kind: paid ? "IN" : "BACK", amount: paise(r.amount), divisionId: id(r.division_id), branchId: id(r.branch_id), date: String(r.d),
+      source: paid ? "Deposit or advance paid from their money" : "Deposit refund paid into their account", ref: String(r.advance_no ?? ""),
+    });
+  }
+
+  // Staff advances paid from their account.
+  for (const r of await optional(
+    `SELECT a.advance_no, a.amount, DATE_FORMAT(a.given_on, '%Y-%m-%d') AS d, e.division_id, e.branch_id, a.bank_account_id
+       FROM acct_staff_advances a JOIN acct_employees e ON e.id = a.employee_id AND e.legal_business_id = a.legal_business_id
+      WHERE a.legal_business_id = ? AND a.given_on <= ? AND a.paid_from = 'BANK' AND ${inAcc("a.bank_account_id")}`,
+    [businessId, to]
+  )) {
+    push(whoOf(r.bank_account_id, null), { kind: "IN", amount: paise(r.amount), divisionId: id(r.division_id), branchId: id(r.branch_id), date: String(r.d), source: "Staff advance paid from their account", ref: String(r.advance_no ?? "") });
+  }
+
+  // Customers who paid into their account: shop money they now hold, so it counts as taken back.
+  for (const r of await optional(
+    `SELECT s.invoice_no, p.amount, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, s.division_id, s.branch_id, p.bank_account_id
+       FROM acct_sales_payments p JOIN acct_sales_headers s ON s.id = p.sale_id AND s.legal_business_id = p.legal_business_id
+      WHERE p.legal_business_id = ? AND p.payment_date <= ? AND p.status = 'RECORDED' AND s.status = 'POSTED'
+        AND COALESCE(p.payment_method, '') NOT IN ('SET_OFF','EXCHANGE','CREDIT') AND ${inAcc("p.bank_account_id")}`,
+    [businessId, to]
+  )) {
+    push(whoOf(r.bank_account_id, null), { kind: "BACK", amount: paise(r.amount), divisionId: id(r.division_id), branchId: id(r.branch_id), date: String(r.d), source: "Customer paid into their account (shop money they hold)", ref: String(r.invoice_no ?? "") });
+  }
+  for (const r of await optional(
+    `SELECT f.id, f.amount, DATE_FORMAT(f.refund_date, '%Y-%m-%d') AS d, f.division_id, f.bank_account_id
+       FROM acct_sales_refunds f WHERE f.legal_business_id = ? AND f.refund_date <= ? AND f.status = 'RECORDED' AND ${inAcc("f.bank_account_id")}`,
+    [businessId, to]
+  )) {
+    push(whoOf(r.bank_account_id, null), { kind: "IN", amount: paise(r.amount), divisionId: id(r.division_id), branchId: null, date: String(r.d), source: "Customer refund paid from their account", ref: `Refund ${r.id}` });
+  }
+
+  // Shop money already in their account when the books started.
+  for (const r of await optional(
+    `SELECT x.bank_account_id, x.opening_amount, DATE_FORMAT(b.opening_date, '%Y-%m-%d') AS d
+       FROM acct_opening_investor_bank_balances x JOIN acct_opening_balance_batches b ON b.id = x.batch_id AND b.legal_business_id = x.legal_business_id
+      WHERE x.legal_business_id = ? AND b.opening_date <= ? AND b.status = 'POSTED' AND x.opening_amount <> 0 AND ${inAcc("x.bank_account_id")}`,
+    [businessId, to]
+  )) {
+    const amt = paise(r.opening_amount);
+    push(whoOf(r.bank_account_id, null), { kind: amt > 0n ? "BACK" : "IN", amount: amt > 0n ? amt : -amt, divisionId: null, branchId: null, date: String(r.d), source: "Shop money in their account when the books started", ref: "Opening" });
   }
 
   for (const r of await optional(

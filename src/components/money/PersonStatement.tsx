@@ -10,6 +10,7 @@ import { inPlace, placeLabel, placed } from "@/lib/capital-by-place";
 import { passbook, transfers } from "@/lib/person-statement";
 import { loadLinkedSuppliers, loadPersonAccounts, loadSupplierSide, personLinksReady } from "@/lib/person-data";
 import { linkSupplierToPersonAction } from "@/lib/person-actions";
+import { getAccountPositions } from "@/lib/reports/report-data";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
@@ -43,6 +44,17 @@ export default async function PersonStatement({ businessId, all, places, ownerNa
     ...book.lines.map((l) => ({ transferNo: l.transferNo, date: l.date, paidTo: l.paidTo, what: l.what, ref: l.ref, amount: l.back + l.profit })),
     ...sides.flatMap((s) => s.rows.filter((r) => r.kind === "PAYMENT").map((r) => ({ transferNo: r.transferNo, date: r.date, paidTo: r.paidTo, what: `Supplier bill payment (${s.supplier.name})`, ref: r.ref, amount: r.amount }))),
   ]);
+  // Where the balance comes from (one line per kind of entry), and the investor's own bank accounts as the
+  // dashboard shows them, so the two can be checked against each other.
+  const kinds = new Map<string, { putIn: bigint; back: bigint; profit: bigint; count: number }>();
+  for (const l of book.lines) {
+    const k = kinds.get(l.what) ?? { putIn: 0n, back: 0n, profit: 0n, count: 0 };
+    k.putIn += l.putIn; k.back += l.back; k.profit += l.profit; k.count += 1;
+    kinds.set(l.what, k);
+  }
+  const accountIds = new Set(accounts.map((a) => a.id));
+  const theirBanks = partyId === null ? [] : (await getAccountPositions(db, businessId, q.to)).investorBanks.filter((b) => accountIds.has(b.id));
+
   // Payments saved as drafts (for example from Pay a person) show here until they are confirmed against the bank.
   const waiting: Row[] = [];
   if (partyId !== null && ready) {
@@ -137,6 +149,34 @@ export default async function PersonStatement({ businessId, all, places, ownerNa
         )}
         <p style={muted}>Balance still in = money in − paid back. Profit paid does not reduce it.</p>
       </Section>
+
+      {kinds.size > 0 && (
+        <Section title="Where the balance comes from">
+          <table style={{ width: "100%", borderCollapse: "collapse", maxWidth: 820 }} data-no-filters>
+            <thead><tr><th style={cell}>Kind of entry</th><th style={right}>Entries</th><th style={right}>Money in</th><th style={right}>Paid back</th><th style={right}>Profit paid</th></tr></thead>
+            <tbody>
+              {[...kinds.entries()].map(([k, v]) => (
+                <tr key={k}><td style={cell}>{k}</td><td style={right}>{v.count}</td><td style={right}>{m0(v.putIn)}</td><td style={right}>{m0(v.back)}</td><td style={right}>{m0(v.profit)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {theirBanks.length > 0 && (
+            <div style={{ ...box, marginTop: 12 }}>
+              <strong>Check against their bank account{theirBanks.length > 1 ? "s" : ""} (as on the Dashboard)</strong>
+              {theirBanks.map((b) => (
+                <p key={b.id} style={{ margin: "6px 0" }}>
+                  {b.label} {b.detail}: paid out {inr(b.paidOut)}, customers paid in {inr(b.received)}, deposits and opening {inr(b.opening + b.deposits)}.
+                  Net money of theirs used through this account: <strong>{inr(b.paidOut - b.received - b.opening - b.deposits)}</strong>.
+                </p>
+              ))}
+              <p style={{ ...muted, margin: 0 }}>
+                The balance above is that net figure plus money they gave directly, stock they brought in and bills paid from their cash, less capital paid back.
+                If a figure looks wrong, the &ldquo;Kind of entry&rdquo; lines show which records to check.
+              </p>
+            </div>
+          )}
+        </Section>
+      )}
 
       {partyId !== null && (
         <div id="supplier">
