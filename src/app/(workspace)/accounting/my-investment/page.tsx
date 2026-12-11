@@ -5,6 +5,8 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { inr, isDate, todayInIndia } from "@/lib/reports/money";
 import { loadInvestorStatement } from "@/lib/investor-statement";
+import { byPerson } from "@/lib/capital-by-place";
+import { loadInvestorMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PrintHeader from "@/components/PrintHeader";
 import PrintButton from "@/components/PrintButton";
 import { cellTop as cell, box } from "@/lib/ui/styles";
@@ -34,9 +36,12 @@ async function Content({ searchParams }: Props) {
   const s = await loadInvestorStatement(db, businessId, Number(user.party_id), from, to);
   if (!s) return <main style={{ padding: 16 }}><h1>My investment</h1><p>Your investor record was not found. Please ask the owner.</p></main>;
 
-  const totalIn = s.agreements.reduce((t, a) => t + a.received, 0n);
-  const totalBack = s.agreements.reduce((t, a) => t + a.paidBack, 0n);
-  const totalPaid = s.agreements.reduce((t, a) => t + a.returnsPaid, 0n);
+  // Your money place by place: money given, bills paid from your money and stock you brought in (only your rows).
+  const [places, mine] = await Promise.all([loadPlaces(businessId), loadInvestorMovements(businessId, today, Number(user.party_id))]);
+  const me = byPerson(mine, places, s.partyName)[0];
+  const totalIn = me?.total.putIn ?? 0n;
+  const totalBack = me?.total.back ?? 0n;
+  const totalPaid = me?.total.profit ?? 0n;
   const shareTotal = s.payableByAgreement.reduce((t, x) => t + x.payable, 0n);
 
   return (
@@ -51,6 +56,25 @@ async function Content({ searchParams }: Props) {
           You put in <strong>{inr(totalIn)}</strong>. Capital paid back to you <strong>{inr(totalBack)}</strong>. Still invested <strong>{inr(totalIn - totalBack)}</strong>.
           Profit and interest paid to you so far <strong>{inr(totalPaid)}</strong>.
         </p>
+        {me && me.places.length > 0 && (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
+              <thead><tr><th style={cell}>Place</th><th style={right}>You put in</th><th style={right}>Paid back</th><th style={right}>Still in</th><th style={right}>Profit paid</th></tr></thead>
+              <tbody>
+                {me.places.map((x) => (
+                  <tr key={x.key}>
+                    <td style={cell}>{x.key === "G" ? "Whole group" : x.label}</td>
+                    <td style={right}>{inr(x.line.putIn)}</td>
+                    <td style={right}>{inr(x.line.back)}</td>
+                    <td style={{ ...right, fontWeight: 700 }}>{inr(x.line.stillIn)}</td>
+                    <td style={right}>{inr(x.line.profit)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p style={{ color: "#64748b", fontSize: 13 }}>Put in counts money you gave, bills paid straight from your money and stock you brought in.</p>
+          </div>
+        )}
       </section>
 
       <section style={box}>

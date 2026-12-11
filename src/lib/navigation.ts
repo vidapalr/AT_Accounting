@@ -247,6 +247,7 @@ export const NAVIGATION: NavSection[] = [
     module: "investors",
     items: [
       { label: "Owner money in and out", href: "/accounting/owner-money", hint: "Your own money put into, or taken from, the business" },
+      { label: "Money in each place", href: "/accounting/money-by-place", hint: "What you and each investor put into each division and branch, took back, and still have in" },
       { label: "Investors and lenders", href: "/funding", hint: "People who put money into the business" },
       { label: "Agreements", href: "/funding/agreements", hint: "Profit-sharing and loan agreements" },
       { label: "Profit shares", href: "/accounting/investor-shares", hint: "What each investor has earned" },

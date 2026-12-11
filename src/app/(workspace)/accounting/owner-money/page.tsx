@@ -3,7 +3,9 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { recordOwnerMoneyAction } from "@/lib/owner-money-actions";
+import { recordOwnerMoneyAction, setOwnerMoneyPlaceAction } from "@/lib/owner-money-actions";
+import { loadPlaces } from "@/lib/capital-by-place-data";
+import Link from "next/link";
 import SubmitButton from "@/components/SubmitButton";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
@@ -21,15 +23,31 @@ async function Content({ searchParams }: Props) {
   const query = await searchParams;
   const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
-  const [rows] = await db.execute<Row[]>(
-    `SELECT o.entry_no, o.direction, DATE_FORMAT(o.entry_date, '%Y-%m-%d') AS d, o.amount, o.reference, o.note, o.payment_method,
+  const ownerSql = (place: string) =>
+    `SELECT o.id, ${place} o.entry_no, o.direction, DATE_FORMAT(o.entry_date, '%Y-%m-%d') AS d, o.amount, o.reference, o.note, o.payment_method,
             COALESCE(CONCAT(b.bank_name, ' ', COALESCE(b.account_label, '')), c.cash_name) AS account_name
        FROM acct_owner_money o
        LEFT JOIN acct_bank_accounts b ON b.id = o.bank_account_id
        LEFT JOIN acct_cash_accounts c ON c.id = o.cash_account_id
-      WHERE o.legal_business_id = ? ORDER BY o.entry_date DESC, o.id DESC LIMIT 100`,
-    [businessId]
-  );
+      WHERE o.legal_business_id = ? ORDER BY o.entry_date DESC, o.id DESC LIMIT 100`;
+  // Place of each entry (migration 129); before it is run every entry is the group's and the choice is hidden.
+  let placeReady = true;
+  let rows: Row[];
+  try {
+    [rows] = await db.execute<Row[]>(ownerSql("o.division_id, o.branch_id, o.cash_account_id AS drawer,"), [businessId]);
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e;
+    placeReady = false;
+    [rows] = await db.execute<Row[]>(ownerSql(""), [businessId]);
+  }
+  const places = await loadPlaces(businessId);
+  const placeValue = (r: Row) => (r.branch_id ? `B:${r.branch_id}` : r.division_id ? `D:${r.division_id}` : "G");
+  const placeOptions = [
+    { value: "G", label: "Group (whole business)" },
+    ...places.divisions.map((d) => ({ value: `D:${d.id}`, label: `Division: ${d.name}` })),
+    ...places.branches.map((b) => ({ value: `B:${b.id}`, label: `Branch: ${b.name}${b.divisionId ? ` (${places.divisions.find((d) => d.id === b.divisionId)?.name ?? ""})` : ""}` })),
+  ];
+  const placeLabel = (r: Row) => placeOptions.find((o) => o.value === placeValue(r))?.label ?? "Group (whole business)";
   const [cash] = await db.execute<Row[]>(`SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY cash_name`, [businessId]);
   const [banks] = await db.execute<Row[]>(
     `SELECT id, bank_name, account_number_last4 FROM acct_bank_accounts
@@ -90,23 +108,45 @@ async function Content({ searchParams }: Props) {
               </select>
             </label>
           )}
+          {placeReady && (
+            <label>For which place
+              <select name="place" defaultValue="G" style={field}>
+                {placeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <span style={{ color: "#64748b", fontSize: 13 }}>A shop&rsquo;s cash drawer uses that shop by itself.</span>
+            </label>
+          )}
           <label>Bank reference (optional)<input name="reference" maxLength={80} style={field} /></label>
           <label>Note (optional)<input name="note" maxLength={300} style={field} /></label>
           <div><SubmitButton label="Save" question="Save this? It goes into the books and changes the account balance." /></div>
         </form>
       </section>
 
-      <section style={box}>
+      <section style={box} id="history">
         <h2 style={{ marginTop: 0 }}>History</h2>
+        <p style={{ color: "#64748b", marginTop: 0 }}>To see your money place by place, with investors, open <Link href="/accounting/money-by-place">Money in each place</Link>.{placeReady ? " Entries made before places were asked show as Group: change the place here if needed." : ""}</p>
         {rows.length === 0 ? <p>Nothing yet.</p> : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
-              <thead><tr><th style={cell}>Entry</th><th style={cell}>Account</th><th style={right}>In</th><th style={right}>Out</th></tr></thead>
+              <thead><tr><th style={cell}>Entry</th><th style={cell}>Account</th>{placeReady && <th style={cell}>Place</th>}<th style={right}>In</th><th style={right}>Out</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={String(r.entry_no)}>
                     <td style={cell}>{String(r.entry_no)}<br /><span style={{ color: "#64748b", fontSize: 13 }}>{pretty(String(r.d))}{r.reference ? ` · ${r.reference}` : ""}{r.note ? ` · ${r.note}` : ""}</span></td>
                     <td style={cell}>{String(r.account_name ?? "")}</td>
+                    {placeReady && (
+                      <td style={cell}>
+                        {r.drawer && r.branch_id ? placeLabel(r) : (
+                          <form action={setOwnerMoneyPlaceAction} style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <input type="hidden" name="entry_id" value={String(r.id)} />
+                            <select name="place" defaultValue={placeValue(r)} aria-label={`Place of ${r.entry_no}`} style={{ ...field, width: "auto", maxWidth: 220 }}>
+                              {placeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                            </select>
+                            <button type="submit" className="btn-link">Change</button>
+                          </form>
+                        )}
+                      </td>
+                    )}
                     <td style={right}>{r.direction === "IN" ? rupees(paise(r.amount)) : ""}</td>
                     <td style={right}>{r.direction === "OUT" ? rupees(paise(r.amount)) : ""}</td>
                   </tr>
