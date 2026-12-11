@@ -7,6 +7,7 @@ import { loadStandardCoder } from "@/lib/ledger/account-map";
 import { ACCOUNT } from "@/lib/ledger/posting-rules";
 import { getSyncStatus } from "@/lib/ledger/sync-status";
 import { ownerLine, type Movement, type Places } from "@/lib/capital-by-place";
+import { accountLabel } from "@/lib/person-statement";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -112,13 +113,27 @@ export async function loadInvestorMovements(businessId: number, to: string, part
       WHERE t.legal_business_id = ? AND t.status = 'VERIFIED' AND t.transaction_date <= ?${only}`,
     args()
   );
+  // Which of their accounts a payment went to, and the transfer number (migration 130; empty before it).
+  const extra = new Map<string, { paidTo: string | null; transferNo: string | null }>();
+  for (const r of await optional(
+    `SELECT t.transaction_no, t.transfer_no, b.bank_name, b.account_number_last4
+       FROM acct_funding_transactions t LEFT JOIN acct_bank_accounts b ON b.id = t.paid_to_bank_account_id AND b.legal_business_id = t.legal_business_id
+      WHERE t.legal_business_id = ? AND (t.paid_to_bank_account_id IS NOT NULL OR t.transfer_no IS NOT NULL)`,
+    [businessId]
+  )) {
+    extra.set(String(r.transaction_no), {
+      paidTo: r.bank_name === null && r.account_number_last4 === null ? null : accountLabel(r.bank_name === null ? null : String(r.bank_name), r.account_number_last4 === null ? null : String(r.account_number_last4)),
+      transferNo: r.transfer_no === null ? null : String(r.transfer_no),
+    });
+  }
   for (const t of tx) {
     const type = String(t.transaction_type);
+    const x = extra.get(String(t.transaction_no));
     out.push({
       who: who(t), kind: type === "FUNDING_RECEIVED" ? "IN" : type === "PRINCIPAL_REPAID" ? "BACK" : "PROFIT", amount: paise(t.amount),
       divisionId: id(t.division_id), branchId: id(t.branch_id), date: String(t.d),
       source: type === "FUNDING_RECEIVED" ? "Money received" : type === "PRINCIPAL_REPAID" ? "Capital paid back" : "Profit or interest paid",
-      ref: String(t.transaction_no),
+      ref: String(t.transaction_no), paidTo: x?.paidTo ?? null, transferNo: x?.transferNo ?? null,
     });
   }
 

@@ -9,8 +9,9 @@ import { EmptyState, Field, Notice, PageHeader, Section, StatTile, Tabs } from "
 import PrintButton from "@/components/PrintButton";
 import { byPerson, rollUp, type Movement, type PlaceNode } from "@/lib/capital-by-place";
 import { loadInvestorMovements, loadOwnerMovements, loadPlaces } from "@/lib/capital-by-place-data";
+import PersonStatement from "@/components/money/PersonStatement";
 
-type Props = { searchParams: Promise<{ tab?: string; to?: string; place?: string }> };
+type Props = { searchParams: Promise<{ tab?: string; to?: string; place?: string; person?: string; from?: string; saved?: string; error?: string }> };
 
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
 const money = (p: bigint) => (p === 0n ? "—" : inr(p));
@@ -71,7 +72,8 @@ async function Content({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const today = todayInIndia();
   const to = q.to && isDate(q.to) && q.to <= today ? q.to : today;
-  const tab = q.tab === "people" ? "people" : "places";
+  const tab = q.tab === "people" || q.tab === "statement" ? q.tab : "places";
+  const from = q.from && isDate(q.from) && q.from <= to ? q.from : undefined;
 
   const [places, ownerData, investors, brand] = await Promise.all([
     loadPlaces(businessId), loadOwnerMovements(businessId, to), loadInvestorMovements(businessId, to), getBrand(businessId),
@@ -94,11 +96,13 @@ async function Content({ searchParams }: Props) {
         actions={<PrintButton label="Print" />}
       />
 
-      <form method="get" action={PAGE} className="no-print" style={{ display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
+      {q.saved && <Notice tone="ok">{q.saved.slice(0, 300)}</Notice>}
+      {q.error && <Notice tone="error">Not done: {q.error.slice(0, 300)}</Notice>}
+      {tab !== "statement" && <form method="get" action={PAGE} className="no-print" style={{ display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
         <input type="hidden" name="tab" value={tab} />
         <Field label="Up to"><input type="date" name="to" defaultValue={to} max={today} style={field} /></Field>
         <button type="submit" className="btn-link btn-link-primary" style={bigButton}>Show</button>
-      </form>
+      </form>}
 
       <h2 style={{ marginTop: 20 }}>{brand.groupName}, up to {to}</h2>
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", margin: "12px 0" }}>
@@ -114,9 +118,11 @@ async function Content({ searchParams }: Props) {
         <Notice tone="warn">{inr(noAgreement)} of supplier bills were paid from investors&rsquo; money with no agreement chosen, so they count at the division, not a branch. Link them on <Link href="/accounting/investment-accounts">Investor money by account</Link>.</Notice>
       )}
 
-      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }]} />
+      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }]} />
 
-      {all.length === 0 ? (
+      {tab === "statement" ? (
+        <PersonStatement businessId={businessId} all={all} places={places} ownerName={ownerName} q={{ person: q.person, place: q.place, from, to }} />
+      ) : all.length === 0 ? (
         <EmptyState>No owner or investor money is in the books yet. Record it on <Link href="/accounting/owner-money">Owner money in and out</Link> or <Link href="/funding/transactions">Money received and returned</Link>.</EmptyState>
       ) : tab === "places" ? (
         <>
@@ -165,6 +171,7 @@ async function Content({ searchParams }: Props) {
       ) : (
         persons.map((p) => (
           <Section key={p.key} title={`${p.name}${p.isOwner ? " (owner)" : ""}: still in ${inr(p.total.stillIn)}`}>
+            <p className="no-print" style={{ margin: "0 0 8px" }}><Link href={`${PAGE}?tab=statement&person=${p.isOwner ? "owner" : p.key}&to=${to}`}>See every date (statement)</Link></p>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead><tr><th style={cell}>Place</th><th style={right}>Put in</th><th style={right}>Taken back</th><th style={right}>Still in</th><th style={right}>Profit paid</th></tr></thead>
               <tbody>

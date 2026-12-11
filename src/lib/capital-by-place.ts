@@ -24,6 +24,10 @@ export type Movement = {
   /** Where it came from, in plain words ("Owner money page", "Supplier bill paid from investor's bank"). */
   source: string;
   ref: string;
+  /** Their bank account the money went to ("Axis ••1234"), when recorded (migration 130). */
+  paidTo?: string | null;
+  /** One bank transfer that paid several things carries one number (TRF-0001). */
+  transferNo?: string | null;
 };
 
 export type Places = {
@@ -169,3 +173,19 @@ const OWNER_SOURCE: Record<string, string> = {
   PARTY_SETOFF: "Set-off",
   JOURNAL_REVERSAL: "Correction (reversal)",
 };
+
+/** Where a movement was booked, in words. */
+export function placeLabel(m: Movement, places: Places): string {
+  if (m.branchId !== null) return places.branches.find((b) => b.id === m.branchId)?.name ?? `Branch ${m.branchId}`;
+  if (m.divisionId !== null) return places.divisions.find((d) => d.id === m.divisionId)?.name ?? `Division ${m.divisionId}`;
+  return "Group";
+}
+
+/** A place key ("G", "D3", "B7") keeps movements at that place and the places under it. */
+export function inPlace(m: Movement, key: string | undefined): boolean {
+  if (!key || key === "G") return true;
+  if (key.startsWith("D")) return m.divisionId === Number(key.slice(1));
+  if (key.startsWith("B")) return m.branchId === Number(key.slice(1));
+  return true;
+}
+

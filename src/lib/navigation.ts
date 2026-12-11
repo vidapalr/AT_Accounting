@@ -248,6 +248,7 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "Owner money in and out", href: "/accounting/owner-money", hint: "Your own money put into, or taken from, the business" },
       { label: "Money in each place", href: "/accounting/money-by-place", hint: "What you and each investor put into each division and branch, took back, and still have in" },
+      { label: "Pay a person", href: "/accounting/pay-person", hint: "One bank transfer to someone who is a supplier and an investor: split into supplier bills, capital back and profit" },
       { label: "Investors and lenders", href: "/funding", hint: "People who put money into the business" },
       { label: "Agreements", href: "/funding/agreements", hint: "Profit-sharing and loan agreements" },
       { label: "Profit shares", href: "/accounting/investor-shares", hint: "What each investor has earned" },

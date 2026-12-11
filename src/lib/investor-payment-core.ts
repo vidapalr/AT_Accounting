@@ -1,0 +1,112 @@
+import "server-only";
+
+import type { RowDataPacket } from "mysql2";
+
+import { db } from "@/lib/db";
+import { nextCode } from "@/lib/codes";
+
+export type InvestorPaymentInput = {
+  agreementId: number;
+  kind: string; // PRINCIPAL_REPAID | RETURN_PAID
+  treatment: string; // PROFIT_SHARE | COST (a return only)
+  date: string;
+  amount: bigint | null;
+  method: string;
+  account: string; // BANK:<id> | CASH:<id>  (our account the money left from)
+  reference: string;
+  remarks: string;
+  /** Their account the money went to (migration 130); must be this investor's. */
+  paidToBankAccountId: number | null;
+  /** One bank transfer that paid several things (Pay a person). */
+  transferNo: string | null;
+};
+
+/**
+ * Money paid out to an investor: their principal given back, or a return on it, saved as a Draft that the owner
+ * confirms against the bank statement (then it posts by itself). Used by Money received and returned and by
+ * Pay a person. Returns an outcome code and the new number.
+ */
+export async function createInvestorPaymentCore(
+  user: { id: number; legal_business_id: number },
+  i: InvestorPaymentInput
+): Promise<{ outcome: string; no: string | null }> {
+  const businessId = user.legal_business_id;
+  const { agreementId, kind, treatment, date, amount, method, account, reference, remarks } = i;
+  const bank = /^BANK:([1-9]\d*)$/.exec(account);
+  const cash = /^CASH:([1-9]\d*)$/.exec(account);
+  if (
+    !Number.isSafeInteger(agreementId) || agreementId <= 0 ||
+    !["PRINCIPAL_REPAID", "RETURN_PAID"].includes(kind) ||
+    (kind === "RETURN_PAID" && !["PROFIT_SHARE", "COST"].includes(treatment)) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(`${date}T00:00:00Z`).getTime()) ||
+    amount === null || amount <= 0n ||
+    !["BANK_TRANSFER", "UPI", "CASH", "CHEQUE", "OTHER"].includes(method) ||
+    (!bank && !cash) || (method === "CASH" ? !cash : !bank) ||
+    reference.length > 120 || remarks.length > 500
+  ) return { outcome: "pay-invalid", no: null };
+
+  let no: string | null = null;
+  const conn = await db.getConnection();
+  let outcome = "pay-failed";
+  try {
+    await conn.beginTransaction();
+    const [ag] = await conn.execute<RowDataPacket[]>(
+      `SELECT a.id, a.status FROM acct_funding_agreements a WHERE a.id = ? AND a.legal_business_id = ? FOR UPDATE`, [agreementId, businessId]);
+    const [acc] = bank
+      ? await conn.execute<RowDataPacket[]>(`SELECT id FROM acct_bank_accounts WHERE id = ? AND legal_business_id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED'`, [Number(bank[1]), businessId])
+      : await conn.execute<RowDataPacket[]>(`SELECT id FROM acct_cash_accounts WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`, [Number(cash![1]), businessId]);
+    let paidToOk = true;
+    if (i.paidToBankAccountId !== null) {
+      const [pt] = await conn.execute<RowDataPacket[]>(
+        `SELECT b.id FROM acct_bank_accounts b JOIN acct_funding_agreements a ON a.party_id = b.funding_party_id AND a.legal_business_id = b.legal_business_id
+          WHERE b.id = ? AND b.legal_business_id = ? AND a.id = ? AND b.ownership_type = 'INVESTOR' AND b.status = 'ACTIVE'`,
+        [i.paidToBankAccountId, businessId, agreementId]
+      );
+      paidToOk = pt.length === 1;
+    }
+    if (!ag[0] || ag[0].status !== "ACTIVE") outcome = "not-active";
+    else if (!paidToOk) outcome = "pay-paid-to";
+    else if (!acc[0]) outcome = "pay-account";
+    else {
+      if (kind === "PRINCIPAL_REPAID") {
+        const [bal] = await conn.execute<RowDataPacket[]>(
+          `SELECT COALESCE(SUM(CASE WHEN transaction_type = 'FUNDING_RECEIVED' AND status = 'VERIFIED' THEN ROUND(amount * 100)
+                                    WHEN transaction_type = 'PRINCIPAL_REPAID' AND status IN ('VERIFIED','DRAFT') THEN -ROUND(amount * 100) ELSE 0 END), 0) AS p
+             FROM acct_funding_transactions WHERE legal_business_id = ? AND agreement_id = ?`, [businessId, agreementId]);
+        if (amount > BigInt(String(bal[0].p))) outcome = "pay-too-much";
+      }
+      if (outcome === "pay-failed") {
+        no = await nextCode(conn, { table: "acct_funding_transactions", column: "transaction_no", prefix: "FTX-", width: 4, where: "legal_business_id = ?", params: [businessId] });
+        await conn.execute(
+          `INSERT INTO acct_funding_transactions
+             (legal_business_id, agreement_id, transaction_no, transaction_date, transaction_type, amount, payment_method,
+              bank_account_id, cash_account_id, payment_reference, remarks, status, created_by, return_treatment)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)`,
+          [businessId, agreementId, no, date, kind, `${amount / 100n}.${String(amount % 100n).padStart(2, "0")}`, method,
+           bank ? Number(bank[1]) : null, cash ? Number(cash[1]) : null, reference || null, remarks || null, user.id,
+           kind === "RETURN_PAID" ? treatment : null]
+        );
+        if (i.paidToBankAccountId !== null || i.transferNo !== null) {
+          await conn.execute(
+            `UPDATE acct_funding_transactions SET paid_to_bank_account_id = ?, transfer_no = ? WHERE legal_business_id = ? AND transaction_no = ?`,
+            [i.paidToBankAccountId, i.transferNo, businessId, no]
+          );
+        }
+        await conn.execute(
+          `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+           VALUES (?, ?, 'INVESTOR_PAYMENT_DRAFTED', 'FUNDING_TRANSACTION', 0, ?)`,
+          [businessId, user.id, JSON.stringify({ no, kind, treatment: kind === "RETURN_PAID" ? treatment : null })]
+        );
+        outcome = "pay-created";
+      }
+    }
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    console.error("Investor payment failed:", error);
+    outcome = "pay-failed";
+  } finally {
+    conn.release();
+  }
+  return { outcome, no: outcome === "pay-created" ? no : null };
+}

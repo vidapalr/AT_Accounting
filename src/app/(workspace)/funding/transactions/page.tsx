@@ -12,6 +12,7 @@ import {
 } from "@/lib/funding-transactions";
 
 import { createInvestorPaymentAction } from "@/lib/investor-payment-actions";
+import { personLinksReady } from "@/lib/person-data";
 
 import {
   createFundingReceiptAction,
@@ -35,6 +36,7 @@ const messages: Record<string, string> = {
   "pay-invalid": "Please check the payment details (agreement, type, amount, date, account).",
   "pay-account": "Choose an active bank or cash account of the group.",
   "pay-too-much": "That is more than the principal still owed to this investor.",
+  "pay-paid-to": "The 'Paid to' account must be one of this investor's own bank accounts.",
   "pay-failed": "Unable to save the payment.",
   confirmed: "Receipt confirmed. It now counts for the investor and reaches the books by itself.",
   cancelled: "Draft receipt cancelled.",
@@ -90,6 +92,16 @@ async function FundingTransactionsContent({
       getFundingReceipts(user.legal_business_id),
     ]);
 
+  // Investors' own accounts, for "Paid to" (migration 130; hidden before it is run).
+  const linksReady = await personLinksReady();
+  const [theirAccounts] = linksReady
+    ? await db.execute<RowDataPacket[]>(
+        `SELECT b.id, b.bank_name, b.account_number_last4, p.full_name FROM acct_bank_accounts b
+           JOIN acct_funding_parties p ON p.id = b.funding_party_id AND p.legal_business_id = b.legal_business_id
+          WHERE b.legal_business_id = ? AND b.ownership_type = 'INVESTOR' AND b.status = 'ACTIVE' ORDER BY p.full_name, b.bank_name`,
+        [user.legal_business_id]
+      )
+    : [[] as RowDataPacket[]];
   const [banks] = await db.execute<RowDataPacket[]>(
     `SELECT
        id,
@@ -372,6 +384,16 @@ async function FundingTransactionsContent({
                 </optgroup>
               </select>
             </Field>
+            {linksReady && theirAccounts.length > 0 && (
+              <Field label="Paid to (their account)">
+                <select name="paid_to_bank_account_id" defaultValue="">
+                  <option value="">Not recorded</option>
+                  {theirAccounts.map((a) => (
+                    <option key={`PT:${a.id}`} value={a.id}>{a.full_name} — {a.bank_name} ••{a.account_number_last4}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
             <Field label="Payment Reference"><input name="payment_reference" maxLength={120} placeholder="UTR / UPI reference" /></Field>
             <Field label="Note"><textarea name="remarks" rows={2} maxLength={500} /></Field>
             <div className={styles.formActions}>

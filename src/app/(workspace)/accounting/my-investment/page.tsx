@@ -5,7 +5,8 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { inr, isDate, todayInIndia } from "@/lib/reports/money";
 import { loadInvestorStatement } from "@/lib/investor-statement";
-import { byPerson } from "@/lib/capital-by-place";
+import { byPerson, placeLabel, placed } from "@/lib/capital-by-place";
+import { passbook } from "@/lib/person-statement";
 import { loadInvestorMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PrintHeader from "@/components/PrintHeader";
 import PrintButton from "@/components/PrintButton";
@@ -39,6 +40,7 @@ async function Content({ searchParams }: Props) {
   // Your money place by place: money given, bills paid from your money and stock you brought in (only your rows).
   const [places, mine] = await Promise.all([loadPlaces(businessId), loadInvestorMovements(businessId, today, Number(user.party_id))]);
   const me = byPerson(mine, places, s.partyName)[0];
+  const book = passbook(mine.map((m) => placed(m, places)), (m) => placeLabel(m, places));
   const totalIn = me?.total.putIn ?? 0n;
   const totalBack = me?.total.back ?? 0n;
   const totalPaid = me?.total.profit ?? 0n;
@@ -74,6 +76,25 @@ async function Content({ searchParams }: Props) {
             </table>
             <p style={{ color: "#64748b", fontSize: 13 }}>Put in counts money you gave, bills paid straight from your money and stock you brought in.</p>
           </div>
+        )}
+        {book.lines.length > 0 && (
+          <details style={{ marginTop: 12 }}>
+            <summary style={{ cursor: "pointer", fontWeight: 600 }}>Every date (statement)</summary>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+                <thead><tr><th style={cell}>Date</th><th style={cell}>What</th><th style={cell}>Place</th><th style={cell}>Paid to</th><th style={right}>Money in</th><th style={right}>Paid back</th><th style={right}>Profit paid</th><th style={right}>Balance</th></tr></thead>
+                <tbody>
+                  {book.lines.map((l, i) => (
+                    <tr key={`${l.ref}-${i}`}>
+                      <td style={cell}>{l.date}</td><td style={cell}>{l.what}</td><td style={cell}>{l.place}</td><td style={cell}>{l.paidTo ?? ""}</td>
+                      <td style={right}>{l.putIn ? inr(l.putIn) : ""}</td><td style={right}>{l.back ? inr(l.back) : ""}</td><td style={right}>{l.profit ? inr(l.profit) : ""}</td>
+                      <td style={{ ...right, fontWeight: 700 }}>{inr(l.balance)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
         )}
       </section>
 

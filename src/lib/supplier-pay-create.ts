@@ -193,8 +193,9 @@ export async function paySupplierCore(
       const ag = a[0];
       sourceValid = Boolean(
         ag && ag.status === "ACTIVE" && Number(ag.party_id) === partyId &&
+        // A branch agreement (partner branch) is fine: the money counts for that branch.
         (ag.division_id === null || Number(ag.division_id) === divisionId) &&
-        ag.branch_id === null && ag.starts_on <= date &&
+        ag.starts_on <= date &&
         (ag.ends_on === null || ag.ends_on >= date)
       );
     }

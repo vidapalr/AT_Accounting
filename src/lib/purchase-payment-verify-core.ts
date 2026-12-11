@@ -297,11 +297,12 @@ export async function verifyPurchasePaymentCore(
                 agreement &&
                 agreement.status === "ACTIVE" &&
                 Number(agreement.party_id) === partyId &&
+                // The agreement must be for the bill's division (or the whole group); a branch agreement
+                // (partner branch) is fine: the money counts for that branch.
                 (
                   agreement.division_id === null ||
-                  Number(agreement.division_id) === 1
+                  Number(agreement.division_id) === Number(payment.division_id)
                 ) &&
-                agreement.branch_id === null &&
                 agreement.effective_from <= payment.payment_date &&
                 (
                   agreement.effective_to === null ||
