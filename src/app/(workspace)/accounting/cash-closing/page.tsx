@@ -76,13 +76,22 @@ async function CashClosingContent({ searchParams }: Props) {
     const expectedBeforeTaken = expectedCash({ opening, cashIn, cashOut, takenOut: 0n });
 
     const [done] = await db.execute<Row[]>(
-      `SELECT ROUND(opening_amount*100) AS o, ROUND(cash_in*100) AS i, ROUND(cash_out*100) AS ou, ROUND(taken_out*100) AS t,
+      `SELECT k.id AS closing_id, ROUND(opening_amount*100) AS o, ROUND(cash_in*100) AS i, ROUND(cash_out*100) AS ou, ROUND(taken_out*100) AS t,
               ROUND(expected_amount*100) AS e, ROUND(counted_amount*100) AS c, ROUND(difference*100) AS df, note, denominations_json, taken_to, taken_bank_id, u.full_name
          FROM acct_cash_closings k LEFT JOIN acct_app_users u ON u.id = k.closed_by
         WHERE k.legal_business_id = ? AND k.cash_account_id = ? AND k.closing_date = ?`,
       [businessId, accountId, date]
     );
     const closed = done[0];
+    // Cash taken away that is already in the books (it can be changed only after that entry is reversed).
+    const [takenJournal] = closed && Number(closed.t) > 0
+      ? await db.execute<Row[]>(
+          `SELECT j.id, j.journal_no FROM acct_journal_entries j
+            WHERE j.legal_business_id = ? AND j.source_type = 'CASH_TAKEN' AND j.source_id = ? AND j.status = 'POSTED'
+              AND NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id) LIMIT 1`,
+          [businessId, closed.closing_id]
+        )
+      : [[] as Row[]];
     if (closed) {
       try {
         const [more] = await db.execute<Row[]>(
@@ -205,6 +214,12 @@ async function CashClosingContent({ searchParams }: Props) {
               {closed.note ? ` Note: ${closed.note}` : ""}
             </p>
             {noteLine(closed.denominations_json) && <p style={{ color: "#64748b" }}>Notes counted: {noteLine(closed.denominations_json)}</p>}
+            {redo && takenJournal[0] && (
+              <p style={{ color: "#92400e" }}>
+                The cash taken away is in the books as <Link href={`/accounting/journals/${takenJournal[0].id}`}>{String(takenJournal[0].journal_no)}</Link>.
+                You can change the count below. To change the amount taken away or where it went (for example a deposit entered twice), tick &ldquo;Reverse the old entry in the books&rdquo; below.
+              </p>
+            )}
           </section>
         )}
 
@@ -242,7 +257,7 @@ async function CashClosingContent({ searchParams }: Props) {
                 )}
                 <NoteCounter expected={noteExpect} />
                 <label>Cash taken away (₹)<br />
-                  <input name="taken_out" inputMode="decimal" defaultValue="0" style={{ ...field, width: 170 }} />
+                  <input name="taken_out" inputMode="decimal" defaultValue={closed && Number(closed.t) > 0 ? paiseText(BigInt(closed.t)) : "0"} style={{ ...field, width: 170 }} />
                 </label>
                 <label>Where did it go?<br />
                   <select name="taken_to" defaultValue={closed?.taken_to === "OWNER" ? (closed.taken_owner_account_id ? `OWNERACC:${closed.taken_owner_account_id}` : "OWNER") : closed?.taken_to === "CASH" && closed.taken_cash_id ? `CASH:${closed.taken_cash_id}` : closed?.taken_bank_id ? `BANK:${closed.taken_bank_id}` : ""} style={{ ...field, width: 280 }}>
@@ -254,6 +269,14 @@ async function CashClosingContent({ searchParams }: Props) {
                   </select>
                 </label>
               </div>
+              {closed && takenJournal[0] && (
+                <p>
+                  <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <input type="checkbox" name="undo_books" value="1" />
+                    Reverse the old entry in the books ({String(takenJournal[0].journal_no)}) if I change the cash taken away or where it went
+                  </label>
+                </p>
+              )}
               <p>
                 <label>Note (needed only if the count does not match)<br />
                   <input name="note" maxLength={300} defaultValue={closed?.note ? String(closed.note) : ""} style={{ ...field, width: "100%", maxWidth: 560 }} />

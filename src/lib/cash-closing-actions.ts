@@ -10,6 +10,7 @@ import { requireAccess } from "@/lib/auth";
 import { canRedoCashClosing } from "@/lib/access";
 import { dayBefore, loadCashMovements, previousClosing } from "@/lib/cash-closing";
 import { denominationTotal, parseDenominations } from "@/lib/cash-denominations";
+import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { cashDifference, expectedCash, noteSaysTakenAway, paiseText, parseRupees, rechainClosings } from "@/lib/cash-math";
 
 const PAGE = "/accounting/cash-closing";
@@ -118,6 +119,7 @@ export async function closeCashDayAction(formData: FormData) {
     go(accountId, date, "error", "This day is already closed. Ask the owner or accountant to change it.");
   }
 
+  let needUndo = false;
   if (existing.length > 0) {
     // Once the cash taken away is in the books, changing it would make the books and this record disagree.
     const [old] = await db.execute<RowDataPacket[]>(`SELECT taken_out, taken_to, taken_bank_id FROM acct_cash_closings WHERE id = ?`, [existing[0].id]);
@@ -136,7 +138,10 @@ export async function closeCashDayAction(formData: FormData) {
     } catch { /* before migration 076 */ }
     const changed = oldCash !== takenCashId || oldOwner !== takenOwnerId || paiseText(takenOut) !== paiseText(BigInt(Math.round(Number(o?.taken_out ?? 0) * 100))) || (o?.taken_to ?? null) !== takenTo || (o?.taken_bank_id ? Number(o.taken_bank_id) : null) !== takenBankId;
     if (posted.length > 0 && changed) {
-      go(accountId, date, "error", "The cash taken away on this day is already in the books, so it cannot be changed here. Ask for it to be reversed first.");
+      if (text("undo_books") !== "1") {
+        go(accountId, date, "error", "The cash taken away on this day is already in the books. Tick \"Reverse the old entry in the books\" to change it.");
+      }
+      needUndo = true;
     }
   }
 
@@ -153,6 +158,10 @@ export async function closeCashDayAction(formData: FormData) {
   if (takenOut > 0n && takenOut > beforeTaking) {
     go(accountId, date, "error", `₹${paiseText(takenOut)} taken away, but the system knew of only ₹${paiseText(beforeTaking > 0n ? beforeTaking : 0n)} in this drawer. Record where the extra cash came from first (a sale, Owner money in, or cash from another drawer), or record the deposit from where the money really came from.`);
   }
+  // Counted before the cash was taken out: the count is exactly the expected cash plus what was taken away.
+  if (takenOut > 0n && diff === takenOut) {
+    go(accountId, date, "error", `It looks like the cash was counted before the ₹${paiseText(takenOut)} was taken out. "Counted" is what is left in the drawer after taking it out: ₹${paiseText(counted - takenOut)}.`);
+  }
   if (diff !== 0n && note.length < 3) {
     go(accountId, date, "error", "The count does not match. Write a short reason, for example: gave change, will check tomorrow.");
   }
@@ -160,6 +169,27 @@ export async function closeCashDayAction(formData: FormData) {
   // includes that cash and tomorrow starts with money that is not in the drawer.
   if (takenOut === 0n && diff > 0n && noteSaysTakenAway(note)) {
     go(accountId, date, "error", `Your note says cash was taken away, but "Cash taken away" is 0. Count only what is left in the drawer, put the amount taken (here maybe ₹${paiseText(diff)}) under "Cash taken away" and choose where it went.`);
+  }
+
+  if (needUndo) {
+    // Reverse the old entry (it stays in the books as reversed, nothing is deleted); the closing then posts again
+    // with the new figures.
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+      const undone = await autoReverseForEdit(conn, { businessId, userId: user.id, sourceType: "CASH_TAKEN", sourceId: Number(existing[0].id), reason: `Cash closing of ${date} changed` });
+      if (!undone.ok) {
+        await conn.rollback();
+        go(accountId, date, "error", undone.reason === "period-closed" ? `The month of ${undone.journalNo ?? "that entry"} is closed, so it cannot be reversed. Ask the accountant.` : "The old entry could not be reversed. Nothing was changed.");
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
   }
 
   const values = [
