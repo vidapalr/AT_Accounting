@@ -278,6 +278,7 @@ export const NAVIGATION: NavSection[] = [
     module: "core",
     items: [
       { label: "Business documents", href: "/documents", hint: "Registration papers, licences and agreements: upload, open, archive" },
+      { label: "Papers for the bank", href: "/documents/bank-papers", hint: "Checklist for a loan or overdraft: what is ready, missing or ending soon" },
       { label: "Printed papers", href: "/accounting/documents", hint: "Who printed which bill or voucher, reprints with reasons" },
       { label: "Letter templates", href: "/accounting/letter-templates", hint: "Wording of offer, joining, salary and leaving letters" },
       { label: "Signature", href: "/accounting/signature", hint: "Your electronic signature on payslips, letters and vouchers" },

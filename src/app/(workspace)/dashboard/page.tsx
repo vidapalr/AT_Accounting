@@ -20,6 +20,8 @@ import styles from "./dashboard.module.css";
 import { ACCOUNT } from "@/lib/ledger/posting-rules";
 import { salesBreakdown } from "@/lib/reports/profit-levels";
 import { upcomingInstalment } from "@/lib/tax/advance-tax";
+import { checklist, summary } from "@/lib/loan-papers";
+import { loadPaperLines } from "@/lib/loan-paper-data";
 import { businessSetting } from "@/lib/business-settings";
 import { canAccess } from "@/lib/access";
 import { customerBalances, WALK_IN } from "@/lib/customer-balance";
@@ -109,6 +111,8 @@ async function DashboardContent({ searchParams }: Props) {
     .catch(() => [[{ n: 0 }]] as unknown as [RowDataPacket[]]);
   const newOrders = Number(orderRows[0]?.n ?? 0);
   const backup = user.role === "GROUP_OWNER" ? await lastBackup(db, businessId) : null;
+  // Papers for the bank ending within 30 days or ended (owner only; 1.46).
+  const papers = user.role === "GROUP_OWNER" ? summary(checklist((await loadPaperLines(businessId)).lines, today)) : null;
   const taxDue = upcomingInstalment(today, (await businessSetting(businessId, "tax_presumptive")) === "1");
 
   return (
@@ -127,6 +131,14 @@ async function DashboardContent({ searchParams }: Props) {
         <p className={`${styles.notice} ${styles.noticeWarn}`}>
           {backup.days === null ? "You have never taken a backup." : `Your last backup was ${backup.days} days ago.`}{" "}
           <Link href="/accounting/backup">Take one now</Link>.
+        </p>
+      )}
+      {papers && papers.expiring + papers.expired > 0 && (
+        <p className={`${styles.notice} ${styles.noticeWarn}`}>
+          {papers.expired > 0 ? `${papers.expired} paper${papers.expired === 1 ? " has" : "s have"} ended` : ""}
+          {papers.expired > 0 && papers.expiring > 0 ? " and " : ""}
+          {papers.expiring > 0 ? `${papers.expiring} end${papers.expiring === 1 ? "s" : ""} within 30 days` : ""} (licences, rent agreements).{" "}
+          <Link href="/documents/bank-papers">Open Papers for the bank</Link>.
         </p>
       )}
       {taxDue && (

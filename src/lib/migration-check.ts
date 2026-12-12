@@ -110,6 +110,7 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "129_owner_money_place", table: "acct_owner_money", column: "division_id" },
   { file: "130_person_links_paid_to", table: "acct_suppliers", column: "funding_party_id" },
   { file: "131_cash_deposits", table: "acct_cash_deposits" },
+  { file: "132_loan_papers", table: "acct_loan_paper_items" },
   // 120 and 123 only change data (cost accounts no longer demand a branch); checked when a group or division cost is saved.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },
