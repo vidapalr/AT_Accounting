@@ -36,3 +36,30 @@ export function drawerVsBooks(f: { books: bigint; takenAway: bigint; counted: bi
   const booksAfterTaken = f.books - f.takenAway;
   return { booksAfterTaken, difference: f.counted - booksAfterTaken };
 }
+
+/**
+ * True when the note says cash left the drawer (deposited, given to the owner, handed over...). Used to stop a
+ * closing where the cash taken away was written only in the note: the counted cash then still includes it and
+ * the next day starts with money that is not there (owner, 12 Dec 2026).
+ */
+export function noteSaysTakenAway(note: string): boolean {
+  return /\b(deposit|deposited|bank|owner|taken|took|handed|hand over|handover|given to|sent to|transfer)/i.test(note);
+}
+
+/**
+ * Later closings of the same drawer after one day was changed: each opens with the cash counted the day before,
+ * so its opening, expected and difference are worked out again. Counted cash, cash in and out and cash taken
+ * away stay as they were.
+ */
+export function rechainClosings(
+  firstOpening: bigint,
+  later: { id: number; cashIn: bigint; cashOut: bigint; takenOut: bigint; counted: bigint }[]
+): { id: number; opening: bigint; expected: bigint; difference: bigint }[] {
+  let opening = firstOpening;
+  return later.map((c) => {
+    const expected = expectedCash({ opening, cashIn: c.cashIn, cashOut: c.cashOut, takenOut: c.takenOut });
+    const row = { id: c.id, opening, expected, difference: cashDifference(expected, c.counted) };
+    opening = c.counted;
+    return row;
+  });
+}

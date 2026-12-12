@@ -10,7 +10,7 @@ import { requireAccess } from "@/lib/auth";
 import { canRedoCashClosing } from "@/lib/access";
 import { dayBefore, loadCashMovements, previousClosing } from "@/lib/cash-closing";
 import { denominationTotal, parseDenominations } from "@/lib/cash-denominations";
-import { cashDifference, expectedCash, paiseText, parseRupees } from "@/lib/cash-math";
+import { cashDifference, expectedCash, noteSaysTakenAway, paiseText, parseRupees, rechainClosings } from "@/lib/cash-math";
 
 const PAGE = "/accounting/cash-closing";
 const validDate = (v: string) =>
@@ -147,8 +147,19 @@ export async function closeCashDayAction(formData: FormData) {
   const cashOut = lines.filter((l) => l.direction === "OUT").reduce((s, l) => s + l.amount, 0n);
   const expected = expectedCash({ opening, cashIn, cashOut, takenOut });
   const diff = cashDifference(expected, counted);
+  // More taken away than the system knows was in the drawer: the extra cash came from somewhere that is not
+  // recorded (a sale, owner money, another drawer). Taking it out here would leave the books below zero.
+  const beforeTaking = expected + takenOut;
+  if (takenOut > 0n && takenOut > beforeTaking) {
+    go(accountId, date, "error", `₹${paiseText(takenOut)} taken away, but the system knew of only ₹${paiseText(beforeTaking > 0n ? beforeTaking : 0n)} in this drawer. Record where the extra cash came from first (a sale, Owner money in, or cash from another drawer), or record the deposit from where the money really came from.`);
+  }
   if (diff !== 0n && note.length < 3) {
     go(accountId, date, "error", "The count does not match. Write a short reason, for example: gave change, will check tomorrow.");
+  }
+  // The note says cash went to the bank or the owner, but nothing was entered as taken away: the count then still
+  // includes that cash and tomorrow starts with money that is not in the drawer.
+  if (takenOut === 0n && diff > 0n && noteSaysTakenAway(note)) {
+    go(accountId, date, "error", `Your note says cash was taken away, but "Cash taken away" is 0. Count only what is left in the drawer, put the amount taken (here maybe ₹${paiseText(diff)}) under "Cash taken away" and choose where it went.`);
   }
 
   const values = [
@@ -187,7 +198,34 @@ export async function closeCashDayAction(formData: FormData) {
     [businessId, user.id, existing.length > 0 ? "CASH_CLOSING_REDONE" : "CASH_CLOSED", accountId,
      JSON.stringify({ date, expected: paiseText(expected), counted: paiseText(counted), difference: paiseText(diff), note, denominations: denomJson ? JSON.parse(denomJson) : null })]
   );
+  // A changed day: later closings of this drawer open with the new count, so their expected and difference are
+  // worked out again (their counts stay). Each change goes to the change history.
+  let rechained = 0;
+  if (existing.length > 0) {
+    const [later] = await db.execute<RowDataPacket[]>(
+      `SELECT id, DATE_FORMAT(closing_date, '%Y-%m-%d') AS d, ROUND(cash_in*100) AS i, ROUND(cash_out*100) AS o, ROUND(taken_out*100) AS t,
+              ROUND(counted_amount*100) AS c, ROUND(opening_amount*100) AS op, ROUND(difference*100) AS df
+         FROM acct_cash_closings WHERE legal_business_id = ? AND cash_account_id = ? AND closing_date > ? ORDER BY closing_date`,
+      [businessId, accountId, date]
+    );
+    const fixed = rechainClosings(counted, later.map((l) => ({ id: Number(l.id), cashIn: BigInt(l.i), cashOut: BigInt(l.o), takenOut: BigInt(l.t), counted: BigInt(l.c) })));
+    for (const f of fixed) {
+      const old = later.find((l) => Number(l.id) === f.id)!;
+      if (BigInt(old.op) === f.opening) continue;
+      await db.execute(
+        `UPDATE acct_cash_closings SET opening_amount = ?, expected_amount = ?, difference = ? WHERE id = ? AND legal_business_id = ?`,
+        [paiseText(f.opening), paiseText(f.expected), paiseText(f.difference), f.id, businessId]
+      );
+      await db.execute(
+        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+         VALUES (?, ?, 'CASH_CLOSING_RECHAINED', 'CASH_CLOSING', ?, ?)`,
+        [businessId, user.id, accountId, JSON.stringify({ date: old.d, because: date, before: { opening: paiseText(BigInt(old.op)), difference: paiseText(BigInt(old.df)) }, after: { opening: paiseText(f.opening), difference: paiseText(f.difference) } })]
+      );
+      rechained += 1;
+    }
+  }
   revalidatePath(PAGE);
+  const tail = rechained ? ` ${rechained} later day(s) now start from this count.` : "";
   go(accountId, date, "saved",
-    diff === 0n ? "Day closed. The cash matches exactly." : `Day closed. Cash is ${diff < 0n ? "short" : "extra"} by ₹${paiseText(diff < 0n ? -diff : diff)}.`);
+    (diff === 0n ? "Day closed. The cash matches exactly." : `Day closed. Cash is ${diff < 0n ? "short" : "extra"} by ₹${paiseText(diff < 0n ? -diff : diff)}.`) + tail);
 }

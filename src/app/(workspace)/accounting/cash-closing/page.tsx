@@ -8,7 +8,7 @@ import { requireAccess } from "@/lib/auth";
 import { canRedoCashClosing } from "@/lib/access";
 import { closeCashDayAction } from "@/lib/cash-closing-actions";
 import { dayBefore, loadCashMovements, previousClosing } from "@/lib/cash-closing";
-import { drawerVsBooks, expectedCash } from "@/lib/cash-math";
+import { drawerVsBooks, expectedCash, paiseText } from "@/lib/cash-math";
 import { getAccountPositions } from "@/lib/reports/report-data";
 import NoteCounter from "@/components/accounting/NoteCounter";
 import { NOTE_KINDS, cleanNotes, expectedNotes, notesValue } from "@/lib/cash-notes";
@@ -237,7 +237,7 @@ async function CashClosingContent({ searchParams }: Props) {
               <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "end" }}>
                 {!prev && (
                   <label>Cash in the drawer at the start (₹)<br />
-                    <input name="opening" inputMode="decimal" defaultValue="0" style={{ ...field, width: 170 }} />
+                    <input name="opening" inputMode="decimal" defaultValue={closed ? paiseText(BigInt(closed.o)) : "0"} style={{ ...field, width: 170 }} />
                   </label>
                 )}
                 <NoteCounter expected={noteExpect} />
@@ -260,8 +260,9 @@ async function CashClosingContent({ searchParams }: Props) {
                 </label>
               </p>
               <p style={{ color: "#64748b" }}>
-                Count what is in the drawer after taking out anything you deposited or handed to the owner, and enter that
-                amount under &ldquo;cash taken away&rdquo; and say where it went. It is entered in the books for you.
+                <strong>Took cash to the bank or gave it to the owner?</strong> Count only what is left in the drawer, put the
+                amount taken under &ldquo;Cash taken away&rdquo; and choose where it went. Writing it only in the note keeps it in the
+                drawer for tomorrow. It is entered in the books for you.
               </p>
               <button type="submit" className="btn-link btn-link-primary" style={bigBtn}>{closed ? "Save the change" : "Close the day"}</button>
             </form>
