@@ -175,6 +175,7 @@ export const NAVIGATION: NavSection[] = [
     module: "money",
     items: [
       { label: "Close the day (cash count)", href: "/accounting/cash-closing", hint: "Count the cash drawer and compare with what the system expects" },
+      { label: "Deposit cash to bank", href: "/accounting/cash-deposit", hint: "Cash from a drawer to the bank, any time of the day; the drawer expects that much less" },
       { label: "Expenses", href: "/accounting/expenses", hint: "Rent, electricity, transport and other costs" },
       { label: "Shop spending", href: "/accounting/shop-spending", hint: "Note small cash spending: auto, tea, packing, repairs" },
       { label: "Advances and deposits", href: "/accounting/advances-deposits", hint: "Money paid in advance or as deposit" },

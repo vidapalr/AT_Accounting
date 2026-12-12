@@ -247,6 +247,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/free-stock", "free_stock"],
   ["/accounting/approval-items", "approval_items"],
   ["/accounting/cash-closing", "cash_closing"],
+  ["/accounting/cash-deposit", "cash_closing"],
   ["/accounting/shop-spending", "shop_spending"],
   ["/accounting/salaries", "salary"],
   ["/accounting/reporting", "salary"],

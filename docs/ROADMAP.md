@@ -650,6 +650,15 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Facts panel (10 Dec 2026, no migration): the owner did not know where to fill the yellow gaps. Section 6 now has a panel on the right, "Facts for the report" (`bank-report/facts.ts`, pure, tests; `components/bank/BankFactsPanel.tsx`): 24 facts (year started, background, prices, usual bill, customers, population, competitors, workers, etc.), each typed once and put into every chapter that uses it (`draftChapter(key, facts, values)`); optional facts drop their sentence when empty. Stored in `chapters_json._facts`; saving chapters keeps them.
 - Checks while typing (`checkFacts`, `checkPlan`, refs from the books via `loadBookRefs`): errors (bad number, year in the future or after the books start, lowest above highest, zero price) turn the field red and block saving, also on the server; warnings show both numbers (usual bill vs books' average bill when 20+ bills; branch sales above 1.5x or below 0.5x the branches today; branch costs under 60% of today's; margin 5+ points from the books; growth over 25%; partner share over 50%; factory margin over 45%; DSCR under 1.25; loan above project cost; few workers for machines) and need "I have checked this figure". A tick is saved in `_confirmed` against the exact wording, so a changed figure asks again. The report lists every figure not yet checked; saving facts clears the review tick and writes old/new to the change log.
 
+## Deposit cash to bank (12 Dec 2026; migration 131)
+
+- Owner: there was no screen to move cash to the bank except "Cash taken away" at closing. Money > Deposit cash to bank (`/accounting/cash-deposit`, feature cash_closing, drawers in the login's places): drawer, group bank, amount, day, slip/UTR, note; number DEP-0001 (nextCode). Works on a phone.
+- `acct_cash_deposits` (131). Books: new source CASH_DEPOSIT (`cashDepositEntry`: bank up, drawer down, drawer's place; test), reversible. The closing counts it as cash out ("Deposited to the bank, DEP-0001").
+- Refused: day already closed for that drawer (enter it as cash taken away when changing that closing), future day, more than the drawer should hold (`cashInDrawer`: last count on or before the day + movements, as the closing works it out; not checked for a drawer never counted).
+- Cancel (owner/accountant, reason): entry reversed (autoReverseForEdit), status CANCELLED, change log; refused once the drawer is closed for that day or later.
+- Not done: the note counter (notes expected by value) does not take a deposit's notes off; the total is right.
+- Also: migration-check now lists 127 to 131.
+
 ## Cash closing: cash taken away written only in the note (12 Dec 2026; no migration)
 
 - Owner: on 10 Dec ₹1,00,000 was deposited from ILVKAP_Cash, but the closing had counted ₹1,09,070 with the note "Cash deposited" and taken away 0, so 11 Dec expected ₹1,09,070 in the drawer. Also the system expected only ₹9,070 that day: the ₹1,00,000 was never recorded as coming into the drawer.

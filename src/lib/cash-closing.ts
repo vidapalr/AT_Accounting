@@ -105,6 +105,16 @@ export async function loadCashMovements(
       );
     } catch { /* before migration 116 */ }
   }
+  // Cash deposited to the bank from this drawer (Deposit cash to bank, 131).
+  try {
+    await run(
+      `SELECT DATE_FORMAT(deposit_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, deposit_no
+         FROM acct_cash_deposits
+        WHERE legal_business_id = ? AND cash_account_id = ? AND status = 'ACTIVE'
+          AND ((deposit_date > ? AND deposit_date <= ?) OR (deposit_date <= ? AND created_at > ?))`,
+      "OUT", (r) => `Deposited to the bank, ${r.deposit_no}`
+    );
+  } catch { /* before migration 131 */ }
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 

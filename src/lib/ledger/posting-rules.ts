@@ -105,6 +105,7 @@ export type SourceType =
   | "OWNER_MONEY"
   | "CASH_TAKEN"
   | "CHANGE_SETTLEMENT"
+  | "CASH_DEPOSIT"
   | "FUNDING_RECEIPT"
   | "GST_PAYMENT";
 
@@ -426,6 +427,16 @@ export function cashTakenEntry(a: {
   const toDims = a.to !== "OWNER" && a.target ? lineDims(a.target, a.dims) : a.dims;
   return makeDraft("CASH_TAKEN", a.id, a.date, memo, [
     debit(toAccount, amount, toDims, memo),
+    credit(settlementAccount(a.cash), amount, lineDims(a.cash, a.dims), memo),
+  ]);
+}
+
+/** Cash deposited from a drawer to a group bank account (Deposit cash to bank, 131): bank up, drawer down. */
+export function cashDepositEntry(a: { id: number; depositNo: string; date: string; amount: string; dims: Dimensions; cash: Settlement; bank: Settlement }): JournalDraft {
+  const amount = parseMoney(a.amount);
+  const memo = `Cash deposited to the bank (${a.depositNo})`;
+  return makeDraft("CASH_DEPOSIT", a.id, a.date, memo, [
+    debit(settlementAccount(a.bank), amount, lineDims(a.bank, a.dims), memo),
     credit(settlementAccount(a.cash), amount, lineDims(a.cash, a.dims), memo),
   ]);
 }

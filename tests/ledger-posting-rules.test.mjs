@@ -526,3 +526,13 @@ test("a bank payment is unchanged: no drawer, no branch added", () => {
   });
   assert.ok(draft.lines.every((l) => l.branchId === null));
 });
+
+import { cashDepositEntry as _deposit } from "../src/lib/ledger/posting-rules.ts";
+test("cash deposited to the bank: bank up, drawer down, balanced, one source", () => {
+  const d = _deposit({ id: 7, depositNo: "DEP-0001", date: "2026-12-12", amount: "100000.00", dims: { divisionId: 1, branchId: 2 },
+    cash: { kind: "ACCOUNT", accountCode: "1000" }, bank: { kind: "ACCOUNT", accountCode: "1010" } });
+  assert.equal(d.sourceType, "CASH_DEPOSIT");
+  assert.equal(d.lines[0].accountCode, "1010"); assert.equal(d.lines[0].debit, 10000000n);
+  assert.equal(d.lines[1].accountCode, "1000"); assert.equal(d.lines[1].credit, 10000000n);
+  assert.match(d.memo ?? d.description ?? d.lines[0].memo, /DEP-0001/);
+});

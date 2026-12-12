@@ -42,6 +42,7 @@ import {
   fixedAssetPurchaseEntry,
   ownerMoneyEntry,
   cashTakenEntry,
+  cashDepositEntry,
   changeSettlementEntry,
   fundingReceiptEntry,
   gstPaymentEntry,
@@ -115,6 +116,7 @@ const SOURCE_ORDER: SourceType[] = [
   "OWNER_MONEY",
   "CASH_TAKEN",
   "CHANGE_SETTLEMENT",
+  "CASH_DEPOSIT",
   "FUNDING_RECEIPT",
   "GST_PAYMENT",
 ];
@@ -817,6 +819,20 @@ export async function buildLedgerDrafts(
       return cashTakenEntry({
         id: Number(t.id), date: str(t.d), amount: str(t.taken_out), to, dims: dims(drawer?.division_id, drawer?.branch_id), cash, target,
       });
+    });
+  }
+
+  // ------------------------------------- cash deposited to the bank (131)
+  for (const c of await selectOptional(conn,
+    `SELECT id, deposit_no, cash_account_id, bank_account_id, amount, DATE_FORMAT(deposit_date, '%Y-%m-%d') AS d
+       FROM acct_cash_deposits WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY deposit_date, id`, [businessId])) {
+    const label = `Cash deposit ${str(c.deposit_no)}`;
+    add(label, () => {
+      const cash = settle(label, "BUSINESS_CASH", null, c.cash_account_id);
+      const bank = settle(label, "BUSINESS_BANK", c.bank_account_id, null);
+      if (!cash || !bank) return null;
+      const drawer = cashAccounts.get(Number(c.cash_account_id));
+      return cashDepositEntry({ id: Number(c.id), depositNo: str(c.deposit_no), date: str(c.d), amount: str(c.amount), dims: dims(drawer?.division_id, drawer?.branch_id), cash, bank });
     });
   }
 
