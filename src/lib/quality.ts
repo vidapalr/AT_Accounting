@@ -1,0 +1,90 @@
+/**
+ * Quality (ISO 9001 clause 10.2), tracker 1.41 part 1: complaints and problems worked through in five steps.
+ * Pure rules shared by the pages, the actions and the tests.
+ *
+ *   1 What happened            (needed to record it)
+ *   2 What we fixed right away (correction)
+ *   3 Why it happened          (root cause)
+ *   4 What changes, who, by when (corrective action)  -> ACTION_PLANNED
+ *   5 Did it work?             (effectiveness)        -> CLOSED, or back to a new action if it did not
+ */
+
+export const KINDS = {
+  CUSTOMER_COMPLAINT: "Customer complaint",
+  SUPPLIER_PROBLEM: "Supplier problem",
+  OUR_MISTAKE: "Our own mistake",
+  AUDIT_FINDING: "Audit finding",
+} as const;
+export type Kind = keyof typeof KINDS;
+
+export const STATUS = {
+  OPEN: "Open",
+  ACTION_PLANNED: "Action planned",
+  CHECKING: "Action done, checking",
+  CLOSED: "Closed",
+  CANCELLED: "Cancelled",
+} as const;
+export type Status = keyof typeof STATUS;
+
+export type Issue = {
+  status: Status;
+  whatHappened: string;
+  fixedNow: string | null;
+  whyHappened: string | null;
+  actionPlan: string | null;
+  actionOwnerId: number | null;
+  actionDue: string | null;
+  actionDoneOn: string | null;
+  checkResult: string | null;
+};
+
+const filled = (s: string | null | undefined, min = 5) => (s ?? "").trim().length >= min;
+
+/** What is still missing before the next step, in plain words (empty = nothing). */
+export function missingForPlan(i: Issue): string[] {
+  const out: string[] = [];
+  if (!filled(i.whyHappened)) out.push("why it happened");
+  if (!filled(i.actionPlan)) out.push("what changes so it does not happen again");
+  if (i.actionOwnerId === null) out.push("who does it");
+  if (!i.actionDue) out.push("by when");
+  return out;
+}
+
+/** Status after saving steps 2 to 4: an open problem with a full plan becomes "action planned". */
+export function statusAfterSave(i: Issue): Status {
+  if (i.status === "OPEN" && missingForPlan(i).length === 0) return "ACTION_PLANNED";
+  return i.status;
+}
+
+/** Can the action be marked done? Only a planned action. */
+export function canMarkDone(i: Issue): string | null {
+  if (i.status !== "ACTION_PLANNED") return "Plan the action first (why it happened, what changes, who, by when).";
+  return null;
+}
+
+/**
+ * Closing after the check. It worked: CLOSED. It did not: back to ACTION_PLANNED with the old action kept in the
+ * change history, so a new action is planned. Refused without a check written.
+ */
+export function afterCheck(i: Issue, worked: boolean, checkText: string): { status: Status } | { error: string } {
+  if (i.status !== "CHECKING") return { error: "Mark the action done first, then check whether it worked." };
+  if (!filled(checkText)) return { error: "Write how you checked that it worked (for example: no more complaints in 4 weeks)." };
+  return { status: worked ? "CLOSED" : "ACTION_PLANNED" };
+}
+
+/** Overdue: an open or planned action past its day. */
+export function isOverdue(i: Pick<Issue, "status" | "actionDue">, today: string): boolean {
+  return (i.status === "OPEN" || i.status === "ACTION_PLANNED") && !!i.actionDue && i.actionDue < today;
+}
+
+export type QualitySummary = { open: number; overdue: number; checking: number; closedThisYear: number };
+
+export function qualitySummary(list: (Pick<Issue, "status" | "actionDue"> & { closedOn: string | null })[], today: string): QualitySummary {
+  const year = today.slice(0, 4);
+  return {
+    open: list.filter((i) => i.status === "OPEN" || i.status === "ACTION_PLANNED").length,
+    overdue: list.filter((i) => isOverdue(i, today)).length,
+    checking: list.filter((i) => i.status === "CHECKING").length,
+    closedThisYear: list.filter((i) => i.status === "CLOSED" && (i.closedOn ?? "").startsWith(year)).length,
+  };
+}

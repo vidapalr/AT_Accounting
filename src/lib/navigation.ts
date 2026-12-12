@@ -30,6 +30,7 @@ export type NavModule =
   | "accounting"
   | "investors"
   | "personal"
+  | "quality"
   | "setup";
 
 export type NavSection = {
@@ -52,6 +53,7 @@ export const OPTIONAL_MODULES: Array<{ key: NavModule; label: string }> = [
   { key: "hr", label: "Staff and salaries" },
   { key: "investors", label: "Investors and owner money" },
   { key: "personal", label: "My money (owner's personal accounts)" },
+  { key: "quality", label: "Quality (ISO: complaints and corrective actions)" },
 ];
 
 export const NAVIGATION: NavSection[] = [
@@ -269,6 +271,15 @@ export const NAVIGATION: NavSection[] = [
       { label: "My accounts and cards", href: "/accounting/my-money?tab=accounts", hint: "Balances and statements, including money linked to the business" },
       { label: "My loans and EMIs", href: "/accounting/my-money?tab=loans" },
       { label: "My investments", href: "/accounting/my-money?tab=investments" },
+    ],
+  },
+  {
+    id: "quality",
+    label: "Quality",
+    icon: "reports",
+    module: "quality",
+    items: [
+      { label: "Complaints and problems", href: "/quality", hint: "Customer complaints, supplier problems and our own mistakes: fix, find why, stop it happening again" },
     ],
   },
   {

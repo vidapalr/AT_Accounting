@@ -113,6 +113,14 @@ async function DashboardContent({ searchParams }: Props) {
   const backup = user.role === "GROUP_OWNER" ? await lastBackup(db, businessId) : null;
   // Papers for the bank ending within 30 days or ended (owner only; 1.46).
   const papers = user.role === "GROUP_OWNER" ? summary(checklist((await loadPaperLines(businessId)).lines, today)) : null;
+  // Quality problems still open or late (ISO, 1.41); hidden before migration 133.
+  const [qRows] = await db
+    .execute<RowDataPacket[]>(
+      `SELECT SUM(status IN ('OPEN','ACTION_PLANNED')) AS open_n, SUM(status IN ('OPEN','ACTION_PLANNED') AND action_due < ?) AS late_n
+         FROM acct_quality_issues WHERE legal_business_id = ?`, [today, businessId])
+    .catch(() => [[{ open_n: 0, late_n: 0 }]] as unknown as [RowDataPacket[]]);
+  const qualityOpen = Number(qRows[0]?.open_n ?? 0);
+  const qualityLate = Number(qRows[0]?.late_n ?? 0);
   const taxDue = upcomingInstalment(today, (await businessSetting(businessId, "tax_presumptive")) === "1");
 
   return (
@@ -139,6 +147,12 @@ async function DashboardContent({ searchParams }: Props) {
           {papers.expired > 0 && papers.expiring > 0 ? " and " : ""}
           {papers.expiring > 0 ? `${papers.expiring} end${papers.expiring === 1 ? "s" : ""} within 30 days` : ""} (licences, rent agreements).{" "}
           <Link href="/documents/bank-papers">Open Papers for the bank</Link>.
+        </p>
+      )}
+      {qualityOpen > 0 && (
+        <p className={`${styles.notice} ${qualityLate > 0 ? styles.noticeWarn : ""}`}>
+          {qualityOpen} complaint{qualityOpen === 1 ? "" : "s"} or problem{qualityOpen === 1 ? "" : "s"} open{qualityLate > 0 ? `, ${qualityLate} late` : ""}.{" "}
+          <Link href="/quality">Open Complaints and problems</Link>.
         </p>
       )}
       {taxDue && (

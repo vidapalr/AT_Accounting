@@ -85,7 +85,8 @@ export type Feature =
   | "investor_view"
   | "customers"
   | "tax"
-  | "ai_work";
+  | "ai_work"
+  | "quality";
 
 const FEATURE_ROLES: Record<Feature, Role[]> = {
   dashboard: ["GROUP_OWNER", "ACCOUNTANT"],
@@ -122,7 +123,14 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   tax: ["GROUP_OWNER", "ACCOUNTANT"],
   // The assistant prepares drafts (bills, purchases, spending, staff work) and dues reminders; a person approves.
   ai_work: ["GROUP_OWNER", "ACCOUNTANT"],
+  // Quality (ISO 9001): anyone records a complaint or a problem; owner, accountant and managers work it through.
+  quality: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER", "AUDITOR"],
 };
+
+/** May this role work a quality problem through (cause, action, check, close)? Recording is open to all staff. */
+export function canHandleQuality(role: string): boolean {
+  return role === "GROUP_OWNER" || role === "ACCOUNTANT" || role === "DIVISION_MANAGER";
+}
 
 /** How far a person may go in a part of the app: look only, or look and change. */
 export type AccessLevel = "VIEW" | "EDIT";
@@ -187,6 +195,7 @@ export const ACCESS_MODULES: { feature: Feature; name: string; hint: string }[] 
   { feature: "tax", name: "Tax and GST", hint: "Income tax, GST returns, registrations" },
   { feature: "audit_view", name: "Change history", hint: "Every entry and who changed what" },
   { feature: "ai_work", name: "Assistant drafts", hint: "Drafts prepared by the assistant, dues reminders" },
+  { feature: "quality", name: "Complaints and problems", hint: "Record complaints and mistakes; managers fix and close them" },
 ];
 
 /** Keep only real parts and levels from a submitted form (pure; used before saving). */
@@ -248,6 +257,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/approval-items", "approval_items"],
   ["/accounting/cash-closing", "cash_closing"],
   ["/accounting/cash-deposit", "cash_closing"],
+  ["/quality", "quality"],
   ["/accounting/shop-spending", "shop_spending"],
   ["/accounting/salaries", "salary"],
   ["/accounting/reporting", "salary"],
