@@ -280,6 +280,7 @@ export const NAVIGATION: NavSection[] = [
     module: "quality",
     items: [
       { label: "Complaints and problems", href: "/quality", hint: "Customer complaints, supplier problems and our own mistakes: fix, find why, stop it happening again" },
+      { label: "Procedures and forms", href: "/quality/documents", hint: "How we work, written down: approved versions in use, old versions kept, review dates" },
     ],
   },
   {

@@ -120,6 +120,15 @@ async function DashboardContent({ searchParams }: Props) {
          FROM acct_quality_issues WHERE legal_business_id = ?`, [today, businessId])
     .catch(() => [[{ open_n: 0, late_n: 0 }]] as unknown as [RowDataPacket[]]);
   const qualityOpen = Number(qRows[0]?.open_n ?? 0);
+  // Procedures and forms past their review date (owner; 1.41 part 2).
+  const [dRows] = user.role === "GROUP_OWNER"
+    ? await db
+        .execute<RowDataPacket[]>(
+          `SELECT COUNT(*) AS n FROM acct_quality_docs d JOIN acct_quality_doc_versions v ON v.doc_id = d.id AND v.status = 'CURRENT'
+            WHERE d.legal_business_id = ? AND d.status = 'ACTIVE' AND v.review_due < ?`, [businessId, today])
+        .catch(() => [[{ n: 0 }]] as unknown as [RowDataPacket[]])
+    : [[{ n: 0 }] as RowDataPacket[]];
+  const docsLate = Number(dRows[0]?.n ?? 0);
   const qualityLate = Number(qRows[0]?.late_n ?? 0);
   const taxDue = upcomingInstalment(today, (await businessSetting(businessId, "tax_presumptive")) === "1");
 
@@ -153,6 +162,11 @@ async function DashboardContent({ searchParams }: Props) {
         <p className={`${styles.notice} ${qualityLate > 0 ? styles.noticeWarn : ""}`}>
           {qualityOpen} complaint{qualityOpen === 1 ? "" : "s"} or problem{qualityOpen === 1 ? "" : "s"} open{qualityLate > 0 ? `, ${qualityLate} late` : ""}.{" "}
           <Link href="/quality">Open Complaints and problems</Link>.
+        </p>
+      )}
+      {docsLate > 0 && (
+        <p className={`${styles.notice} ${styles.noticeWarn}`}>
+          {docsLate} procedure{docsLate === 1 ? "" : "s"} or form{docsLate === 1 ? "" : "s"} past the review date. <Link href="/quality/documents">Open Procedures and forms</Link>.
         </p>
       )}
       {taxDue && (
