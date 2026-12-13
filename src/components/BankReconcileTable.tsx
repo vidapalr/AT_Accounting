@@ -37,6 +37,9 @@ export default function BankReconcileTable(p: {
   const ticked = all.reduce((sum, l) => (ticks.has(l.id) ? sum + BigInt(l.moneyIn) - BigInt(l.moneyOut) : sum), BigInt(p.tickedOffScreen));
   const bank = bankText.trim() ? toPaise(bankText) : null;
   const diff = bank === null ? null : bank - ticked;
+  // Nothing ticked while the books hold money: a blank statement, never "matched" (review finding 01).
+  const blank = ticks.size === 0 && BigInt(p.tickedOffScreen) === 0n && BigInt(p.booksBalance) !== 0n;
+  const matched = diff === 0n && !blank;
   const toggle = (id: number) => setTicks((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const setAll = (on: boolean) => setTicks(on ? new Set(all.map((l) => l.id)) : new Set());
 
@@ -72,10 +75,10 @@ export default function BankReconcileTable(p: {
           </label>
         </div>
         <div style={tile}><div style={{ color: "#64748b" }}>Ticked balance</div><strong style={{ fontSize: 20 }}>{rs(ticked)}</strong><div style={{ color: "#64748b", fontSize: 13 }}>Only entries seen in the bank</div></div>
-        <div style={{ ...tile, borderColor: diff === null ? "#cbd5e1" : diff === 0n ? "#16a34a" : "#dc2626" }}>
+        <div style={{ ...tile, borderColor: diff === null || blank ? "#cbd5e1" : matched ? "#16a34a" : "#dc2626" }}>
           <div style={{ color: "#64748b" }}>Difference</div>
-          <strong style={{ fontSize: 20, color: diff === null ? undefined : diff === 0n ? "#166534" : "#b91c1c" }}>{diff === null ? "—" : diff === 0n ? "Matched" : rs(diff)}</strong>
-          <div style={{ color: "#64748b", fontSize: 13 }}>{diff === null ? "Type the bank's balance" : diff === 0n ? "Ticked entries equal the bank" : "Still to find"}</div>
+          <strong style={{ fontSize: 20, color: diff === null || blank ? undefined : matched ? "#166534" : "#b91c1c" }}>{diff === null ? "—" : blank ? "Nothing ticked" : matched ? "Matched" : rs(diff)}</strong>
+          <div style={{ color: "#64748b", fontSize: 13 }}>{diff === null ? "Type the bank's balance" : blank ? "Tick the entries you see on the statement" : matched ? "Ticked entries equal the bank" : "Still to find"}</div>
         </div>
       </div>
 
@@ -119,8 +122,8 @@ export default function BankReconcileTable(p: {
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
         <SubmitButton label="Save ticks" />
-        <button type="submit" name="finish" value="1" className="btn-link btn-link-primary" disabled={diff !== 0n}
-          title={diff === 0n ? "" : "Possible once the difference is 0"} style={{ padding: "10px 16px" }}>
+        <button type="submit" name="finish" value="1" className="btn-link btn-link-primary" disabled={!matched}
+          title={matched ? "" : blank ? "Tick the entries you see on the statement first" : "Possible once the difference is 0"} style={{ padding: "10px 16px" }}>
           Save as matched up to {pretty(p.to)}
         </button>
       </div>

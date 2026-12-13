@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { isMissingColumn } from "@/lib/db-errors";
+import { ifNotMigrated, isMissingColumn } from "@/lib/db-errors";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { QuickExpenseError, recordExpensePayment, recordQuickExpense } from "@/lib/expense-quick";
 import { monthCostShares, saveExpenseShares } from "@/lib/staff-posting-data";
@@ -33,7 +33,15 @@ export async function preparePayrollAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
   const month = text(form, "month");
   if (!isMonth(month)) redirect(RUN);
-  const count = await preparePayslips(user.legal_business_id, month, user.id);
+  let count = 0;
+  try {
+    count = await preparePayslips(user.legal_business_id, month, user.id);
+  } catch (error) {
+    // e.g. staff advances could not be read: stop rather than work out pay with ₹0 taken back (finding 06).
+    console.error("Payroll could not be worked out", error);
+    revalidatePath(RUN);
+    go(RUN, { month, error: "The payslips could not be worked out because some figures (such as staff advances) could not be read. Nothing was paid. Please try again in a minute; if it keeps happening, tell the owner." });
+  }
   revalidatePath(RUN);
   go(RUN, { month, saved: `${count} payslip${count === 1 ? "" : "s"} worked out for ${monthLabel(month)}. Check the days, then pay.` });
 }
@@ -100,10 +108,11 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
   // Salary is a cost of the month it was earned (owner, 30 Nov 2026): the expense is dated the last day of that
   // month whatever day it is paid; the payment itself is dated the day the money goes out.
   const earnedOn = monthEnd(month);
-  const [periods] = await db.query<Row[]>(
+  // A closed month must not be missed because it could not be read: only "periods table not there yet" passes.
+  const periods: Row[] = await ifNotMigrated(async () => (await db.query<Row[]>(
     `SELECT status, period_name FROM acct_accounting_periods WHERE legal_business_id = ? AND ? BETWEEN start_date AND end_date`,
     [biz, earnedOn]
-  ).catch(() => [[] as Row[]]);
+  ))[0], () => [] as Row[]);
   if (periods[0] && periods[0].status !== "OPEN")
     go(RUN, { month, error: `${monthLabel(month)} is closed in the books, so its salary cannot be added to it. Open the month again (Accounting > Periods) or ask your accountant, then pay.` });
   const paidNames: string[] = [];

@@ -3,7 +3,7 @@ import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { db } from "@/lib/db";
-import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
+import { ifNotMigrated, isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { ageAt, computePayslip, daysIn, defaultPaidDays, DEFAULT_SETTINGS, fyStartOf, type PayComponent, type PayrollSettings, type Payslip, type PayslipInput } from "./engine";
 import { ESI_DEFAULTS, PF_DEFAULTS, PT_PRESETS, parsePtSlabs } from "./rules";
 import { openAdvances } from "@/lib/staff-advance-recovery";
@@ -161,14 +161,16 @@ export async function buildPayslip(
     // Taken back by itself (owner, 4 Dec 2026): the monthly instalment when one was set, otherwise the whole advance
     // still owed (a salary advance comes back from the next salary). Never more than is owed; the engine also keeps
     // the net pay from going below zero. The row can still be changed by hand.
-    const [plan] = await conn.query<Row[]>(
+    // Only "the advance tables do not exist yet" means nothing to take back. Any other failure stops the
+    // run: a deduction must never become ₹0 because it could not be read (review finding 06).
+    const plan: Row[] = await ifNotMigrated(async () => (await conn.query<Row[]>(
       `SELECT COALESCE(MAX(a.instalment), 0) AS i,
               COALESCE(SUM(ROUND(a.amount * 100) - COALESCE((SELECT SUM(ROUND(r.amount * 100)) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)), 0) AS owed
          FROM acct_staff_advances a
         WHERE a.legal_business_id = ? AND a.employee_id = ?
           AND a.amount > COALESCE((SELECT SUM(r.amount) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)`,
       [businessId, Number(e.id)]
-    ).catch(() => [[{ i: 0, owed: 0 }] as Row[]]);
+    ))[0], () => [{ i: 0, owed: 0 }] as Row[]);
     advance = advanceToTakeBack(toPaise(plan[0]?.i ?? 0), BigInt(Math.round(Number(plan[0]?.owed ?? 0))));
   }
   const input: PayslipInput = {
@@ -343,15 +345,13 @@ export async function saveDraftPayslip(conn: Q, businessId: number, employeeId: 
   );
 }
 
-/** What each person still owes on advances, for the payroll screen (employee id -> paise). Empty before the tables exist. */
+/** What each person still owes on advances, for the payroll screen (employee id -> paise). Empty before the tables exist; any other failure is shown, never read as "owes nothing". */
 export async function advancesOwedByPerson(q: Q, businessId: number): Promise<Map<number, bigint>> {
-  try {
+  return ifNotMigrated(async () => {
     const [rows] = await q.query<Row[]>(
       `SELECT a.employee_id,
               SUM(ROUND(a.amount * 100) - COALESCE((SELECT SUM(ROUND(r.amount * 100)) FROM acct_staff_advance_recoveries r WHERE r.advance_id = a.id), 0)) AS owed
          FROM acct_staff_advances a WHERE a.legal_business_id = ? GROUP BY a.employee_id`, [businessId]);
     return new Map(rows.map((r) => [Number(r.employee_id), BigInt(Math.max(0, Math.round(Number(r.owed ?? 0))))]));
-  } catch {
-    return new Map();
-  }
+  }, () => new Map<number, bigint>());
 }

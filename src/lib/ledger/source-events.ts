@@ -16,7 +16,7 @@ import type {
   RowDataPacket,
 } from "mysql2/promise";
 
-import { isMissingTable } from "../db-errors.ts";
+import { ifNotMigrated, isMissingTable } from "../db-errors.ts";
 import { liveChangeSql } from "../cash-handover.ts";
 import {
   ACCOUNT,
@@ -132,13 +132,7 @@ async function select(conn: Queryable, sql: string, values: unknown[] = []) {
 
 /** Rows from columns or tables a later migration adds (GST, 090): none until it is run. */
 async function selectOptional(conn: Queryable, sql: string, values: unknown[] = []): Promise<Row[]> {
-  try {
-    return await select(conn, sql, values);
-  } catch (error) {
-    const e = error as { errno?: number } | null;
-    if (e && (e.errno === 1054 || e.errno === 1146)) return [];
-    throw error;
-  }
+  return ifNotMigrated(() => select(conn, sql, values), () => []);
 }
 
 /** GST columns of a row as the strings the posting rules take. */
@@ -600,10 +594,11 @@ export async function buildLedgerDrafts(
      WHERE p.legal_business_id = ? AND p.status = 'VERIFIED'
        AND h.status = 'POSTED'
      ORDER BY p.payment_date, p.id`;
-  let purchasePayments: Row[];
   let unfinishedBatches = new Set<string>();
-  try {
-    purchasePayments = await select(conn, paymentSql(true), [businessId]);
+  // Only a missing batch column (075 not run) falls back; any other failure stops the run, so a part of an
+  // unfinished batch is never posted because the list of unfinished batches could not be read.
+  const purchasePayments: Row[] = await ifNotMigrated(async () => {
+    const rows = await select(conn, paymentSql(true), [businessId]);
     const open = await select(
       conn,
       `SELECT DISTINCT batch_no FROM acct_purchase_payments
@@ -611,9 +606,8 @@ export async function buildLedgerDrafts(
       [businessId]
     );
     unfinishedBatches = new Set(open.map((r) => str(r.batch_no)));
-  } catch {
-    purchasePayments = await select(conn, paymentSql(false), [businessId]);
-  }
+    return rows;
+  }, () => select(conn, paymentSql(false), [businessId]));
 
   const batchTotals = new Map<string, bigint>();
   const batchLead = new Map<string, number>();
@@ -724,13 +718,13 @@ export async function buildLedgerDrafts(
   }
 
   // --------------------------------------------------- owner money in / out
-  const ownerMoney = await select(
+  const ownerMoney = await selectOptional(
     conn,
     `SELECT id, entry_no, direction, account_kind, bank_account_id, cash_account_id, note,
             DATE_FORMAT(entry_date, '%Y-%m-%d') AS d, amount
      FROM acct_owner_money WHERE legal_business_id = ? ORDER BY entry_date, id`,
     [businessId]
-  ).catch(() => [] as Row[]); // before migration 037 is run
+  ); // none before migration 037 is run; any other failure stops the run
   for (const o of ownerMoney) {
     const label = `Owner money ${str(o.entry_no)}`;
     add(label, () => {
@@ -750,8 +744,10 @@ export async function buildLedgerDrafts(
      FROM acct_funding_transactions t
      JOIN acct_funding_agreements a ON a.legal_business_id = t.legal_business_id AND a.id = t.agreement_id
      WHERE t.legal_business_id = ? AND t.status = 'VERIFIED' ORDER BY t.transaction_date, t.id`;
-  const funding = await select(conn, fundingSql("t.return_treatment"), [businessId])
-    .catch(() => select(conn, fundingSql("NULL"), [businessId])); // before migration 047 is run
+  const funding = await ifNotMigrated(
+    () => select(conn, fundingSql("t.return_treatment"), [businessId]),
+    () => select(conn, fundingSql("NULL"), [businessId]) // before migration 047 is run
+  );
   for (const f of funding) {
     const label = `Funding ${str(f.transaction_no)}`;
     add(label, () => {
@@ -789,19 +785,20 @@ export async function buildLedgerDrafts(
   }
 
   // ------------------------------------------- cash taken away at closing
-  const takenRows = await select(
-    conn,
-    `SELECT id, cash_account_id, taken_to, taken_bank_id, taken_cash_id, taken_out, DATE_FORMAT(closing_date, '%Y-%m-%d') AS d
-     FROM acct_cash_closings WHERE legal_business_id = ? AND taken_out > 0 AND taken_to IS NOT NULL ORDER BY closing_date, id`,
-    [businessId]
-  ).catch(() =>
-    // before migration 076 (no taken_cash_id) or before 039 (no taken_to at all)
-    select(
+  const takenRows = await ifNotMigrated(
+    () => select(
+      conn,
+      `SELECT id, cash_account_id, taken_to, taken_bank_id, taken_cash_id, taken_out, DATE_FORMAT(closing_date, '%Y-%m-%d') AS d
+       FROM acct_cash_closings WHERE legal_business_id = ? AND taken_out > 0 AND taken_to IS NOT NULL ORDER BY closing_date, id`,
+      [businessId]
+    ),
+    // before migration 076 (no taken_cash_id) or before 039 (no taken_to at all); other failures stop the run
+    () => selectOptional(
       conn,
       `SELECT id, cash_account_id, taken_to, taken_bank_id, NULL AS taken_cash_id, taken_out, DATE_FORMAT(closing_date, '%Y-%m-%d') AS d
        FROM acct_cash_closings WHERE legal_business_id = ? AND taken_out > 0 AND taken_to IS NOT NULL ORDER BY closing_date, id`,
       [businessId]
-    ).catch(() => [] as Row[])
+    )
   );
   for (const t of takenRows) {
     const label = `Cash taken ${str(t.d)}`;

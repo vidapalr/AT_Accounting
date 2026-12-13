@@ -49,3 +49,22 @@ export function reconView(all: ReconLine[], from: string, to: string): ReconView
 export function reconDifference(bankBalance: bigint, tickedBalance: bigint): bigint {
   return bankBalance - tickedBalance;
 }
+
+/**
+ * Why "Matched with the bank" must be refused for the entries up to `to`, or null when it may be recorded
+ * (review finding 01).
+ * - "not-ready": the ticks or entries could not be read, so nothing may be called matched.
+ * - "none-ticked": the books have money on this account but not one entry is ticked — a blank statement,
+ *   not a match (typing 0 as the bank's balance must not "match" it).
+ * - "different": the ticked entries do not add up to the bank's balance.
+ */
+export function finishProblem(ready: boolean, all: ReconLine[], to: string, bankBalance: bigint): "not-ready" | "none-ticked" | "different" | null {
+  if (!ready) return "not-ready";
+  const upTo = all.filter((l) => l.date <= to);
+  const books = upTo.reduce((t, l) => t + l.moneyIn - l.moneyOut, 0n);
+  const ticked = upTo.filter((l) => l.ticked);
+  if (ticked.length === 0 && books !== 0n) return "none-ticked";
+  const tickedBalance = ticked.reduce((t, l) => t + l.moneyIn - l.moneyOut, 0n);
+  if (reconDifference(bankBalance, tickedBalance) !== 0n) return "different";
+  return null;
+}

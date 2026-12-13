@@ -1,6 +1,7 @@
 import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
+import { isMissingTable } from "@/lib/db-errors";
 import { toPaise } from "@/lib/reports/money";
 import type { ReconLine } from "@/lib/bank-reconcile";
 
@@ -39,15 +40,20 @@ export async function loadReconLines(q: Q, businessId: number, bank: ReconBank):
          FROM acct_bank_reconcile_checks WHERE legal_business_id = ? AND bank_account_id = ? ORDER BY statement_date DESC, id DESC LIMIT 1`,
       [businessId, bank.id]);
     if (c[0]) lastCheck = { date: String(c[0].d), bankBalance: toPaise(String(c[0].statement_balance)), tickedBalance: toPaise(String(c[0].ticked_balance)), booksBalance: toPaise(String(c[0].books_balance)) };
-  } catch {
-    return { ready: false, lines: [], lastCheck: null }; // 100_bank_reconcile not run yet
+  } catch (error) {
+    // Only "100_bank_reconcile not run yet" means not ready; any other failure is shown, never read as
+    // "nothing ticked" (review finding 01).
+    if (isMissingTable(error)) return { ready: false, lines: [], lastCheck: null };
+    throw error;
   }
   try {
     const [m] = await q.execute<RowDataPacket[]>(
       `SELECT journal_line_id FROM acct_bank_statement_lines
         WHERE legal_business_id = ? AND bank_account_id = ? AND status = 'MATCHED' AND journal_line_id IS NOT NULL`, [businessId, bank.id]);
     for (const r of m) ticked.add(Number(r.journal_line_id));
-  } catch { /* no uploaded statements */ }
+  } catch (error) {
+    if (!isMissingTable(error)) throw error; // statement upload (its migration) not set up yet: nothing matched from files
+  }
 
   const [rows] = await q.execute<RowDataPacket[]>(
     `SELECT jl.id, DATE_FORMAT(je.entry_date, '%Y-%m-%d') AS d, je.journal_no, je.source_type,

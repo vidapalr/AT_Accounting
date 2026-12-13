@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reconView, reconDifference } from "../src/lib/bank-reconcile.ts";
+import { reconView, reconDifference, finishProblem } from "../src/lib/bank-reconcile.ts";
 
 const L = (id, date, inn, out, ticked) => ({ id, date, text: "x", moneyIn: BigInt(inn), moneyOut: BigInt(out), ticked });
 
@@ -22,4 +22,22 @@ test("opening balance, running balance and ticked balance", () => {
   // Bank shows 14,000: the unticked 2,000 cheque explains the gap between books and bank.
   assert.equal(reconDifference(1400000n, v.tickedBalance), 0n);
   assert.equal(v.booksBalance + v.untickedOut - v.untickedIn, v.tickedBalance);
+});
+
+// Review finding 01: "Matched with the bank" only on figures that were read, and never on a blank statement.
+const RL = (id, date, moneyIn, moneyOut, ticked) => ({ id, date, text: "", moneyIn, moneyOut, ticked });
+test("finishProblem: not ready is refused even when the numbers would agree", () => {
+  assert.equal(finishProblem(false, [], "2026-12-31", 0n), "not-ready");
+});
+test("finishProblem: a zero balance with nothing ticked is not a match", () => {
+  const lines = [RL(1, "2026-12-01", 50000n, 0n, false), RL(2, "2026-12-05", 0n, 20000n, false)];
+  assert.equal(finishProblem(true, lines, "2026-12-31", 0n), "none-ticked");
+});
+test("finishProblem: an account with no entries and a zero bank balance can be matched", () => {
+  assert.equal(finishProblem(true, [], "2026-12-31", 0n), null);
+});
+test("finishProblem: ticked entries agreeing with the bank pass; a difference is reported", () => {
+  const lines = [RL(1, "2026-12-01", 50000n, 0n, true), RL(2, "2026-12-05", 0n, 20000n, false), RL(3, "2027-01-02", 9900n, 0n, true)];
+  assert.equal(finishProblem(true, lines, "2026-12-31", 50000n), null);
+  assert.equal(finishProblem(true, lines, "2026-12-31", 30000n), "different");
 });

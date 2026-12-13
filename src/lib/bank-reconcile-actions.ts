@@ -11,7 +11,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { inr, isDate, parseRupees } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
 import { loadReconBanks, loadReconLines } from "@/lib/bank-reconcile-data";
-import { reconDifference, reconView } from "@/lib/bank-reconcile";
+import { finishProblem, reconDifference, reconView } from "@/lib/bank-reconcile";
 
 const PAGE = "/accounting/bank-reconcile";
 const signed = (p: bigint) => (p < 0n ? "-" : "") + rupeesText(p < 0n ? -p : p);
@@ -82,12 +82,18 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
     if (finish) {
       if (bankBalance === null) throw new Error("need-balance");
       const data = await loadReconLines(conn, businessId, bank);
+      const problem = finishProblem(data.ready, data.lines, to, bankBalance);
+      if (problem === "not-ready") throw new Error(problem); // nothing is recorded as matched
       const v = reconView(data.lines, from, to);
       const diff = reconDifference(bankBalance, v.tickedBalance);
-      if (diff !== 0n) {
+      if (problem) {
+        // The ticks are kept; only the "matched" record is refused.
         await conn.commit();
         conn.release();
-        redirect(`${back}&bal=${encodeURIComponent(bankBalanceText)}&error=${encodeURIComponent(`Ticks saved, but not matched yet: ${inr(diff < 0n ? -diff : diff)} is still different from the bank's balance.`)}`);
+        const why = problem === "none-ticked"
+          ? "Ticks saved, but nothing is ticked yet, so it cannot be matched. Tick the entries you can see on the bank statement first."
+          : `Ticks saved, but not matched yet: ${inr(diff < 0n ? -diff : diff)} is still different from the bank's balance.`;
+        redirect(`${back}&bal=${encodeURIComponent(bankBalanceText)}&error=${encodeURIComponent(why)}`);
       }
       await conn.execute(
         `INSERT INTO acct_bank_reconcile_checks (legal_business_id, bank_account_id, statement_date, statement_balance, books_balance, ticked_balance, done_by)
@@ -103,8 +109,9 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
     const m = (e as Error).message ?? "";
     const text = m === "bank" ? "That bank account has no ledger account yet."
       : m === "need-balance" ? "Type the bank's balance from the statement first."
+      : m === "not-ready" ? "Run the new database step (100_bank_reconcile) in phpMyAdmin first. Nothing was marked as matched."
       : (e as { code?: string }).code === "ER_NO_SUCH_TABLE" ? "Run the new database step (100_bank_reconcile) in phpMyAdmin first."
-      : "It could not be saved. Nothing was changed.";
+      : "It could not be saved, so nothing was changed and nothing was marked as matched. Please try again.";
     conn.release();
     redirect(`${back}${bankBalanceText ? `&bal=${encodeURIComponent(bankBalanceText)}` : ""}&error=${encodeURIComponent(text)}`);
   }

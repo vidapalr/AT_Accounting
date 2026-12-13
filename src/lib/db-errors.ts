@@ -15,3 +15,17 @@ export function isDuplicateKey(error: unknown): boolean {
   const e = error as { code?: string; errno?: number } | null;
   return !!e && (e.code === "ER_DUP_ENTRY" || e.errno === 1062);
 }
+
+/**
+ * Reads something that an older database may not have yet. Only when the read fails because a migration has
+ * not been run (missing table or column) is `fallback` used. Any other failure (lost connection, lock wait,
+ * timeout) is passed on, so a money figure is never quietly left out or read as zero.
+ */
+export async function ifNotMigrated<T>(read: () => Promise<T>, fallback: () => T | Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isMissingTable(error) || isMissingColumn(error)) return await fallback();
+    throw error;
+  }
+}
