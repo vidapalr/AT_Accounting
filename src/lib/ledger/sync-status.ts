@@ -21,6 +21,8 @@ export type SyncStatus = {
   /** Records the ledger cannot understand yet. */
   problems: string[];
   warnings: string[];
+  /** Older-database fallbacks used while reading the records (see LedgerBuild.compat). */
+  compat: string[];
 };
 
 const OUR_SOURCES: readonly string[] = APP_POSTED_SOURCES;
@@ -66,7 +68,7 @@ export async function getSyncStatus(conn: Queryable, businessId: number): Promis
 
   const status: SyncStatus = {
     pending: [], changedAfterPosting: [], noLongerValid: [], stale: [],
-    problems: built.problems, warnings: built.warnings,
+    problems: built.problems, warnings: built.warnings, compat: built.compat,
   };
   const seen = new Set<string>();
 

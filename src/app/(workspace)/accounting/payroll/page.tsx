@@ -54,7 +54,8 @@ async function Content({ searchParams }: Props) {
     : null;
   // Salary can also be paid from an investor's bank (it then counts as money the investor put in).
   const accounts = await paymentAccounts(biz, { investorBanks: true });
-  const owedNow = await advancesOwedByPerson(db, biz);
+  // Not readable just now: the page still opens, the column shows "?" and a notice says so (review D1-04).
+  const owedNow = await advancesOwedByPerson(db, biz).catch((error) => { console.error("Payroll: advances could not be read", error); return null; });
   const drafts = slips.filter((s) => s.status === "DRAFT");
   const sum = (k: string) => slips.reduce((t, s) => t + Number(s[k] ?? 0), 0);
   const on = (b: boolean) => (b ? "on" : "off");
@@ -71,6 +72,7 @@ async function Content({ searchParams }: Props) {
       />
       {q.saved ? <Notice tone="ok">{q.saved}</Notice> : null}
       {q.error ? <Notice tone="error">{q.error}</Notice> : null}
+      {owedNow === null ? <Notice tone="error">Staff advances could not be read just now, so &ldquo;Advance owed&rdquo; shows ?. Do not work out or pay salaries until this message goes away: reload in a minute.</Notice> : null}
       <p style={muted}>
         PF {on(settings.pf.enabled)} · ESI {on(settings.esi.enabled)} · Professional tax {on(settings.pt.enabled)} · Income tax (TDS) {on(settings.tds.enabled)} ·{" "}
         <Link href="/accounting/payroll/settings">Payroll settings</Link> · <Link href={`/accounting/payroll/dues?month=${month}`}>Statutory dues and returns</Link>
@@ -122,6 +124,7 @@ async function Content({ searchParams }: Props) {
                       <td style={num}>{inr(s.emp_tds)}</td>
                       <td style={num}>{(() => {
                         // What is owed now; for a paid slip it already went down by what this salary took back.
+                        if (!owedNow) return "?";
                         const owed = Number(owedNow.get(Number(s.employee_id)) ?? 0n) / 100;
                         if (owed <= 0 && Number(s.advance_deducted) <= 0) return "—";
                         return <>{inr(owed)}{draft && Number(s.advance_deducted) > 0 ? <div style={muted}>{inr(Math.max(0, owed - Number(s.advance_deducted)))} left after</div> : null}</>;
@@ -162,7 +165,7 @@ async function Content({ searchParams }: Props) {
                 <tr style={{ fontWeight: 700 }}>
                   <td style={cell}></td><td style={cell}>Total</td><td style={cell}></td>
                   <td style={num}>{inr(sum("gross"))}</td><td style={num}>{inr(sum("emp_pf"))}</td><td style={num}>{inr(sum("emp_esi"))}</td>
-                  <td style={num}>{inr(sum("emp_pt"))}</td><td style={num}>{inr(sum("emp_tds"))}</td><td style={num}>{inr(slips.reduce((t, s) => t + Number(owedNow.get(Number(s.employee_id)) ?? 0n) / 100, 0))}</td><td style={cell}>{inr(sum("advance_deducted"))}</td>
+                  <td style={num}>{inr(sum("emp_pt"))}</td><td style={num}>{inr(sum("emp_tds"))}</td><td style={num}>{owedNow ? inr(slips.reduce((t, s) => t + Number(owedNow.get(Number(s.employee_id)) ?? 0n) / 100, 0)) : "?"}</td><td style={cell}>{inr(sum("advance_deducted"))}</td>
                   <td style={num}>{inr(sum("net_pay"))}</td>
                   <td style={num}>{inr(sum("er_epf") + sum("er_eps") + sum("er_edli") + sum("er_pf_admin") + sum("er_esi"))}</td><td style={cell}></td>
                 </tr>

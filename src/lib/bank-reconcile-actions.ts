@@ -11,7 +11,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { inr, isDate, parseRupees } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
 import { loadReconBanks, loadReconLines } from "@/lib/bank-reconcile-data";
-import { finishProblem, reconDifference, reconView } from "@/lib/bank-reconcile";
+import { finishProblem, MAX_ON_SCREEN, reconDifference, reconView } from "@/lib/bank-reconcile";
 
 const PAGE = "/accounting/bank-reconcile";
 const signed = (p: bigint) => (p < 0n ? "-" : "") + rupeesText(p < 0n ? -p : p);
@@ -29,11 +29,15 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
   const back = `${PAGE}?bank=${bankId}&from=${from}&to=${to}`;
   let shown: number[] = [], ticked: number[] = [];
   try {
-    shown = (JSON.parse(String(form.get("shown_json") ?? "[]")) as unknown[]).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 5000);
+    const sent = (JSON.parse(String(form.get("shown_json") ?? "[]")) as unknown[]).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
+    // Never cut the list quietly (review 17): too many entries on one screen is refused with a plain message.
+    if (sent.length > MAX_ON_SCREEN) throw new Error("too-many");
+    shown = sent;
     const t = new Set((JSON.parse(String(form.get("ticked_json") ?? "[]")) as unknown[]).map(Number));
     ticked = shown.filter((id) => t.has(id));
-  } catch {
-    redirect(`${back}&error=${encodeURIComponent("The ticks could not be read. Nothing was changed.")}`);
+  } catch (e) {
+    const tooMany = (e as Error)?.message === "too-many";
+    redirect(`${back}&error=${encodeURIComponent(tooMany ? `More than ${MAX_ON_SCREEN.toLocaleString("en-IN")} entries on one screen. Choose a shorter date range (for example one month) and tick again. Nothing was changed.` : "The ticks could not be read. Nothing was changed.")}`);
   }
   const finish = form.get("finish") === "1";
   const bankBalanceText = String(form.get("bank_balance") ?? "").trim();
@@ -82,7 +86,7 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
     if (finish) {
       if (bankBalance === null) throw new Error("need-balance");
       const data = await loadReconLines(conn, businessId, bank);
-      const problem = finishProblem(data.ready, data.lines, to, bankBalance);
+      const problem = finishProblem(data.ready, data.lines, to, bankBalance, form.get("none_seen") === "1");
       if (problem === "not-ready") throw new Error(problem); // nothing is recorded as matched
       const v = reconView(data.lines, from, to);
       const diff = reconDifference(bankBalance, v.tickedBalance);
@@ -91,7 +95,7 @@ export async function saveBankTicksAction(form: FormData): Promise<void> {
         await conn.commit();
         conn.release();
         const why = problem === "none-ticked"
-          ? "Ticks saved, but nothing is ticked yet, so it cannot be matched. Tick the entries you can see on the bank statement first."
+          ? "Ticks saved, but nothing is ticked, so it cannot be matched yet. Tick the entries you can see on the bank statement, or tick \"none of these entries is on the bank statement yet\"."
           : `Ticks saved, but not matched yet: ${inr(diff < 0n ? -diff : diff)} is still different from the bank's balance.`;
         redirect(`${back}&bal=${encodeURIComponent(bankBalanceText)}&error=${encodeURIComponent(why)}`);
       }

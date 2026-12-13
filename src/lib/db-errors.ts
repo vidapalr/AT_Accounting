@@ -21,11 +21,23 @@ export function isDuplicateKey(error: unknown): boolean {
  * not been run (missing table or column) is `fallback` used. Any other failure (lost connection, lock wait,
  * timeout) is passed on, so a money figure is never quietly left out or read as zero.
  */
-export async function ifNotMigrated<T>(read: () => Promise<T>, fallback: () => T | Promise<T>): Promise<T> {
+export async function ifNotMigrated<T>(read: () => Promise<T>, fallback: () => T | Promise<T>, noted?: (gap: string) => void): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (isMissingTable(error) || isMissingColumn(error)) return await fallback();
+    if (isMissingTable(error) || isMissingColumn(error)) {
+      noted?.(schemaGap(error));
+      return await fallback();
+    }
     throw error;
   }
+}
+
+/**
+ * What a "missing table / column" error says is missing, e.g. "Unknown column 'p.batch_no' in 'field list'".
+ * Shown on Accounting health, so an older database (migration not run) and an incomplete one can be told apart.
+ */
+export function schemaGap(error: unknown): string {
+  const e = error as { sqlMessage?: string; message?: string } | null;
+  return String(e?.sqlMessage ?? e?.message ?? "a table or column is missing").slice(0, 200);
 }

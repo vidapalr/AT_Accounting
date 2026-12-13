@@ -10,7 +10,7 @@ import { todayInIndia } from "@/lib/format";
 import { cell, box, field, muted, bigButton } from "@/lib/ui/styles";
 import { Badge, Field, Notice, PageHeader, Section } from "@/components/ui";
 import PrintButton from "@/components/PrintButton";
-import { canApproveDocs, canDraftDocs, canSeeVersion, DOC_KINDS, DOC_STATE, docState, VERSION_STATUS, type DocKind, type VersionStatus } from "@/lib/quality-docs";
+import { canApproveDocs, canDraftDocs, canSeeVersion, DOC_KINDS, DOC_STATE, docState, versionWord, type DocKind, type VersionStatus } from "@/lib/quality-docs";
 import { confirmReviewAction, decideVersionAction, newVersionAction, updateDocSettingsAction, withdrawDocAction } from "@/lib/quality-doc-actions";
 import { loadDocumentChoices } from "@/lib/loan-paper-data";
 
@@ -82,17 +82,18 @@ async function Content({ params, searchParams }: Props) {
       {state === "REVIEW_LATE" && <Notice tone="warn">The review was due on {String(current?.due)}. Read it again: if it is still right, confirm the review; if not, write a new version.</Notice>}
 
       {opened ? (
-        <Section title={`Version ${opened.version_no} (${VERSION_STATUS[String(opened.status) as VersionStatus]})`}>
-          <Notice tone="info">This is an old version kept for the record. <Link href={`/quality/documents/${id}`}>Back to the version in use</Link></Notice>
+        <Section title={`Version ${opened.version_no} (${versionWord(String(opened.status) as VersionStatus, !active)})`}>
+          <Notice tone="info">This is an old version kept for the record. <Link href={`/quality/documents/${id}`}>{active ? "Back to the version in use" : "Back to the paper"}</Link></Notice>
           <Body v={opened} />
         </Section>
       ) : current ? (
-        <Section title={`Version ${current.version_no}, in use`}>
+        <Section title={active ? `Version ${current.version_no}, in use` : `Version ${current.version_no}, last in use (paper withdrawn, not to be used)`}>
           <p style={muted}>Approved {String(current.decided_on)} by {String(current.decider ?? "")} · review by {String(current.due ?? "—")} · what changed: {String(current.change_note)}</p>
           <Body v={current} />
           {isOwner && active && (
             <form action={confirmReviewAction} className="no-print" style={{ marginTop: 8 }}>
               {hidden}
+              <input type="hidden" name="version_id" value={String(current.id)} />
               <button type="submit" className="btn-link">Reviewed, still right: move the review date on</button>
             </form>
           )}
@@ -108,6 +109,8 @@ async function Content({ params, searchParams }: Props) {
           {isOwner && active && (
             <form action={decideVersionAction} className="no-print" style={{ display: "grid", gap: 8, marginTop: 10, maxWidth: 560 }}>
               {hidden}
+              {/* The version read here: the decision is refused if another draft has taken its place. */}
+              <input type="hidden" name="version_id" value={String(draft.id)} />
               <input name="decision_note" maxLength={300} placeholder="Note (needed if not approved)" style={field} />
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <button type="submit" name="decision" value="approve" className="btn-link btn-link-primary" style={bigButton}>Approve: make it the version in use</button>
@@ -147,7 +150,7 @@ async function Content({ params, searchParams }: Props) {
                   <td style={cell}>{String(v.change_note)}</td>
                   <td style={cell}>{String(v.prepared_on)}<div style={muted}>{String(v.preparer ?? "")}</div></td>
                   <td style={cell}>{v.decided_on ? <>{String(v.decided_on)}<div style={muted}>{String(v.decider ?? "")}{v.decision_note ? `: ${v.decision_note}` : ""}</div></> : "—"}</td>
-                  <td style={cell}>{VERSION_STATUS[String(v.status) as VersionStatus]}</td>
+                  <td style={cell}>{versionWord(String(v.status) as VersionStatus, !active)}</td>
                 </tr>
               ))}
             </tbody>

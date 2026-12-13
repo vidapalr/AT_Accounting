@@ -26,7 +26,26 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
   const user = await requireAccess("reports");
   const businessId = user.legal_business_id;
 
-  const [autoOn, sync] = await Promise.all([isAutoPostOn(db, businessId), getSyncStatus(db, businessId)]);
+  // A record that cannot be read stops the check (review 02); the page still opens and says so (D1-04).
+  const [autoOn, sync] = await Promise.all([
+    isAutoPostOn(db, businessId).catch(() => false),
+    getSyncStatus(db, businessId).catch((error) => { console.error("Accounting health: records could not be read", error); return null; }),
+  ]);
+  if (!sync) {
+    return (
+      <main style={{ padding: 24, maxWidth: 900 }}>
+        <h1>Accounting health</h1>
+        <section style={{ ...box, borderColor: "#fca5a5", background: "#fef2f2" }}>
+          <h2 style={{ marginTop: 0, ...bad }}>The books could not be checked just now</h2>
+          <p style={{ margin: 0 }}>
+            Some records could not be read from the database, so nothing was posted and nothing was changed. Wait a minute and reload this page.
+            If this keeps happening, tell your developer: the server log has the details.
+          </p>
+          {retry === "error" && <p><strong>Posting was not run for the same reason.</strong></p>}
+        </section>
+      </main>
+    );
+  }
   const [last] = await db.execute<Row[]>(
     `SELECT DATE_FORMAT(CONVERT_TZ(MAX(created_at), '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at
        FROM acct_audit_events WHERE legal_business_id = ? AND action = 'LEDGER_AUTO_POSTED'`, [businessId]
@@ -172,6 +191,18 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
             </>
           )}
       </section>
+
+      {sync.compat.length > 0 && (
+        <section style={{ ...box, borderColor: "#fcd34d" }}>
+          <h2 style={{ marginTop: 0 }}>Read the older way</h2>
+          <p style={{ margin: "0 0 6px" }}>
+            {missingFiles && missingFiles.length === 0
+              ? <strong style={bad}>Every database file shows as run, yet these parts of the database are missing. The database is incomplete: tell your developer before trusting the figures.</strong>
+              : <>Some records were read the older way because a database file above has not been run yet. Run the files listed above, then reload.</>}
+          </p>
+          <ul style={{ color: "#64748b" }}>{sync.compat.map((c) => <li key={c}><code>{c}</code></li>)}</ul>
+        </section>
+      )}
 
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Could not be posted</h2>

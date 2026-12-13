@@ -30,6 +30,7 @@ export async function loadReconBanks(q: Q, businessId: number): Promise<ReconBan
 export async function loadReconLines(q: Q, businessId: number, bank: ReconBank): Promise<{ ready: boolean; lines: ReconLine[]; lastCheck: ReconCheck | null }> {
   if (!bank.glAccountId) return { ready: true, lines: [], lastCheck: null };
   let ticked = new Set<number>();
+  const fromFile = new Set<number>();
   let lastCheck: ReconCheck | null = null;
   try {
     const [t] = await q.execute<RowDataPacket[]>(
@@ -50,7 +51,7 @@ export async function loadReconLines(q: Q, businessId: number, bank: ReconBank):
     const [m] = await q.execute<RowDataPacket[]>(
       `SELECT journal_line_id FROM acct_bank_statement_lines
         WHERE legal_business_id = ? AND bank_account_id = ? AND status = 'MATCHED' AND journal_line_id IS NOT NULL`, [businessId, bank.id]);
-    for (const r of m) ticked.add(Number(r.journal_line_id));
+    for (const r of m) { ticked.add(Number(r.journal_line_id)); fromFile.add(Number(r.journal_line_id)); }
   } catch (error) {
     if (!isMissingTable(error)) throw error; // statement upload (its migration) not set up yet: nothing matched from files
   }
@@ -71,7 +72,7 @@ export async function loadReconLines(q: Q, businessId: number, bank: ReconBank):
     lines: rows.map((r) => ({
       id: Number(r.id), date: String(r.d),
       text: `${String(r.source_type) === "OPENING_BALANCE" ? "Opening balance" : String(r.descr ?? "")} · ${String(r.journal_no)}`,
-      moneyIn: toPaise(String(r.debit)), moneyOut: toPaise(String(r.credit)), ticked: ticked.has(Number(r.id)),
+      moneyIn: toPaise(String(r.debit)), moneyOut: toPaise(String(r.credit)), ticked: ticked.has(Number(r.id)), fromFile: fromFile.has(Number(r.id)),
     })),
   };
 }

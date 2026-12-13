@@ -16,6 +16,23 @@ export type DocKind = keyof typeof DOC_KINDS;
 export type VersionStatus = "DRAFT" | "CURRENT" | "REPLACED" | "REJECTED";
 export const VERSION_STATUS: Record<VersionStatus, string> = { DRAFT: "Draft, waiting for approval", CURRENT: "Current", REPLACED: "Replaced", REJECTED: "Not approved" };
 
+/**
+ * Words for a version's state. A withdrawn paper keeps its last approved version for the record, but it is not
+ * "current" or "in use" any more (review D1, document control).
+ */
+export function versionWord(status: VersionStatus, paperWithdrawn: boolean): string {
+  return paperWithdrawn && status === "CURRENT" ? "Last in use (paper withdrawn)" : VERSION_STATUS[status];
+}
+
+/**
+ * The owner pressed Approve or Not approved on the draft he was reading. It is only decided if that same draft
+ * is still the one waiting (a draft rejected and rewritten meanwhile is a different version): approving must
+ * never land on a version he has not read.
+ */
+export function sameDraft(readVersionId: number, waitingVersionId: number | null): boolean {
+  return Number.isSafeInteger(readVersionId) && readVersionId > 0 && waitingVersionId === readVersionId;
+}
+
 /** The day a review is due: approved day plus the review period (months), clamped to the month's last day. */
 export function reviewDue(approvedOn: string, months: number): string {
   const [y, m, d] = approvedOn.split("-").map(Number);

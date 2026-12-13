@@ -131,6 +131,13 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
       const [emps] = await conn.query<Row[]>(`SELECT * FROM acct_employees WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [biz, Number(p.employee_id)]);
       const e = emps[0] as EmployeeForPay | undefined;
       if (!e) throw new QuickExpenseError("person not found");
+      // The month is checked again and held inside each person's payment (review D1-02): closing the month waits
+      // for this payment, and a payment after the close sees it closed. Only "periods table not there yet" passes.
+      const held: Row[] = await ifNotMigrated(async () => (await conn.query<Row[]>(
+        `SELECT status FROM acct_accounting_periods WHERE legal_business_id = ? AND ? BETWEEN start_date AND end_date FOR UPDATE`,
+        [biz, earnedOn]
+      ))[0], () => [] as Row[]);
+      if (held[0] && held[0].status !== "OPEN") throw new QuickExpenseError(`${monthLabel(month)} was closed in the books while salaries were being paid, so ${e.full_name} was not paid`);
       const [old] = await conn.query<Row[]>(`SELECT id FROM acct_salary_payments WHERE legal_business_id = ? AND employee_id = ? AND salary_month = ?`, [biz, Number(e.id), month]);
       if (old.length) throw new QuickExpenseError(`${e.full_name} was already paid for this month`);
 

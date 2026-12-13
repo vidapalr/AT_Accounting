@@ -4,9 +4,10 @@ import { useMemo, useState } from "react";
 
 import SubmitButton from "@/components/SubmitButton";
 import { saveBankTicksAction } from "@/lib/bank-reconcile-actions";
+import { needsNoneSeenConfirm } from "@/lib/bank-reconcile";
 
 /** Money arrives as paise strings (the page cannot hand bigint to the browser). */
-export type ReconRow = { id: number; date: string; text: string; moneyIn: string; moneyOut: string; running?: string; ticked: boolean };
+export type ReconRow = { id: number; date: string; text: string; moneyIn: string; moneyOut: string; running?: string; ticked: boolean; fromFile?: boolean };
 
 const rs = (paise: bigint) => {
   const neg = paise < 0n, a = neg ? -paise : paise;
@@ -27,7 +28,7 @@ const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "now
 const tile: React.CSSProperties = { border: "1px solid #cbd5e1", borderRadius: 10, padding: 14, background: "#fff" };
 
 export default function BankReconcileTable(p: {
-  bankId: number; from: string; to: string; opening: string; booksBalance: string; tickedOffScreen: string;
+  bankId: number; from: string; to: string; opening: string; booksBalance: string; tickedOffScreen: string; offScreenTickedCount: number; entriesUpTo: number;
   older: ReconRow[]; lines: ReconRow[]; bankBalance: string;
 }) {
   const all = useMemo(() => [...p.older, ...p.lines], [p.older, p.lines]);
@@ -37,17 +38,19 @@ export default function BankReconcileTable(p: {
   const ticked = all.reduce((sum, l) => (ticks.has(l.id) ? sum + BigInt(l.moneyIn) - BigInt(l.moneyOut) : sum), BigInt(p.tickedOffScreen));
   const bank = bankText.trim() ? toPaise(bankText) : null;
   const diff = bank === null ? null : bank - ticked;
-  // Nothing ticked while the books hold money: a blank statement, never "matched" (review finding 01).
-  const blank = ticks.size === 0 && BigInt(p.tickedOffScreen) === 0n && BigInt(p.booksBalance) !== 0n;
-  const matched = diff === 0n && !blank;
+  // Entries but nothing ticked: "matched" only after confirming none is on the statement yet (same rule as the save).
+  const [noneSeen, setNoneSeen] = useState(false);
+  const blank = needsNoneSeenConfirm(p.entriesUpTo, ticks.size + p.offScreenTickedCount);
+  const matched = diff === 0n && (!blank || noneSeen);
   const toggle = (id: number) => setTicks((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const setAll = (on: boolean) => setTicks(on ? new Set(all.map((l) => l.id)) : new Set());
+  const locked = new Set(all.filter((l) => l.fromFile).map((l) => l.id));
+  const setAll = (on: boolean) => setTicks(on ? new Set(all.map((l) => l.id)) : new Set(all.filter((l) => l.fromFile).map((l) => l.id)));
 
   const row = (l: ReconRow) => {
     const inn = BigInt(l.moneyIn), out = BigInt(l.moneyOut), on = ticks.has(l.id);
     return (
       <tr key={l.id} style={on ? { background: "#f0fdf4" } : undefined}>
-        <td style={cell}><input type="checkbox" checked={on} onChange={() => toggle(l.id)} aria-label={`Seen on the bank statement: ${l.text}`} style={{ width: 20, height: 20 }} /></td>
+        <td style={cell}><input type="checkbox" checked={on} disabled={locked.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Seen on the bank statement: ${l.text}`} title={locked.has(l.id) ? "Matched from an uploaded statement file" : undefined} style={{ width: 20, height: 20 }} /></td>
         <td style={{ ...cell, whiteSpace: "nowrap" }}>{pretty(l.date)}</td>
         <td style={cell}>{l.text}</td>
         <td style={num}>{inn > 0n ? rs(inn) : ""}</td>
@@ -75,10 +78,10 @@ export default function BankReconcileTable(p: {
           </label>
         </div>
         <div style={tile}><div style={{ color: "#64748b" }}>Ticked balance</div><strong style={{ fontSize: 20 }}>{rs(ticked)}</strong><div style={{ color: "#64748b", fontSize: 13 }}>Only entries seen in the bank</div></div>
-        <div style={{ ...tile, borderColor: diff === null || blank ? "#cbd5e1" : matched ? "#16a34a" : "#dc2626" }}>
+        <div style={{ ...tile, borderColor: diff === null || (blank && !noneSeen) ? "#cbd5e1" : matched ? "#16a34a" : "#dc2626" }}>
           <div style={{ color: "#64748b" }}>Difference</div>
-          <strong style={{ fontSize: 20, color: diff === null || blank ? undefined : matched ? "#166534" : "#b91c1c" }}>{diff === null ? "—" : blank ? "Nothing ticked" : matched ? "Matched" : rs(diff)}</strong>
-          <div style={{ color: "#64748b", fontSize: 13 }}>{diff === null ? "Type the bank's balance" : blank ? "Tick the entries you see on the statement" : matched ? "Ticked entries equal the bank" : "Still to find"}</div>
+          <strong style={{ fontSize: 20, color: diff === null || (blank && !noneSeen) ? undefined : matched ? "#166534" : "#b91c1c" }}>{diff === null ? "—" : blank && !noneSeen ? "Nothing ticked" : matched ? "Matched" : rs(diff)}</strong>
+          <div style={{ color: "#64748b", fontSize: 13 }}>{diff === null ? "Type the bank's balance" : blank && !noneSeen ? "Tick the entries you see on the statement, or confirm none is there yet" : matched ? "Ticked entries equal the bank" : "Still to find"}</div>
         </div>
       </div>
 
@@ -120,10 +123,16 @@ export default function BankReconcileTable(p: {
         </table>
       </div>
 
+      {blank && (
+        <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12 }}>
+          <input type="checkbox" name="none_seen" value="1" checked={noneSeen} onChange={(e) => setNoneSeen(e.target.checked)} style={{ width: 20, height: 20 }} />
+          <span>Nothing is ticked: <strong>none of these entries is on the bank statement yet</strong></span>
+        </label>
+      )}
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
         <SubmitButton label="Save ticks" />
         <button type="submit" name="finish" value="1" className="btn-link btn-link-primary" disabled={!matched}
-          title={matched ? "" : blank ? "Tick the entries you see on the statement first" : "Possible once the difference is 0"} style={{ padding: "10px 16px" }}>
+          title={matched ? "" : blank && !noneSeen ? "Tick the entries you see on the statement, or confirm none is there yet" : "Possible once the difference is 0"} style={{ padding: "10px 16px" }}>
           Save as matched up to {pretty(p.to)}
         </button>
       </div>

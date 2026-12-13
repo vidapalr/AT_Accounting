@@ -118,7 +118,7 @@ async function Content({ searchParams }: Props) {
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 760 }}>
-              <thead><tr><th style={cell}>Code</th><th style={cell}>Name</th><th style={cell}>Kind</th><th style={cell}>Version in use</th><th style={cell}>Review by</th><th style={cell}>Kept by</th><th style={cell}>State</th></tr></thead>
+              <thead><tr><th style={cell}>Code</th><th style={cell}>Name</th><th style={cell}>Kind</th><th style={cell}>{tab === "withdrawn" ? "Last version" : "Version in use"}</th><th style={cell}>Review by</th><th style={cell}>Kept by</th><th style={cell}>State</th></tr></thead>
               <tbody>
                 {visible.map((r) => (
                   <tr key={String(r.id)}>

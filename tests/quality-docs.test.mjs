@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canSeeVersion, checkDraft, docState, reviewDue } from "../src/lib/quality-docs.ts";
+import { canSeeVersion, checkDraft, docState, reviewDue, sameDraft, versionWord } from "../src/lib/quality-docs.ts";
 
 test("review date: months later, clamped to the month's end", () => {
   assert.equal(reviewDue("2026-12-13", 12), "2027-12-13");
@@ -29,4 +29,25 @@ test("a draft needs a change note and text or a file; staff see only the current
   assert.equal(canSeeVersion("DIVISION_MANAGER", "DRAFT"), true);
   assert.equal(canSeeVersion("DIVISION_MANAGER", "REPLACED"), false);
   assert.equal(canSeeVersion("CASHIER", "DRAFT"), false);
+});
+
+test("approve only the draft that was read (a newer draft is never approved by mistake)", () => {
+  assert.equal(sameDraft(12, 12), true);
+  assert.equal(sameDraft(12, 13), false); // v2 read, v3 now waiting
+  assert.equal(sameDraft(12, null), false);
+  assert.equal(sameDraft(Number("abc"), 12), false);
+  assert.equal(sameDraft(0, 0), false);
+});
+
+test("a withdrawn paper's last version is not called current or in use", () => {
+  assert.equal(versionWord("CURRENT", false), "Current");
+  assert.match(versionWord("CURRENT", true), /withdrawn/);
+  assert.equal(versionWord("REPLACED", true), "Replaced");
+});
+
+test("document-control changes save their audit line in the same transaction", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/quality-doc-actions.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /audit\(db,/, "an audit line is written outside the change's transaction");
+  assert.match(src, /name="version_id"|version_id/);
 });

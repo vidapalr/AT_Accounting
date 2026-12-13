@@ -4,7 +4,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { loadReconBanks, loadReconLines } from "@/lib/bank-reconcile-data";
-import { reconView, type ReconLine } from "@/lib/bank-reconcile";
+import { MAX_ON_SCREEN, reconView, type ReconLine } from "@/lib/bank-reconcile";
 import { inr, isDate, todayInIndia } from "@/lib/reports/money";
 import { fieldFull as field } from "@/lib/ui/styles";
 import { Notice, PageHeader } from "@/components/ui";
@@ -15,7 +15,7 @@ type Props = { searchParams: Promise<{ bank?: string; from?: string; to?: string
 const PAGE = "/accounting/bank-reconcile";
 const dayAfter = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
 const asRow = (l: ReconLine & { running?: bigint }): ReconRow => ({
-  id: l.id, date: l.date, text: l.text, moneyIn: String(l.moneyIn), moneyOut: String(l.moneyOut), running: l.running === undefined ? undefined : String(l.running), ticked: l.ticked,
+  id: l.id, date: l.date, text: l.text, moneyIn: String(l.moneyIn), moneyOut: String(l.moneyOut), running: l.running === undefined ? undefined : String(l.running), ticked: l.ticked, fromFile: !!l.fromFile,
 });
 
 async function Content({ searchParams }: Props) {
@@ -53,6 +53,9 @@ async function Content({ searchParams }: Props) {
   const to = isDate(q.to) && q.to >= from ? q.to : today < from ? from : today;
   const v = reconView(data.lines, from, to);
   const onScreenTicked = [...v.olderUnticked, ...v.lines].reduce((s, l) => (l.ticked ? s + l.moneyIn - l.moneyOut : s), 0n);
+  // Ticked entries before the dates shown (not on screen), so the screen counts ticks exactly as the save does.
+  const offScreenTickedCount = data.lines.filter((l) => l.date < from && l.ticked).length;
+  const entriesUpTo = data.lines.filter((l) => l.date <= to).length;
 
   return (
     <main style={{ padding: 16, maxWidth: 1100 }}>
@@ -74,10 +77,14 @@ async function Content({ searchParams }: Props) {
         {from !== firstDate && <Link className="btn-link" href={`${PAGE}?bank=${bank.id}&from=${firstDate}&to=${to}`}>From the very start</Link>}
       </form>
 
+      {v.lines.length + v.olderUnticked.length > MAX_ON_SCREEN && (
+        <Notice tone="warn">More than {MAX_ON_SCREEN.toLocaleString("en-IN")} entries are on this screen, which is too many to save at once. Choose a shorter date range (for example one month).</Notice>
+      )}
       <BankReconcileTable
         key={`${bank.id}-${from}-${to}`}
         bankId={bank.id} from={from} to={to}
         opening={String(v.opening)} booksBalance={String(v.booksBalance)} tickedOffScreen={String(v.tickedBalance - onScreenTicked)}
+        offScreenTickedCount={offScreenTickedCount} entriesUpTo={entriesUpTo}
         older={v.olderUnticked.map(asRow)} lines={v.lines.map(asRow)} bankBalance={q.bal ?? ""}
       />
     </main>

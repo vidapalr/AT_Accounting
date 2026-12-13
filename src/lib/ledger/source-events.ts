@@ -16,7 +16,7 @@ import type {
   RowDataPacket,
 } from "mysql2/promise";
 
-import { ifNotMigrated, isMissingTable } from "../db-errors.ts";
+import { ifNotMigrated, isMissingTable, schemaGap } from "../db-errors.ts";
 import { liveChangeSql } from "../cash-handover.ts";
 import {
   ACCOUNT,
@@ -83,6 +83,12 @@ export type LedgerBuild = {
   warnings: string[];
   /** Entries or lines that could not be built or would be rejected on posting. */
   problems: string[];
+  /**
+   * Older-database fallbacks used in this run (a table or column a migration adds was missing), as the
+   * database worded it. Accounting health shows them; with no migration pending they mean the database is
+   * incomplete, not old (review D1-06).
+   */
+  compat: string[];
 };
 
 type Row = RowDataPacket & Record<string, unknown>;
@@ -130,10 +136,6 @@ async function select(conn: Queryable, sql: string, values: unknown[] = []) {
   return rows;
 }
 
-/** Rows from columns or tables a later migration adds (GST, 090): none until it is run. */
-async function selectOptional(conn: Queryable, sql: string, values: unknown[] = []): Promise<Row[]> {
-  return ifNotMigrated(() => select(conn, sql, values), () => []);
-}
 
 /** GST columns of a row as the strings the posting rules take. */
 const gstOf = (r: Row | undefined, prefix = "", suffix = "") =>
@@ -179,6 +181,11 @@ export async function buildLedgerDrafts(
   const warnings: string[] = [];
   const problems: string[] = [];
   const drafts: JournalDraft[] = [];
+  const compat: string[] = [];
+  const noted = (gap: string) => { if (!compat.includes(gap)) compat.push(gap); };
+  /** Rows from columns or tables a later migration adds (GST, 090): none until it is run, and the gap is noted. */
+  const selectOptional = (c: Queryable, sql: string, values: unknown[] = []): Promise<Row[]> =>
+    ifNotMigrated(() => select(c, sql, values), () => [] as Row[], noted);
 
   const codeById = new Map<number, string>();
   for (const a of chart.values()) codeById.set(a.id, a.code);
@@ -488,6 +495,7 @@ export async function buildLedgerDrafts(
     );
   } catch (e) {
     if (!isMissingTable(e)) throw e; // migration 082 not run yet: nothing to post
+    noted(schemaGap(e));
   }
   for (const k of credits) {
     const received = str(k.entry_type) === "RECEIVED";
@@ -587,27 +595,26 @@ export async function buildLedgerDrafts(
     `SELECT p.id, p.payment_no, p.purchase_id, p.division_id,
             DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, p.amount,
             p.payment_method, p.payment_source,
-            p.source_bank_account_id, p.source_cash_account_id${withBatch ? ", p.batch_no" : ""}
+            p.source_bank_account_id, p.source_cash_account_id${withBatch ? `, p.batch_no,
+            CASE WHEN p.batch_no IS NULL THEN 0 ELSE EXISTS (
+              SELECT 1 FROM acct_purchase_payments x
+               WHERE x.legal_business_id = p.legal_business_id AND x.batch_no = p.batch_no AND x.status = 'DRAFT'
+            ) END AS batch_open` : ""}
      FROM acct_purchase_payments p
      JOIN acct_purchase_headers h
        ON h.legal_business_id = p.legal_business_id AND h.id = p.purchase_id
      WHERE p.legal_business_id = ? AND p.status = 'VERIFIED'
        AND h.status = 'POSTED'
      ORDER BY p.payment_date, p.id`;
-  let unfinishedBatches = new Set<string>();
-  // Only a missing batch column (075 not run) falls back; any other failure stops the run, so a part of an
-  // unfinished batch is never posted because the list of unfinished batches could not be read.
-  const purchasePayments: Row[] = await ifNotMigrated(async () => {
-    const rows = await select(conn, paymentSql(true), [businessId]);
-    const open = await select(
-      conn,
-      `SELECT DISTINCT batch_no FROM acct_purchase_payments
-       WHERE legal_business_id = ? AND batch_no IS NOT NULL AND status = 'DRAFT'`,
-      [businessId]
-    );
-    unfinishedBatches = new Set(open.map((r) => str(r.batch_no)));
-    return rows;
-  }, () => select(conn, paymentSql(false), [businessId]));
+  // The confirmed parts and "is any part still unconfirmed" come from ONE statement, so both are read from the
+  // same moment (review D1-01): a part confirmed between two separate reads can no longer leave a batch posted
+  // with only some of its amount. Only a missing batch column (075 not run) falls back.
+  const purchasePayments: Row[] = await ifNotMigrated(
+    () => select(conn, paymentSql(true), [businessId]),
+    () => select(conn, paymentSql(false), [businessId]),
+    noted
+  );
+  const unfinishedBatches = new Set(purchasePayments.filter((r) => Number(r.batch_open) === 1).map((r) => str(r.batch_no)));
 
   const batchTotals = new Map<string, bigint>();
   const batchLead = new Map<string, number>();
@@ -746,7 +753,8 @@ export async function buildLedgerDrafts(
      WHERE t.legal_business_id = ? AND t.status = 'VERIFIED' ORDER BY t.transaction_date, t.id`;
   const funding = await ifNotMigrated(
     () => select(conn, fundingSql("t.return_treatment"), [businessId]),
-    () => select(conn, fundingSql("NULL"), [businessId]) // before migration 047 is run
+    () => select(conn, fundingSql("NULL"), [businessId]), // before migration 047 is run
+    noted
   );
   for (const f of funding) {
     const label = `Funding ${str(f.transaction_no)}`;
@@ -798,7 +806,8 @@ export async function buildLedgerDrafts(
       `SELECT id, cash_account_id, taken_to, taken_bank_id, NULL AS taken_cash_id, taken_out, DATE_FORMAT(closing_date, '%Y-%m-%d') AS d
        FROM acct_cash_closings WHERE legal_business_id = ? AND taken_out > 0 AND taken_to IS NOT NULL ORDER BY closing_date, id`,
       [businessId]
-    )
+    ),
+    noted
   );
   for (const t of takenRows) {
     const label = `Cash taken ${str(t.d)}`;
@@ -1158,5 +1167,5 @@ export async function buildLedgerDrafts(
       a.sourceId - b.sourceId
   );
 
-  return { drafts, chart, warnings, problems };
+  return { drafts, chart, warnings, problems, compat };
 }

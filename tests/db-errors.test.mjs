@@ -33,3 +33,28 @@ test("money readers do not swallow failures with a blanket .catch", () => {
     assert.doesNotMatch(src, /catch \{/, `${f} has a catch {} that hides failures`);
   }
 });
+
+test("ifNotMigrated: a fallback is noted with what was missing, so health can show it", async () => {
+  const seen = [];
+  await ifNotMigrated(() => Promise.reject({ errno: 1054, sqlMessage: "Unknown column 'p.batch_no' in 'field list'" }), () => [], (g) => seen.push(g));
+  assert.deepEqual(seen, ["Unknown column 'p.batch_no' in 'field list'"]);
+  await ifNotMigrated(() => Promise.resolve(1), () => 0, (g) => seen.push(g));
+  assert.equal(seen.length, 1);
+});
+
+test("supplier payment batches: the parts and 'still unconfirmed' come from one statement", () => {
+  const src = readFileSync(new URL("../src/lib/ledger/source-events.ts", import.meta.url), "utf8");
+  assert.match(src, /AS batch_open/);
+  assert.doesNotMatch(src, /SELECT DISTINCT batch_no FROM acct_purchase_payments/);
+});
+
+test("scheduled posting handles each company on its own", () => {
+  const src = readFileSync(new URL("../src/app/api/ledger/auto-post/route.ts", import.meta.url), "utf8");
+  assert.match(src, /for \(const businessId of ids\) \{\s*try \{/);
+});
+
+test("salary payment holds the accounting month inside each person's transaction", () => {
+  const src = readFileSync(new URL("../src/lib/payroll-actions.ts", import.meta.url), "utf8");
+  const loop = src.slice(src.indexOf("for (const id of ids)"));
+  assert.match(loop.slice(0, loop.indexOf("await conn.commit()")), /acct_accounting_periods[^`]*FOR UPDATE/);
+});

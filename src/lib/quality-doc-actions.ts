@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
@@ -10,7 +11,7 @@ import { canAccess } from "@/lib/access";
 import { audit } from "@/lib/audit";
 import { nextCode } from "@/lib/codes";
 import { todayInIndia } from "@/lib/format";
-import { canApproveDocs, canDraftDocs, checkDraft, DOC_KINDS, reviewDue } from "@/lib/quality-docs";
+import { canApproveDocs, canDraftDocs, checkDraft, DOC_KINDS, reviewDue, sameDraft } from "@/lib/quality-docs";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const LIST = "/quality/documents";
@@ -35,6 +36,22 @@ async function keeper(businessId: number, raw: string): Promise<number | null> {
   if (!Number.isSafeInteger(n) || n <= 0) return null;
   const [u] = await db.execute<Row[]>(`SELECT user_id FROM acct_user_access WHERE legal_business_id = ? AND user_id = ? LIMIT 1`, [businessId, n]);
   return u[0] ? n : null;
+}
+
+/** Runs a change and its audit line in one transaction: both are saved, or neither. */
+async function inOneGo(work: (conn: PoolConnection) => Promise<{ err?: string; msg?: string }>): Promise<{ err?: string; msg?: string }> {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const r = await work(conn);
+    if (r.err) await conn.rollback(); else await conn.commit();
+    return r;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
 }
 
 /** A new paper with its first version as a draft (code QD-001 made by the app). */
@@ -137,6 +154,7 @@ export async function decideVersionAction(form: FormData): Promise<void> {
   if (!canApproveDocs(user.role)) go(page, "error", "Only the owner approves procedures and forms.");
   const businessId = user.legal_business_id;
   const approve = form.get("decision") === "approve";
+  const readVersionId = Number(form.get("version_id"));
   const note = t(form, "decision_note");
   if (!approve && note.length < 3) go(page, "error", "Write why it is not approved, so the writer can fix it.");
   const today = todayInIndia();
@@ -149,6 +167,8 @@ export async function decideVersionAction(form: FormData): Promise<void> {
     const [v] = await conn.execute<Row[]>(`SELECT id, version_no FROM acct_quality_doc_versions WHERE legal_business_id = ? AND doc_id = ? AND status = 'DRAFT' FOR UPDATE`, [businessId, id]);
     if (!d[0] || d[0].status !== "ACTIVE") err = "That paper was not found or is withdrawn.";
     else if (!v[0]) err = "There is no draft to decide on.";
+    else if (!sameDraft(readVersionId, Number(v[0].id)))
+      err = `The draft changed while you were reading it: version ${v[0].version_no} is now waiting. Nothing was decided. Read it below, then decide again.`;
     else if (approve) {
       const due = reviewDue(today, Number(d[0].review_months));
       const [old] = await conn.execute<Row[]>(`SELECT version_no FROM acct_quality_doc_versions WHERE doc_id = ? AND status = 'CURRENT'`, [id]);
@@ -184,18 +204,23 @@ export async function confirmReviewAction(form: FormData): Promise<void> {
   const user = await requireAccess("quality");
   if (!canApproveDocs(user.role)) go(page, "error", "Only the owner confirms a review.");
   const businessId = user.legal_business_id;
-  const [d] = await db.execute<Row[]>(
-    `SELECT q.doc_code, q.review_months, v.id AS vid, v.version_no, DATE_FORMAT(v.review_due, '%Y-%m-%d') AS due
-       FROM acct_quality_docs q JOIN acct_quality_doc_versions v ON v.doc_id = q.id AND v.status = 'CURRENT'
-      WHERE q.legal_business_id = ? AND q.id = ? AND q.status = 'ACTIVE'`,
-    [businessId, id]
-  );
-  if (!d[0]) go(page, "error", "There is no current version to review.");
-  const due = reviewDue(todayInIndia(), Number(d[0].review_months));
-  await db.execute(`UPDATE acct_quality_doc_versions SET review_due = ? WHERE id = ?`, [due, Number(d[0].vid)]);
-  await audit(db, { businessId, userId: user.id, action: "quality_doc.reviewed", subject: "quality_doc", subjectId: id, details: { code: d[0].doc_code, version: Number(d[0].version_no), before: { reviewDue: d[0].due }, after: { reviewDue: due } } });
+  // The change and its audit line are saved together, with the paper held so two presses cannot cross.
+  const readVersionId = Number(form.get("version_id"));
+  const done = await inOneGo(async (conn) => {
+    const [q] = await conn.execute<Row[]>(`SELECT doc_code, review_months, status FROM acct_quality_docs WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, id]);
+    if (!q[0] || q[0].status !== "ACTIVE") return { err: "There is no current version to review." };
+    const [v] = await conn.execute<Row[]>(
+      `SELECT id, version_no, DATE_FORMAT(review_due, '%Y-%m-%d') AS due FROM acct_quality_doc_versions WHERE doc_id = ? AND status = 'CURRENT' FOR UPDATE`, [id]);
+    if (!v[0]) return { err: "There is no current version to review." };
+    if (!sameDraft(readVersionId, Number(v[0].id))) return { err: `A new version (${v[0].version_no}) was approved while you were reading. Nothing was changed. Read it, then confirm again.` };
+    const due = reviewDue(todayInIndia(), Number(q[0].review_months));
+    await conn.execute(`UPDATE acct_quality_doc_versions SET review_due = ? WHERE id = ?`, [due, Number(v[0].id)]);
+    await audit(conn, { businessId, userId: user.id, action: "quality_doc.reviewed", subject: "quality_doc", subjectId: id, details: { code: q[0].doc_code, version: Number(v[0].version_no), before: { reviewDue: v[0].due }, after: { reviewDue: due } } });
+    return { msg: `Reviewed: version ${v[0].version_no} stays. Next review by ${due}.` };
+  });
+  if (done.err) go(page, "error", done.err);
   revalidatePath(LIST);
-  go(page, "saved", `Reviewed: version ${d[0].version_no} stays. Next review by ${due}.`);
+  go(page, "saved", done.msg ?? "Reviewed.");
 }
 
 /** Withdraws a paper no longer used (owner), with a reason. Kept with all versions. */
@@ -207,10 +232,14 @@ export async function withdrawDocAction(form: FormData): Promise<void> {
   const reason = t(form, "reason");
   if (reason.length < 3) go(page, "error", "Write why it is withdrawn.");
   const businessId = user.legal_business_id;
-  const [d] = await db.execute<Row[]>(`SELECT doc_code, status FROM acct_quality_docs WHERE legal_business_id = ? AND id = ?`, [businessId, id]);
-  if (!d[0] || d[0].status !== "ACTIVE") go(page, "error", "That paper was not found or is already withdrawn.");
-  await db.execute(`UPDATE acct_quality_docs SET status = 'WITHDRAWN', withdraw_reason = ?, withdrawn_by = ?, withdrawn_at = NOW() WHERE legal_business_id = ? AND id = ?`, [reason, user.id, businessId, id]);
-  await audit(db, { businessId, userId: user.id, action: "quality_doc.withdraw", subject: "quality_doc", subjectId: id, details: { code: d[0].doc_code, before: { status: "ACTIVE" }, after: { status: "WITHDRAWN" }, reason } });
+  const done = await inOneGo(async (conn) => {
+    const [d] = await conn.execute<Row[]>(`SELECT doc_code, status FROM acct_quality_docs WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, id]);
+    if (!d[0] || d[0].status !== "ACTIVE") return { err: "That paper was not found or is already withdrawn." };
+    await conn.execute(`UPDATE acct_quality_docs SET status = 'WITHDRAWN', withdraw_reason = ?, withdrawn_by = ?, withdrawn_at = NOW() WHERE legal_business_id = ? AND id = ?`, [reason, user.id, businessId, id]);
+    await audit(conn, { businessId, userId: user.id, action: "quality_doc.withdraw", subject: "quality_doc", subjectId: id, details: { code: d[0].doc_code, before: { status: "ACTIVE" }, after: { status: "WITHDRAWN" }, reason } });
+    return {};
+  });
+  if (done.err) go(page, "error", done.err);
   revalidatePath(LIST);
   go(page, "saved", "Withdrawn. It stays in the list under Withdrawn with all its versions.");
 }
@@ -225,10 +254,15 @@ export async function updateDocSettingsAction(form: FormData): Promise<void> {
   const months = Number(t(form, "review_months"));
   if (!Number.isInteger(months) || months < 1 || months > 60) go(page, "error", "Review every 1 to 60 months.");
   const keeperId = await keeper(businessId, t(form, "keeper_user_id"));
-  const [d] = await db.execute<Row[]>(`SELECT doc_code, keeper_user_id, review_months FROM acct_quality_docs WHERE legal_business_id = ? AND id = ?`, [businessId, id]);
-  if (!d[0]) go(page, "error", "That paper was not found.");
-  await db.execute(`UPDATE acct_quality_docs SET keeper_user_id = ?, review_months = ? WHERE legal_business_id = ? AND id = ?`, [keeperId, months, businessId, id]);
-  await audit(db, { businessId, userId: user.id, action: "quality_doc.settings", subject: "quality_doc", subjectId: id, details: { code: d[0].doc_code, before: { keeper: d[0].keeper_user_id, reviewMonths: d[0].review_months }, after: { keeper: keeperId, reviewMonths: months } } });
+  const done = await inOneGo(async (conn) => {
+    const [d] = await conn.execute<Row[]>(`SELECT doc_code, keeper_user_id, review_months, status FROM acct_quality_docs WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, id]);
+    if (!d[0]) return { err: "That paper was not found." };
+    if (d[0].status !== "ACTIVE") return { err: "This paper is withdrawn." };
+    await conn.execute(`UPDATE acct_quality_docs SET keeper_user_id = ?, review_months = ? WHERE legal_business_id = ? AND id = ?`, [keeperId, months, businessId, id]);
+    await audit(conn, { businessId, userId: user.id, action: "quality_doc.settings", subject: "quality_doc", subjectId: id, details: { code: d[0].doc_code, before: { keeper: d[0].keeper_user_id, reviewMonths: d[0].review_months }, after: { keeper: keeperId, reviewMonths: months } } });
+    return {};
+  });
+  if (done.err) go(page, "error", done.err);
   revalidatePath(page);
   go(page, "saved", "Saved. The new review period applies from the next approval or review.");
 }

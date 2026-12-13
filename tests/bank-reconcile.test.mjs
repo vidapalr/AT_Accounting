@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reconView, reconDifference, finishProblem } from "../src/lib/bank-reconcile.ts";
+import { reconView, reconDifference, finishProblem, needsNoneSeenConfirm } from "../src/lib/bank-reconcile.ts";
 
 const L = (id, date, inn, out, ticked) => ({ id, date, text: "x", moneyIn: BigInt(inn), moneyOut: BigInt(out), ticked });
 
@@ -40,4 +40,21 @@ test("finishProblem: ticked entries agreeing with the bank pass; a difference is
   const lines = [RL(1, "2026-12-01", 50000n, 0n, true), RL(2, "2026-12-05", 0n, 20000n, false), RL(3, "2027-01-02", 9900n, 0n, true)];
   assert.equal(finishProblem(true, lines, "2026-12-31", 50000n), null);
   assert.equal(finishProblem(true, lines, "2026-12-31", 30000n), "different");
+});
+
+// Review D1 (follow-up): entries that add up to 0 but none ticked need "none is on the statement yet".
+test("finishProblem: a deposit and a withdrawal of the same amount, nothing ticked, needs confirming", () => {
+  const lines = [RL(1, "2026-12-01", 1000000n, 0n, false), RL(2, "2026-12-02", 0n, 1000000n, false)];
+  assert.equal(finishProblem(true, lines, "2026-12-31", 0n), "none-ticked");
+  assert.equal(finishProblem(true, lines, "2026-12-31", 0n, true), null);
+  assert.equal(finishProblem(true, lines, "2026-12-31", 500n, true), "different");
+});
+test("needsNoneSeenConfirm: only when there are entries and none is ticked", () => {
+  assert.equal(needsNoneSeenConfirm(0, 0), false);
+  assert.equal(needsNoneSeenConfirm(3, 0), true);
+  assert.equal(needsNoneSeenConfirm(3, 1), false);
+});
+test("a line matched from a statement file counts as ticked", () => {
+  const lines = [{ ...RL(1, "2026-12-01", 5000n, 0n, true), fromFile: true }];
+  assert.equal(finishProblem(true, lines, "2026-12-31", 5000n), null);
 });

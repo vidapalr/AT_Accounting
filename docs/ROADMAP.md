@@ -658,6 +658,18 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Money first, part 2: follow-up review D1 (13 Dec 2026; no migration; tracker 1.53)
+
+- D1-01 supplier payment batches: the confirmed parts and "any part still a draft" (`batch_open`) come from one SQL statement, so both are read at the same moment; a part confirmed between two reads can no longer post a batch with only part of its amount.
+- D1-02 salary: each person's payment re-reads and holds (`FOR UPDATE`) the accounting month inside its own transaction; month close waits for it, and a payment after the close is refused with the person's name.
+- D1-03 scheduled posting: each company is posted on its own; a failed company is listed (`failed`) and retried on the next run, the others still post. The answer is 500 when any company failed.
+- D1-04 Accounting health and Payroll open even when records cannot be read, with a plain message (health: nothing posted or changed; payroll: "Advance owed" shows ? with a notice not to pay).
+- D1-05 bank matching: entries matched from an uploaded statement file are locked ticked on the screen ("Untick all" keeps them), so the screen and the save count ticks the same way.
+- Bank matching: entries but none ticked (even a deposit and withdrawal that add to 0) needs the box "none of these entries is on the bank statement yet" before saving as matched; an account with no entries needs nothing. Same rule on screen and save (`needsNoneSeenConfirm`).
+- Finding 17: more than 5,000 entries on one screen is refused with "choose a shorter date range"; nothing is cut off quietly.
+- D1-06: every older-database fallback in the posting run is noted (`LedgerBuild.compat`, the database's own words) and shown on Accounting health under "Read the older way". If no database file is missing, it says the database is incomplete.
+- Document control: Approve / Not approved carry the version read (`version_id`); a different draft now waiting is refused ("the draft changed while you were reading it"). Review confirmation likewise. A withdrawn paper's last version reads "Last in use (paper withdrawn)", not "in use". Review, withdraw and settings changes save with their audit line in one transaction.
+
 ## Quality: document control (13 Dec 2026; migration 134; tracker 1.41 part 2, ISO 9001 clause 7.5)
 
 - Quality > Procedures and forms (`/quality/documents`): procedures, forms, work instructions, policies, price lists; code QD-001 (nextCode); kept by (a login), review every N months (1 to 60). Tiles: in use, waiting for approval, review overdue; tabs In the list / Withdrawn.
