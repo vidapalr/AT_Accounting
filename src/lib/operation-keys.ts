@@ -1,0 +1,77 @@
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.54, review findings 04 and 05): one fixed reference per approval and per
+ * assistant draft, so the same entry is never saved twice.
+ * Before: each try made a new random reference (assistant) or none at all (approvals), so approving again after a
+ * timeout or an interrupted save could book the same money twice.
+ * Now: the save that makes the entry first claims its reference (`approval-12`, `ai-draft-40`) in the SAME
+ * transaction. A second try finds the reference already used and is shown the record made the first time.
+ * Before migration 135 is run there is no table: the claim answers "fresh" and saving works as before.
+ */
+import { createHash } from "node:crypto";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
+
+import { isMissingTable } from "./db-errors.ts";
+
+/** Only references the app itself makes are accepted (a form cannot pick another company's or a made-up one). */
+const OP_KEY = /^(approval|ai-draft)-[1-9]\d{0,11}$/;
+
+export const approvalKey = (requestId: number) => `approval-${requestId}`;
+export const aiDraftKey = (draftId: number) => `ai-draft-${draftId}`;
+
+/** A reference from a form field, or null when there is none or it is not one the app makes. */
+export function opKeyOf(raw: unknown): string | null {
+  const s = String(raw ?? "").trim();
+  return OP_KEY.test(s) ? s : null;
+}
+
+/**
+ * The same reference as a fixed UUID, for screens that already take a one-time UUID (the sale's submit token):
+ * every try of one assistant draft gives the same token, so the sale screen's own "already made" check applies.
+ */
+export function uuidFromKey(businessId: number, key: string): string {
+  const h = createHash("sha256").update(`${businessId}:${key}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+export type UsedOperation = { recordType: string | null; recordId: number | null; recordNo: string | null; link: string | null };
+
+type Q = Pick<PoolConnection, "execute">;
+
+/**
+ * Claims `key` inside the caller's open transaction. Returns null when it is fresh (go on and save), or the
+ * record made by the earlier save. A second try running at the same moment waits on the first one's row and then
+ * sees it. Missing table (135 not run): null, i.e. no protection, as before.
+ */
+export async function claimOperation(conn: Q, businessId: number, key: string | null, userId: number): Promise<UsedOperation | null> {
+  if (!key) return null;
+  try {
+    await conn.execute(`INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by) VALUES (?, ?, ?)`, [businessId, key, userId]);
+    return null;
+  } catch (error) {
+    if (isMissingTable(error)) return null;
+    if ((error as { code?: string })?.code !== "ER_DUP_ENTRY") throw error;
+  }
+  const [rows] = await conn.execute<RowDataPacket[]>(
+    `SELECT record_type, record_id, record_no, link FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?`, [businessId, key]);
+  const r = rows[0];
+  return {
+    recordType: r?.record_type == null ? null : String(r.record_type),
+    recordId: r?.record_id == null ? null : Number(r.record_id),
+    recordNo: r?.record_no == null ? null : String(r.record_no),
+    link: r?.link == null ? null : String(r.link),
+  };
+}
+
+/** Notes what the claimed reference made, in the same transaction as the record. */
+export async function recordOperation(conn: Q, businessId: number, key: string | null, rec: { type: string; id: number | null; no?: string | null; link: string | null }): Promise<void> {
+  if (!key) return;
+  try {
+    await conn.execute(
+      `UPDATE acct_operation_keys SET record_type = ?, record_id = ?, record_no = ?, link = ? WHERE legal_business_id = ? AND op_key = ?`,
+      [rec.type, rec.id, rec.no ?? null, rec.link?.slice(0, 300) ?? null, businessId, key]
+    );
+  } catch (error) {
+    if (!isMissingTable(error)) throw error;
+  }
+}

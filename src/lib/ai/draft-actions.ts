@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { randomUUID } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -12,6 +11,8 @@ import { DRAFT_FEATURE, draftForm, draftOutcome, type DraftKind } from "@/lib/ai
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { saveShopSpending } from "@/lib/shop-spending-core";
+import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
+import { aiDraftKey, uuidFromKey } from "@/lib/operation-keys";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { createSaleAction } from "@/lib/sales-actions";
 import { createPurchaseDraftAction } from "@/lib/purchase-actions";
@@ -66,14 +67,32 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
     await finish(true, "Opened the letter to save and send", link);
     redirect(link);
   }
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 03 and 05): shop spending from the assistant.
+   * Before: saved straight away with no spending limit, and with no fixed reference (a second approve after a
+   * timeout could save it twice). Now: the same limit as the Shop spending screen (above it, the draft is sent to
+   * Approvals instead of saved), and the draft's fixed reference ai-draft-<id> stops a second save.
+   * Why: the assistant must not be a way round the limit or a way to book money twice.
+   */
   if (kind === "SHOP_SPENDING") {
     try {
+      const amountText = String(payload.amount ?? "");
+      if (!/^\d{1,9}(\.\d{1,2})?$/.test(amountText)) throw new QuickExpenseError("The amount is not valid.");
+      const [w, f = ""] = amountText.split(".");
+      const paise = BigInt(w) * 100n + BigInt(f.padEnd(2, "0"));
+      const note = `${String(payload.note ?? "")} · from assistant draft #${id}`.slice(0, 200);
+      if (await shopSpendingNeedsApproval(user, paise)) {
+        await sendShopSpendingForApproval(user, { kind: String(payload.kind), note, payee: String(payload.payee ?? ""), amount: amountText, drawer: Number(payload.drawerId) }, paise);
+        await finish(true, "Above your limit: sent for approval", "/accounting/approvals");
+        go("saved", "That is above your limit, so it was sent for approval instead of being saved. Follow it on the Approvals page.");
+      }
       const saved = await saveShopSpending(user, {
-        kind: String(payload.kind), note: `${String(payload.note ?? "")} · from assistant draft #${id}`.slice(0, 200), payee: String(payload.payee ?? ""),
-        amount: String(payload.amount), drawerId: Number(payload.drawerId),
-      });
-      await finish(true, `Saved as ${saved.expenseNo}`, "/accounting/expenses");
-      go("saved", `Saved as ${saved.expenseNo}.`);
+        kind: String(payload.kind), note, payee: String(payload.payee ?? ""), amount: amountText, drawerId: Number(payload.drawerId),
+      }, { opKey: aiDraftKey(id) });
+      const msg = saved.duplicate ? `Already saved${saved.expenseNo ? ` as ${saved.expenseNo}` : ""}; nothing was saved twice` : `Saved as ${saved.expenseNo}`;
+      await finish(true, msg, "/accounting/expenses");
+      go("saved", `${msg}.`);
     } catch (e) {
       if (isRedirectError(e)) throw e;
       const reason = e instanceof QuickExpenseError ? e.message : "It could not be saved.";
@@ -82,10 +101,18 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
     }
   }
 
-  // The normal screen's save code, as this person. Where it sends the person afterwards tells what happened.
-  const fields = draftForm(kind, payload, randomUUID(), id);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 05): a fixed reference per draft.
+   * Before: every approve made a new random token, so approving again after a timeout made a second bill,
+   * purchase, order or advance. Now: the sale token is the same UUID on every try (from the draft id), and the
+   * other screens get op_key ai-draft-<id>, claimed with the record in one transaction; a second try opens the
+   * record made the first time. Attendance and payroll were already safe to repeat (same day / same month).
+   */
+  const fields = draftForm(kind, payload, uuidFromKey(user.legal_business_id, aiDraftKey(id)), id);
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  fd.set("op_key", aiDraftKey(id));
   const run: Partial<Record<DraftKind, (f: FormData) => Promise<unknown>>> = {
     SALE: createSaleAction, PURCHASE: createPurchaseDraftAction, PURCHASE_ORDER: savePurchaseOrderAction,
     STAFF_ADVANCE: giveStaffAdvanceAction, ATTENDANCE: markAttendanceAction, PAYROLL: preparePayrollAction,

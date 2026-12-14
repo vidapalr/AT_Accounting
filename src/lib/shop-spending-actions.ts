@@ -3,16 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
-import { CASHIER_SPENDING_LIMIT } from "@/lib/access";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 import { saveShopSpending, todayIst, type ShopSpendInput } from "@/lib/shop-spending-core";
+import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
 import { paidFromAllowed, parsePaidFrom, shopMoneySources } from "@/lib/shop-money";
-import { loadLimits } from "@/lib/approval-requests";
-import { firstStatus, needsApproval } from "@/lib/approval-rules";
-import { isMissingTable } from "@/lib/db-errors";
 
 const PAGE = "/accounting/shop-spending";
 
@@ -55,31 +51,27 @@ export async function recordShopSpendingAction(formData: FormData) {
     };
   }
 
-  // A cashier may note up to the smaller of the fixed cashier limit and the owner's expense limit.
-  // Above that the entry is not posted: it waits for a check and a final approval.
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 03 and 08): the limit and the request now come from
+   * shop-spending-approval.ts (shared with the assistant). Before: worked out here, a limit read failure counted as
+   * "no limit", and the cash notes were dropped from the request. Now: a read failure stops with a message, and the
+   * notes go with the request. Why: one rule for every way in; the drawer count stays right after approval.
+   */
   const [w, f = ""] = amount.split(".");
   const paise = BigInt(w) * 100n + BigInt(f.padEnd(2, "0"));
-  const limits = await loadLimits(db, businessId).catch(() => null);
-  const fixed = BigInt(CASHIER_SPENDING_LIMIT) * 100n;
-  const cap = limits?.EXPENSE !== null && limits?.EXPENSE !== undefined && limits.EXPENSE < fixed ? limits.EXPENSE : fixed;
-  // The cashier keeps a limit; a manager pays the shop's costs with no limit (owner, 5 Dec 2026).
-  const ownLimit = user.role === "CASHIER" ? cap : user.role === "DIVISION_MANAGER" ? null : (limits?.EXPENSE ?? null);
-  if (needsApproval(user.role, ownLimit, paise)) {
-    if (investor) go("error", "Investor money can be used by the manager or the owner.");
-    const payload = { kind: text("kind"), note, payee, amount, drawer: String(drawerId) };
-    try {
-      await db.execute(
-        `INSERT INTO acct_approval_requests
-           (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status)
-         VALUES (?, 'SHOP_SPENDING', ?, ?, ?, ?, ?, ?)`,
-        [businessId, paise.toString(), `${kind.label}: ${note}${payee ? ` · ${payee}` : ""}`.slice(0, 300), JSON.stringify(payload), user.id, user.role, firstStatus(user.role)]
-      );
-    } catch (e) {
-      if (isMissingTable(e)) go("error", "Approvals are not set up yet (database step 081 is missing). Nothing was saved.");
-      throw e;
+  let needs = false;
+  try {
+    needs = await shopSpendingNeedsApproval(user, paise);
+    if (needs) {
+      if (investor) go("error", "Investor money can be used by the manager or the owner.");
+      await sendShopSpendingForApproval(user, { kind: text("kind"), note, payee, amount, drawer: drawerId, cashNotes: text("cash_notes") }, paise);
     }
-    go("saved", "That is above your limit, so it was not noted yet. It has been sent for approval. Follow it on the Approvals page.");
+  } catch (error) {
+    if (error instanceof QuickExpenseError) go("error", error.message);
+    throw error;
   }
+  if (needs) go("saved", "That is above your limit, so it was not noted yet. It has been sent for approval. Follow it on the Approvals page.");
 
   try {
     const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId, cashNotes: investor ? "" : text("cash_notes"), investor });

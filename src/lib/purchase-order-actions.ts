@@ -7,6 +7,7 @@ import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
 import { orderProgress } from "@/lib/purchase-order-progress";
 import { todayInIndia } from "@/lib/reports/money";
@@ -63,7 +64,16 @@ export async function savePurchaseOrderAction(form: FormData): Promise<void> {
   if (!validDate(orderDate) || (expected && !validDate(expected))) redirect(`${back}?error=${encodeURIComponent("Check the dates")}`);
   if (!lines) redirect(`${back}?error=${encodeURIComponent("Add at least one item with a quantity and a price. Each item can be used once")}`);
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 05): an assistant draft saves with its fixed reference (op_key).
+   * Before: approving the same draft again after a timeout made a second order. Now: the reference is claimed
+   * with the order in one transaction; a second try opens the order made the first time. Why: no duplicates.
+   */
+  const opKey = orderId ? null : opKeyOf(form.get("op_key"));
   await run(back, async (conn) => {
+    const used = await claimOperation(conn, businessId, opKey, user.id);
+    if (used?.link) return used.link;
     const [sup] = await conn.execute<RowDataPacket[]>(`SELECT id FROM acct_suppliers WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, supplierId]);
     const [loc] = await conn.execute<RowDataPacket[]>(
       `SELECT id FROM acct_inventory_locations WHERE legal_business_id = ? AND division_id = ? AND id = ? AND location_type = 'CENTRAL_WAREHOUSE' AND status = 'ACTIVE'`,
@@ -107,7 +117,9 @@ export async function savePurchaseOrderAction(form: FormData): Promise<void> {
         [id, i + 1, l.variantId, l.quantity, l.unitCost, l.lineAmount]
       );
     }
-    return `${PAGE}/${id}?saved=${orderId ? "changed" : "created"}`;
+    const target = `${PAGE}/${id}?saved=${orderId ? "changed" : "created"}`;
+    await recordOperation(conn, businessId, opKey, { type: "PURCHASE_ORDER", id, link: target });
+    return target;
   });
 }
 

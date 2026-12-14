@@ -3,6 +3,7 @@ import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
+import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { businessDocCode, divisionDocCode } from "@/lib/doc-numbers";
 import { EXPENSE_CATEGORY_KEYS } from "@/lib/expense-categories";
@@ -166,6 +167,14 @@ export async function createExpenseCore(
     redirect(`${PAGE}?result=payment-exceeds-expense`);
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 04): an approved request posts with its fixed reference (op_key).
+   * Before: posting an approval again (after an interruption) made a second expense. Now: the reference is claimed
+   * with the expense in one transaction; a second try is answered "created" with the first expense's id.
+   */
+  const opKey = opKeyOf(form.get("op_key"));
+  const ALREADY = Symbol("already-saved");
   const conn = await db.getConnection();
   let outcome = "failed";
   let createdId = 0;
@@ -181,6 +190,11 @@ export async function createExpenseCore(
 
     if (business.length !== 1) {
       throw new Error("Business not found");
+    }
+    const used = await claimOperation(conn, businessId, opKey, user.id);
+    if (used) {
+      createdId = used.recordId ?? 0;
+      throw ALREADY;
     }
 
     let divisionCode = "GP";
@@ -449,6 +463,7 @@ export async function createExpenseCore(
         }
       }
 
+      await recordOperation(conn, businessId, opKey, { type: "EXPENSE", id: createdId, link: `${PAGE}?result=created&id=${createdId}` });
       await conn.commit();
       outcome = "created";
     } else {
@@ -456,8 +471,12 @@ export async function createExpenseCore(
     }
   } catch (error) {
     await conn.rollback().catch(() => {});
-    console.error("Create expense failed:", error);
-    outcome = error instanceof HandoverError ? "cash-notes" : "failed";
+    if (error === ALREADY) {
+      outcome = "created"; // saved by the earlier try of the same approval
+    } else {
+      console.error("Create expense failed:", error);
+      outcome = error instanceof HandoverError ? "cash-notes" : "failed";
+    }
   } finally {
     conn.release();
   }

@@ -7,11 +7,11 @@ import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
 import SubmitButton from "@/components/SubmitButton";
 import {
-  KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canFinalApprove, canReject,
+  KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject,
   type RequestKind, type RequestStatus,
 } from "@/lib/approval-rules";
 import {
-  approveRequestAction, cancelRequestAction, checkRequestAction, rejectRequestAction,
+  approveRequestAction, cancelRequestAction, checkRequestAction, postAgainRequestAction, rejectRequestAction,
 } from "@/lib/approval-request-actions";
 
 type Props = { searchParams: Promise<{ result?: string }> };
@@ -41,6 +41,7 @@ async function Content({ searchParams }: Props) {
   try {
     [rows] = await db.execute<Row[]>(
       `SELECT r.*, DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at,
+              TIMESTAMPDIFF(MINUTE, r.final_at, UTC_TIMESTAMP()) AS since_final,
               q.full_name AS requester, c.full_name AS checker, f.full_name AS finaler
          FROM acct_approval_requests r
          LEFT JOIN acct_app_users q ON q.id = r.requested_by
@@ -54,7 +55,14 @@ async function Content({ searchParams }: Props) {
   }
 
   const view = (r: Row) => ({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) });
-  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r));
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 04): a request left "Approved, being posted" for some minutes (the app
+   * stopped while posting) is shown under "Waiting for you" with a "Post it now" button. Before: there was no such
+   * state; it looked "Approved and posted" with nothing posted.
+   */
+  const stuck = (r: Row) => canPostAgain(user.role, user.id, { ...view(r), minutesSinceApproval: Number(r.since_final ?? 0) });
+  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r)) || stuck(r);
   const toAct = rows.filter(mine);
   const others = rows.filter((r) => !mine(r));
   const msg = MESSAGES[result];
@@ -69,18 +77,27 @@ async function Content({ searchParams }: Props) {
           Asked by {String(r.requester ?? "?")} on {String(r.at)}
           {r.checker ? ` · checked by ${String(r.checker)}` : ""}
           {r.finaler && v.status !== "WAITING_FINAL" ? ` · ${v.status === "REJECTED" ? "rejected" : v.status === "CANCELLED" ? "withdrawn" : "approved"} by ${String(r.finaler)}` : ""}
+          {v.status === "APPROVED" && r.result_note ? ` · ${String(r.result_note)}` : ""}
         </div>
         <div style={{ margin: "6px 0", color: v.status === "APPROVED" ? "#166534" : v.status === "FAILED" || v.status === "REJECTED" ? "#b91c1c" : "#92400e" }}>
           {STATUS_WORDS[v.status]}
           {r.reject_reason ? `: ${String(r.reject_reason)}` : ""}
           {v.status === "FAILED" && r.result_note ? `: ${String(r.result_note)}` : ""}
         </div>
+        {stuck(r) && (
+          <p style={{ color: "#92400e", margin: "4px 0 8px" }}>
+            The app stopped while posting this. Press &ldquo;Post it now&rdquo;: if the entry was already made, it is found and linked, never made twice.
+          </p>
+        )}
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-start" }}>
           {canCheck(user.role, user.id, v) && (
             <form action={checkRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Checked, pass on" /></form>
           )}
           {canFinalApprove(user.role, user.id, v) && (
             <form action={approveRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Approve and post" question="Approve this and post the entry now?" /></form>
+          )}
+          {stuck(r) && (
+            <form action={postAgainRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Post it now" /></form>
           )}
           {canReject(user.role, user.id, v) && (
             <form action={rejectRequestAction} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

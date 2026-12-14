@@ -16,7 +16,14 @@ export const KIND_LABEL: Record<RequestKind, string> = {
 /** Which kinds can be sent for approval and posted by themselves today. */
 export const LIVE_KINDS: ApprovalKind[] = ["EXPENSE", "SUPPLIER_PAYMENT"];
 
-export type RequestStatus = "WAITING_CHECK" | "WAITING_FINAL" | "APPROVED" | "REJECTED" | "CANCELLED" | "FAILED";
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (14 Dec 2026, tracker 1.54, review 04): new state POSTING ("approved, being posted").
+ * Before: a request was marked APPROVED first and posted afterwards; an interruption in between left it "Approved
+ * and posted" with nothing posted. Now: POSTING until the entry is made, then APPROVED with the entry's number (or
+ * FAILED). A request left in POSTING can be posted again safely (its fixed reference stops a second entry).
+ */
+export type RequestStatus = "WAITING_CHECK" | "WAITING_FINAL" | "POSTING" | "APPROVED" | "REJECTED" | "CANCELLED" | "FAILED";
 
 export const limitKey = (kind: ApprovalKind) => `approval_limit_${kind}`;
 
@@ -40,6 +47,21 @@ export function needsApproval(role: string, limit: bigint | null, amount: bigint
   if (role === "GROUP_OWNER") return false;
   if (limit === null) return false;
   return amount > limit;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (14 Dec 2026, tracker 1.54, review 03): the one spending limit for shop spending, used by the screen,
+ * the assistant and approvals alike.
+ * Before: the screen worked the limit out itself, and a shop-spending draft approved from the assistant had no
+ * limit at all. Now: everyone calls this. Cashier: the smaller of the fixed cashier limit and the owner's expense
+ * limit. Manager: no limit (owner, 5 Dec 2026). Accountant and others: the owner's expense limit (none set = none).
+ * Why: one rule, so no screen can be used to get round it.
+ */
+export function shopSpendingLimit(role: string, expenseLimit: bigint | null, cashierFixed: bigint): bigint | null {
+  if (role === "CASHIER") return expenseLimit !== null && expenseLimit < cashierFixed ? expenseLimit : cashierFixed;
+  if (role === "DIVISION_MANAGER") return null;
+  return expenseLimit;
 }
 
 /** Where a new request starts. A cashier's request is checked by the accountant first. */
@@ -75,8 +97,21 @@ export function canCancel(userId: number, r: RequestView): boolean {
 export const STATUS_WORDS: Record<RequestStatus, string> = {
   WAITING_CHECK: "Waiting for the accountant",
   WAITING_FINAL: "Waiting for the division manager or owner",
+  POSTING: "Approved, being posted",
   APPROVED: "Approved and posted",
   REJECTED: "Rejected",
   CANCELLED: "Withdrawn",
   FAILED: "Approved but could not be posted",
 };
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.54, review 04): when "Post it now" may be offered for a request left in POSTING.
+ * Only after a few minutes (a save still running is not interrupted), and only to someone who could approve it.
+ */
+export const STUCK_AFTER_MINUTES = 5;
+export function canPostAgain(role: string, userId: number, r: RequestView & { minutesSinceApproval: number }): boolean {
+  if (r.status !== "POSTING" || r.minutesSinceApproval < STUCK_AFTER_MINUTES) return false;
+  if (r.requestedBy === userId) return false;
+  return role === "GROUP_OWNER" || role === "DIVISION_MANAGER";
+}

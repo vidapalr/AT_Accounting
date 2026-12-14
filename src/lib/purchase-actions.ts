@@ -4,6 +4,7 @@
 import { branchOfLocation, nextPaperNumber } from "@/lib/doc-numbers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
@@ -101,6 +102,13 @@ async function savePurchaseDraft(
     go("invalid", purchaseId);
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 05): an assistant draft saves with its fixed reference (op_key).
+   * Before: approving the same draft again after a timeout made a second purchase. Now: the reference is claimed
+   * with the purchase in one transaction; a second try opens the purchase made the first time. Why: no duplicates.
+   */
+  const opKey = purchaseId === undefined ? opKeyOf(form.get("op_key")) : null;
   const conn = await db.getConnection();
 
   let outcome = "failed";
@@ -120,8 +128,12 @@ async function savePurchaseDraft(
       [businessId]
     );
 
+    const used = business.length === 1 ? await claimOperation(conn, businessId, opKey, user.id) : null;
     if (business.length !== 1) {
       outcome = "business-not-found";
+    } else if (used) {
+      outcome = "created"; // saved by the earlier try of the same assistant draft
+      savedPurchaseId = used.recordId ?? undefined;
     } else {
       let editable = true;
 
@@ -424,6 +436,7 @@ async function savePurchaseDraft(
                 }
               }
 
+              await recordOperation(conn, businessId, opKey, { type: "PURCHASE", id: savedPurchaseId ?? null, no: purchaseNo || null, link: `${PAGE}/${savedPurchaseId}?result=draft-saved` });
               await conn.commit();
               outcome =
                 purchaseId === undefined ? "created" : "updated";
@@ -434,7 +447,7 @@ async function savePurchaseDraft(
       }
     }
 
-    if (outcome !== "created" && outcome !== "updated") {
+    if ((outcome !== "created" && outcome !== "updated") || used) {
       await conn.rollback();
     }
   } catch (error) {

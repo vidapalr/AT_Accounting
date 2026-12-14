@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { canUseBranch } from "@/lib/scope";
 import { QuickExpenseError, recordQuickExpense } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
+import { claimOperation, recordOperation } from "@/lib/operation-keys";
 
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
@@ -18,8 +19,16 @@ export type ShopSpendInput = {
 };
 export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolean };
 
-/** Notes a cash payment from a shop drawer as a proper expense. Throws QuickExpenseError with a plain message. */
-export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { skipDuplicateCheck?: boolean } = {}): Promise<ShopSpendResult> {
+/**
+ * Notes a cash payment from a shop drawer as a proper expense. Throws QuickExpenseError with a plain message.
+ *
+ * Author: Ravi Shanker Vidapalapati
+ * Change (14 Dec 2026, tracker 1.54, review 04/05): `opts.opKey` (approval-12 / ai-draft-40).
+ * Before: an approval or assistant draft saved again after a timeout made a second expense (the one-minute
+ * double-tap check does not cover a later retry, and approvals skip it). Now: the reference is claimed in the same
+ * transaction as the expense; a second try returns the first expense (duplicate: true). Why: no double booking.
+ */
+export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { skipDuplicateCheck?: boolean; opKey?: string | null } = {}): Promise<ShopSpendResult> {
   const businessId = user.legal_business_id;
   const kind = SPENDING_KINDS[input.kind];
   if (!kind) throw new QuickExpenseError("Choose what the money was spent on.");
@@ -37,6 +46,12 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
         );
     if (drawers.length !== 1 || !canUseBranch(user, Number(drawers[0].division_id), drawers[0].branch_id === null ? null : Number(drawers[0].branch_id))) {
       throw new QuickExpenseError(inv ? "That place is not one you work in." : "That cash drawer is not available.");
+    }
+
+    const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id);
+    if (used) {
+      await conn.rollback();
+      return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
     }
 
     // The same person sending the same entry twice within a minute is a double tap, not two payments.
@@ -79,6 +94,7 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
        VALUES (?, ?, 'SHOP_SPENDING_NOTED', 'EXPENSE', ?, ?)`,
       [businessId, user.id, saved.id, JSON.stringify({ amount: input.amount, kind: input.kind })]
     );
+    await recordOperation(conn, businessId, opts.opKey ?? null, { type: "EXPENSE", id: saved.id, no: saved.expenseNo, link: "/accounting/expenses" });
     await conn.commit();
     return { id: saved.id, expenseNo: saved.expenseNo, duplicate: false };
   } catch (error) {

@@ -9,7 +9,7 @@ import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { replayRequest } from "@/lib/approval-requests";
 import {
-  APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canReject, limitKey, rupeesToLimit,
+  APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject, limitKey, rupeesToLimit, STUCK_AFTER_MINUTES,
   type RequestStatus,
 } from "@/lib/approval-rules";
 
@@ -38,7 +38,7 @@ async function move(
   decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
   apply: string,
   values: Array<string | number | null>
-): Promise<{ ok: boolean; row?: Row }> {
+): Promise<{ ok: boolean; row?: Row; changed?: boolean }> {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -50,9 +50,9 @@ async function move(
       await conn.rollback();
       return { ok: false };
     }
-    await conn.execute(apply, [...values, id]);
+    const [upd] = await conn.execute(apply, [...values, id]);
     await conn.commit();
-    return { ok: true, row: r };
+    return { ok: true, row: r, changed: (upd as { affectedRows?: number }).affectedRows === 1 };
   } catch (e) {
     await conn.rollback().catch(() => {});
     console.error("Approval step failed:", e);
@@ -73,29 +73,67 @@ export async function checkRequestAction(form: FormData): Promise<void> {
   redirect(`${PAGE}?result=${res.ok ? "checked" : "not-allowed"}`);
 }
 
-/** Final approval: the entry is posted straight away, as the person who asked. */
+/**
+ * Final approval: the entry is posted straight away, as the person who asked.
+ *
+ * Author: Ravi Shanker Vidapalapati
+ * Change (14 Dec 2026, tracker 1.54, review 04): approve -> POSTING -> APPROVED (or FAILED).
+ * Before: the request was saved as APPROVED first and posted afterwards, so an interruption in between left it
+ * "Approved and posted" with nothing in the books, and no way to tell. Now: it waits in POSTING ("Approved, being
+ * posted") until the entry is made; one left there offers "Post it now", which is safe to press because the post
+ * uses the request's fixed reference (a second try finds the first entry instead of making another).
+ */
 export async function approveRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
   const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r),
-    `UPDATE acct_approval_requests SET status = 'APPROVED', final_by = ?, final_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id]);
+    `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`, [user.id]);
   if (!res.ok || !res.row) {
     revalidatePath(PAGE);
     redirect(`${PAGE}?result=not-allowed`);
   }
-  const row = res.row;
+  await audit(user.legal_business_id, user.id, "APPROVAL_APPROVED", id, { kind: res.row.kind });
+  const posted = await postRequest(id, res.row, user);
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=${posted ? "approved" : "failed"}`);
+}
+
+/** Runs the post of a request already in POSTING and records the result. */
+async function postRequest(id: number, row: Row, user: { id: number; legal_business_id: number; full_name: string }): Promise<boolean> {
   let payload: Record<string, string> = {};
-  try { payload = JSON.parse(String(row.payload_json)); } catch { /* handled below */ }
-  const posted = await replayRequest(db, String(row.kind), payload, Number(row.requested_by), user.full_name);
+  try { payload = JSON.parse(String(row.payload_json)); } catch { /* the replay reports it */ }
+  const posted = await replayRequest(db, String(row.kind), payload, Number(row.requested_by), user.full_name, id);
   if (posted.ok) {
-    await db.execute(`UPDATE acct_approval_requests SET result_id = ?, result_note = ? WHERE id = ?`, [posted.id, posted.note, id]);
-    await audit(user.legal_business_id, user.id, "APPROVAL_APPROVED", id, { kind: row.kind, resultId: posted.id });
+    await db.execute(`UPDATE acct_approval_requests SET status = 'APPROVED', result_id = ?, result_note = ? WHERE id = ? AND status = 'POSTING'`, [posted.id, posted.note.slice(0, 300), id]);
+    await audit(user.legal_business_id, user.id, "APPROVAL_POSTED", id, { kind: row.kind, resultId: posted.id, note: posted.note });
   } else {
-    await db.execute(`UPDATE acct_approval_requests SET status = 'FAILED', result_note = ? WHERE id = ?`, [posted.note.slice(0, 300), id]);
+    await db.execute(`UPDATE acct_approval_requests SET status = 'FAILED', result_note = ? WHERE id = ? AND status = 'POSTING'`, [posted.note.slice(0, 300), id]);
     await audit(user.legal_business_id, user.id, "APPROVAL_POST_FAILED", id, { note: posted.note });
   }
+  return posted.ok;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.54, review 04): "Post it now" for a request left in POSTING (the app stopped
+ * while posting). The row is claimed again (final_at moves on) so two presses cannot both run, then posted with
+ * the same fixed reference: if the first try did make the entry, it is found and linked, not made again.
+ */
+export async function postAgainRequestAction(form: FormData): Promise<void> {
+  const user = await requireAccess("approval_requests");
+  const id = idOf(form);
+  const res = await move(id, user.legal_business_id, user,
+    (r) => canPostAgain(user.role, user.id, { ...r, minutesSinceApproval: STUCK_AFTER_MINUTES }),
+    `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again'
+      WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`, []);
+  if (!res.ok || !res.row || !res.changed) {
+    revalidatePath(PAGE);
+    redirect(`${PAGE}?result=not-allowed`);
+  }
+  await audit(user.legal_business_id, user.id, "APPROVAL_POST_AGAIN", id, { kind: res.row.kind });
+  const posted = await postRequest(id, res.row, user);
   revalidatePath(PAGE);
-  redirect(`${PAGE}?result=${posted.ok ? "approved" : "failed"}`);
+  redirect(`${PAGE}?result=${posted ? "approved" : "failed"}`);
 }
 
 export async function rejectRequestAction(form: FormData): Promise<void> {

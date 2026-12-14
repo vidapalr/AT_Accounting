@@ -7,6 +7,7 @@ import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 
@@ -24,6 +25,9 @@ function paise(value: string): bigint {
 const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
 
 /** Give an advance to a staff member, paid from a cash drawer or bank. */
+/** The same assistant draft was already given (its reference is used): open what was given. */
+class AlreadyGiven extends Error { constructor(readonly link: string) { super("already-given"); } }
+
 export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
   const businessId = user.legal_business_id;
@@ -46,10 +50,19 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"];
   if (!allowed.includes(how)) fail(kind === "CASH" ? "A cash drawer pays in cash" : "A bank pays by UPI, bank transfer or cheque");
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 05): an assistant draft saves with its fixed reference (op_key).
+   * Before: approving the same draft again after a timeout gave a second advance. Now: the reference is claimed with
+   * the advance in one transaction; a second try shows the advance given the first time. Why: no money paid twice.
+   */
+  const opKey = opKeyOf(form.get("op_key"));
   const conn: PoolConnection = await db.getConnection();
   let target = `${PAGE}?error=${encodeURIComponent("The advance could not be saved. Nothing was changed.")}`;
   try {
     await conn.beginTransaction();
+    const used = await claimOperation(conn, businessId, opKey, user.id);
+    if (used) throw new AlreadyGiven(used.link ?? `${PAGE}?saved=${encodeURIComponent("Already given earlier from this draft. Nothing was given twice.")}`);
     const [emps] = await conn.execute<Row[]>(
       `SELECT id, full_name FROM acct_employees WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,
       [businessId, employeeId]
@@ -98,12 +111,14 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
         [ins.insertId, businessId, requestId, employeeId]
       ).catch(() => undefined);
     }
-    await conn.commit();
     target = `${PAGE}?saved=${encodeURIComponent(`${no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} given to ${emps[0].full_name}.`)}`;
+    await recordOperation(conn, businessId, opKey, { type: "STAFF_ADVANCE", id: ins.insertId, no, link: target });
+    await conn.commit();
   } catch (error) {
     await conn.rollback().catch(() => {});
     if (isRedirect(error)) throw error;
-    if (error instanceof Stop) target = `${PAGE}?error=${encodeURIComponent(error.message)}`;
+    if (error instanceof AlreadyGiven) target = error.link;
+    else if (error instanceof Stop) target = `${PAGE}?error=${encodeURIComponent(error.message)}`;
     else console.error("Staff advance failed:", error);
   } finally {
     conn.release();

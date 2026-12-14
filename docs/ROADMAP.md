@@ -658,6 +658,15 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Approvals and assistant (14 Dec 2026; migration 135; tracker 1.54, review findings 03, 04, 05, 08)
+
+Author: Ravi Shanker Vidapalapati.
+- 135 `acct_operation_keys` + `src/lib/operation-keys.ts`: one fixed reference per approval (`approval-<id>`) and assistant draft (`ai-draft-<id>`), claimed in the same transaction as the record it makes (shop spending, expense, supplier payment, purchase, purchase order, staff advance). A second try finds it and opens the first record. The assistant's sale uses a UUID made from the same reference as its submit token. Before 135 is run: no protection, as before.
+- 03: `shopSpendingLimit()` (approval-rules) and `src/lib/shop-spending-approval.ts` are the one limit for the Shop spending screen and the assistant; above it the assistant's draft goes to Approvals. A limit that cannot be read stops with a message (was: no limit).
+- 04: approve sets POSTING ("Approved, being posted"), then APPROVED with the entry number or FAILED. A request left in POSTING for 5 minutes shows "Post it now" (owner or manager, not the asker), safe because of the reference.
+- 08: shop spending sent for approval keeps the cash notes counted; they are saved with the expense when approved.
+- Tests: `operation-keys.test.mjs`, `approval-rules.test.mjs` (shared limit, post again). Browser-tested: approve, interrupted post then "Post it now" (no second expense), assistant draft approved twice (saved once).
+
 ## Money first, part 2: follow-up review D1 (13 Dec 2026; no migration; tracker 1.53)
 
 - D1-01 supplier payment batches: the confirmed parts and "any part still a draft" (`batch_open`) come from one SQL statement, so both are read at the same moment; a part confirmed between two reads can no longer post a batch with only part of its amount.

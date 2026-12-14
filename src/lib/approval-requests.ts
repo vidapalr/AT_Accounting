@@ -7,6 +7,7 @@ import { createExpenseCore, ExpenseOutcome } from "@/lib/expense-create";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { saveShopSpending } from "@/lib/shop-spending-core";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
+import { approvalKey } from "@/lib/operation-keys";
 
 type Row = RowDataPacket & Record<string, unknown>;
 
@@ -42,14 +43,24 @@ const SUPPLIER_PROBLEMS: Record<string, string> = {
   failed: "The payment could not be saved.",
 };
 
-/** Posts an approved request by running the normal save code as the person who asked. */
+/**
+ * Posts an approved request by running the normal save code as the person who asked.
+ *
+ * Author: Ravi Shanker Vidapalapati
+ * Change (14 Dec 2026, tracker 1.54, review 04 and 08): takes the request id and saves with the request's fixed
+ * reference (approval-<id>), and shop spending keeps the cash notes counted.
+ * Before: no reference, so posting a request again after an interruption made a second entry; the notes were lost.
+ * Now: a second post of the same request finds the first entry and answers with it. Why: safe "Post it now".
+ */
 export async function replayRequest(
   db: Pool,
   kind: string,
   payload: Record<string, string>,
   requesterId: number,
-  approverName: string
+  approverName: string,
+  requestId: number
 ): Promise<ReplayResult> {
+  const opKey = approvalKey(requestId);
   if (kind !== "EXPENSE" && kind !== "SUPPLIER_PAYMENT" && kind !== "SHOP_SPENDING") {
     return { ok: false, id: null, note: "This kind cannot be posted by approval yet." };
   }
@@ -74,10 +85,13 @@ export async function replayRequest(
     try {
       const saved = await saveShopSpending(
         user,
-        { kind: String(payload.kind ?? ""), note: String(payload.note ?? "").slice(0, 200 - tag.length) + tag, payee: String(payload.payee ?? ""), amount: String(payload.amount ?? ""), drawerId: Number(payload.drawer) },
-        { skipDuplicateCheck: true }
+        {
+          kind: String(payload.kind ?? ""), note: String(payload.note ?? "").slice(0, 200 - tag.length) + tag, payee: String(payload.payee ?? ""),
+          amount: String(payload.amount ?? ""), drawerId: Number(payload.drawer), cashNotes: String(payload.cash_notes ?? ""),
+        },
+        { skipDuplicateCheck: true, opKey }
       );
-      return { ok: true, id: saved.id, note: `Posted as ${saved.expenseNo}.` };
+      return { ok: true, id: saved.id, note: saved.duplicate ? `Already posted${saved.expenseNo ? ` as ${saved.expenseNo}` : ""}; nothing was added twice.` : `Posted as ${saved.expenseNo}.` };
     } catch (e) {
       if (e instanceof QuickExpenseError) return { ok: false, id: null, note: e.message };
       console.error("Approved shop spending failed:", e);
@@ -90,6 +104,7 @@ export async function replayRequest(
   const tag = `Approved by ${approverName}`;
   const base = String(payload.remarks ?? "").trim().slice(0, 500 - tag.length - 3);
   form.set("remarks", base ? `${base} · ${tag}` : tag);
+  form.set("op_key", opKey);
   const activeDivisionId = Number(payload.__activeDivision) || undefined;
 
   const problems = kind === "EXPENSE" ? EXPENSE_PROBLEMS : SUPPLIER_PROBLEMS;

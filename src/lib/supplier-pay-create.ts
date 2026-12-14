@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { billCreditSql } from "@/lib/supplier-ledger";
 import {
@@ -110,6 +111,14 @@ export async function paySupplierCore(
     typed.push({ id: billId!, amount: p! });
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54, review 04): an approved request posts with its fixed reference (op_key).
+   * Before: posting an approval again (after an interruption) made a second supplier payment. Now: the reference is
+   * claimed with the payment in one transaction; a second try opens the batch made the first time.
+   */
+  const opKey = opKeyOf(form.get("op_key"));
+  const ALREADY = Symbol("already-saved");
   const conn = await db.getConnection();
   let outcome = "failed";
   let batchNo = "";
@@ -117,6 +126,11 @@ export async function paySupplierCore(
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    const used = await claimOperation(conn, businessId, opKey, user.id);
+    if (used) {
+      batchNo = used.recordNo ?? "";
+      throw ALREADY;
+    }
 
     const [headers] = await conn.execute<RowDataPacket[]>(
       `SELECT h.id,
@@ -269,6 +283,7 @@ export async function paySupplierCore(
             batch_no: batchNo, amount: toMoney(amount!), bills: parts.length, payment_source: source,
           })]
         );
+        await recordOperation(conn, businessId, opKey, { type: "SUPPLIER_PAYMENT", id: null, no: batchNo, link: `${BASE}/${batchNo}?result=created` });
         await conn.commit();
         outcome = "created";
       }
@@ -276,8 +291,12 @@ export async function paySupplierCore(
     if (outcome !== "created") await conn.rollback();
   } catch (error) {
     await conn.rollback().catch(() => {});
-    console.error("Supplier payment failed", error);
-    outcome = error instanceof HandoverError ? "cash-notes" : "failed";
+    if (error === ALREADY) {
+      outcome = "created"; // saved by the earlier try of the same approval
+    } else {
+      console.error("Supplier payment failed", error);
+      outcome = error instanceof HandoverError ? "cash-notes" : "failed";
+    }
   } finally {
     conn.release();
   }
