@@ -25,6 +25,8 @@ import { customerBalance } from "@/lib/customer-balance";
 import { balanceBreakdown } from "@/lib/customer-balance-math";
 import { isMissingTable } from "@/lib/db-errors";
 import { getBrand } from "@/lib/brand";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -160,7 +162,7 @@ async function CustomerPage({ params, searchParams }: Props) {
       WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY bank_name, id`, [businessId]);
   [cashRows] = await db.execute<RowDataPacket[]>(
     `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE'${scopeSql(user, "division_id", "branch_id").sql} ORDER BY cash_name, id`, [businessId, ...scopeSql(user, "division_id", "branch_id").params]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayInIndia();
   const msg = result ? MESSAGES[result] : undefined;
   const timeline = await loadCustomerTimeline(db, businessId, customerId, c.phone ? String(c.phone) : null, mine);
 

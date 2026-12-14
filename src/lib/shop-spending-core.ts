@@ -48,14 +48,22 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       throw new QuickExpenseError(inv ? "That place is not one you work in." : "That cash drawer is not available.");
     }
 
-    const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id);
+    let unguarded = !opts.opKey;
+    const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id, () => { unguarded = true; });
     if (used) {
       await conn.rollback();
       return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
     }
 
-    // The same person sending the same entry twice within a minute is a double tap, not two payments.
-    if (!opts.skipDuplicateCheck) {
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (14 Dec 2026, tracker 1.55, review finding 07): the double-tap guard.
+     * Before: the same person, amount and words within a minute counted as a double tap, so two real ₹250 auto
+     * fares a minute apart were saved as one. Now: a form carries a one-time reference (opKey, claimed above), so a
+     * double tap is caught by the reference and two real entries both save. The time rule stays only when there is
+     * no reference (an old form) or the reference table is not there yet (135 not run).
+     */
+    if (!opts.skipDuplicateCheck && unguarded) {
       const [dup] = await conn.execute<RowDataPacket[]>(
         `SELECT id FROM acct_expenses
          WHERE legal_business_id = ? AND created_by = ? AND amount = ? AND description = ?

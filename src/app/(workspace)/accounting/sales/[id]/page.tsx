@@ -43,6 +43,8 @@ import { scopeSql } from "@/lib/scope";
 import CashCounter from "@/components/accounting/CashCounter";
 import { changeBanks } from "@/lib/cash-handover-data";
 import { explainWhatsAppError } from "@/lib/bot/wa-errors";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -359,7 +361,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
       ORDER BY cash_name, id`,
     [businessId, ...scopeSql(user, "division_id", "branch_id").params]
   );
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayInIndia();
   const creditAvailable = invoice.customer_id && outstanding > 0
     ? Number(await customerCreditPaise(db, businessId, Number(invoice.customer_id))) / 100
     : 0;

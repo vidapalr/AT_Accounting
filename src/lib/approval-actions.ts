@@ -14,6 +14,8 @@ import { normalizePhone } from "@/lib/customer-phone";
 import { ensureHoldingLocation, moveItemStock, qtyText } from "@/lib/approval-stock";
 import { applyStockDamage, UserError } from "@/lib/stock-damage";
 import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 const PAGE = "/accounting/approval-items";
 
@@ -23,7 +25,7 @@ const money = (paise: bigint) =>
   `${paise / 100n}.${String(paise % 100n).padStart(2, "0")}`;
 const validDate = (v: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => todayInIndia();
 
 function go(path: string, kind: "saved" | "error", message: string): never {
   redirect(`${path}${path.includes("?") ? "&" : "?"}${kind}=${encodeURIComponent(message.slice(0, 220))}`);

@@ -38,6 +38,23 @@ export type Issue = {
   checkResult: string | null;
 };
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.55, review finding 12): a short stamp of a problem as a person saw it.
+ * The page sends it with every form; the save compares it with the row it has locked. Before: the last of two
+ * people saving won and quietly overwrote the other. Now: the second save is refused with "someone else changed
+ * this", and nothing is overwritten. Pure (no database); the same text always gives the same stamp.
+ */
+export function issueStamp(i: Issue): string {
+  const text = JSON.stringify([i.status, i.whatHappened, i.fixedNow, i.whyHappened, i.actionPlan, i.actionOwnerId, i.actionDue, i.actionDoneOn, i.checkResult]);
+  let h = 0x811c9dc5;
+  for (let k = 0; k < text.length; k++) {
+    h ^= text.charCodeAt(k);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 const filled = (s: string | null | undefined, min = 5) => (s ?? "").trim().length >= min;
 
 /** What is still missing before the next step, in plain words (empty = nothing). */

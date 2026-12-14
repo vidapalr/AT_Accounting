@@ -658,6 +658,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Day-to-day fixes and release checks (14 Dec 2026; no new migration; tracker 1.55 and part of 1.56)
+
+Author: Ravi Shanker Vidapalapati.
+- 07 shop spending: each drawn form carries a one-time `submit_token` (reference `form-<uuid>` in acct_operation_keys); a double tap is saved once, two real equal entries both save. The one-minute rule stays only without a reference or before 135.
+- 09 "today" is India's date in returns, refunds, supplier returns, customer credit, approvals, free stock, stock report actions and the sale, customer and participation pages (was UTC, a day behind before 5:30 am).
+- 12 Quality problems: every change runs in one transaction with the row held (FOR UPDATE), a page stamp (`issueStamp`) refuses a save after someone else's change, and the history line is written in the same transaction.
+- 10/11: `capRows` + `ListCapNotice`: Deals (400), Running low (300) and unmatched bank statement lines (300) read one row more and say when the list is cut. Deals: only a missing table means "not set up".
+- Staff advance against an approved request: the request must be marked given in the same transaction, or nothing is saved (was: failure ignored, could be given twice).
+- 1.56 checks: the GitHub check runs only numbered migrations and now also builds the app; `tests/migrations-folder.test.mjs` keeps unnumbered files out of migrations/ (three old set-up scripts went back to scripts/ with a DO NOT RUN note; they are in the base schema). nodemailer 10.6.7 (fixes GHSA-2rr7-3r8j-j22f and GHSA-7j7x-qp4q-rwj3).
+
 ## Approvals and assistant (14 Dec 2026; migration 135; tracker 1.54, review findings 03, 04, 05, 08)
 
 Author: Ravi Shanker Vidapalapati.

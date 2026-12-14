@@ -8,6 +8,7 @@ import { QuickExpenseError } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 import { saveShopSpending, todayIst, type ShopSpendInput } from "@/lib/shop-spending-core";
 import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
+import { formKey } from "@/lib/operation-keys";
 import { paidFromAllowed, parsePaidFrom, shopMoneySources } from "@/lib/shop-money";
 
 const PAGE = "/accounting/shop-spending";
@@ -74,7 +75,9 @@ export async function recordShopSpendingAction(formData: FormData) {
   if (needs) go("saved", "That is above your limit, so it was not noted yet. It has been sent for approval. Follow it on the Approvals page.");
 
   try {
-    const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId, cashNotes: investor ? "" : text("cash_notes"), investor });
+    // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 07): the form's one-time token
+    // is the double-tap guard (was: same words and amount within a minute).
+    const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId, cashNotes: investor ? "" : text("cash_notes"), investor }, { opKey: formKey(text("submit_token")) });
     revalidatePath(PAGE);
     revalidatePath("/accounting/cash-closing");
     if (saved.duplicate) go("saved", "Already noted. Nothing was added twice.");

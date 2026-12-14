@@ -7,6 +7,10 @@ import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { canUseBranch, locationInScope, type ScopedUser } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review finding 09): "today" for returns and
+// refunds is India's date. Before: UTC's date, so between midnight and 5:30 am a same-day return or refund was
+// refused as "in the future". Now: todayInIndia() in all five checks.
+import { todayInIndia } from "@/lib/format";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -157,7 +161,7 @@ export async function createSalesReturnAction(formData: FormData) {
       const sale = sales[0];
       if (!sale || sale.status !== "POSTED" || !canUseBranch(user, Number(sale.division_id), sale.branch_id === null ? null : Number(sale.branch_id))) throw new UserError("That invoice is not available for returns.");
       if (date < String(sale.invoice_date)) throw new UserError("A return cannot be dated before the invoice.");
-      if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A return cannot be dated in the future.");
+      if (date > todayInIndia()) throw new UserError("A return cannot be dated in the future.");
 
       const [lines] = await conn.execute<Row[]>(
         `SELECT l.id, l.variant_id, l.quantity, l.unit_price, l.line_total,
@@ -353,7 +357,7 @@ export async function editSalesReturnAction(formData: FormData) {
       const ret = rets[0];
       if (!ret || !canUseBranch(user, Number(ret.division_id), ret.sale_branch_id === null ? null : Number(ret.sale_branch_id))) throw new UserError("That return was not found.");
       if (date < String(ret.invoice_date)) throw new UserError("A return cannot be dated before the invoice.");
-      if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A return cannot be dated in the future.");
+      if (date > todayInIndia()) throw new UserError("A return cannot be dated in the future.");
 
       const [oldLines] = await conn.execute<Row[]>(
         `SELECT id, sale_line_id, variant_id, quantity, unit_cost, total_cost, item_condition
@@ -535,7 +539,7 @@ export async function recordRefundAction(formData: FormData) {
       );
       const ret = { return_date: String(rows[0]?.return_date ?? ""), division_id: credit.divisionId };
       if (date < String(ret.return_date)) throw new UserError("A refund cannot be dated before the return.");
-      if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A refund cannot be dated in the future.");
+      if (date > todayInIndia()) throw new UserError("A refund cannot be dated in the future.");
 
       const outstanding = credit.availablePaise;
       if (amount > outstanding) {
@@ -609,7 +613,7 @@ export async function editRefundAction(formData: FormData) {
       const credit = await lockReturnCredit(conn, businessId, Number(refund.return_id));
       if (!credit || !canUseBranch(user, credit.divisionId, credit.branchId)) throw new UserError("That refund was not found.");
       if (date < String(refund.return_date)) throw new UserError("A refund cannot be dated before the return.");
-      if (date > new Date().toISOString().slice(0, 10)) throw new UserError("A refund cannot be dated in the future.");
+      if (date > todayInIndia()) throw new UserError("A refund cannot be dated in the future.");
 
       const old = BigInt(String(refund.paise));
       const room = credit.availablePaise + old;
@@ -670,7 +674,7 @@ export async function recordStockDamageAction(formData: FormData) {
 
   if (!Number.isInteger(locationId) || locationId <= 0) fail("Choose a location.");
   if (!Number.isInteger(variantId) || variantId <= 0) fail("Choose a product.");
-  if (!validDate(date) || date > new Date().toISOString().slice(0, 10)) fail("Enter a valid date, not in the future.");
+  if (!validDate(date) || date > todayInIndia()) fail("Enter a valid date, not in the future.");
   if (!["DAMAGED", "LOST", "OTHER"].includes(reason)) fail("Choose a reason.");
 
   let ok = false;

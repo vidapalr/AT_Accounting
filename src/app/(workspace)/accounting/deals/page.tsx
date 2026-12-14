@@ -8,6 +8,9 @@ import { addDealAction, moveDealAction, editDealAction } from "@/lib/deal-action
 import { OPEN_STAGES, STAGE_LABEL, neighbour, stageTotals, winRate, type Stage } from "@/lib/deals-math";
 import { prettyPhone } from "@/lib/customer-phone";
 import styles from "../accounting.module.css";
+import { capRows } from "@/lib/list-cap";
+import { ListCapNotice } from "@/components/ui";
+import { isMissingTable } from "@/lib/db-errors";
 
 type Props = { searchParams: Promise<{ saved?: string; error?: string }> };
 
@@ -34,8 +37,16 @@ async function Content({ searchParams }: Props) {
          FROM acct_deals
         WHERE legal_business_id = ? AND (stage IN ('ENQUIRY','QUOTED','NEGOTIATING') OR closed_on >= (CURDATE() - INTERVAL 90 DAY))
           ${customerScopeSql(user, "customer_id", "created_by").sql}
-        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 400`, [user.legal_business_id, ...customerScopeSql(user, "customer_id", "created_by").params]);
-  } catch { notReady = true; }
+        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 401`, [user.legal_business_id, ...customerScopeSql(user, "customer_id", "created_by").params]);
+  } catch (e) {
+    // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55): only "table not there yet" means not set up;
+    // any other failure is shown (was: every failure read as "not set up", hiding real problems).
+    if (!isMissingTable(e)) throw e;
+    notReady = true;
+  }
+  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 10): one row more is read than shown; when it exists the page says the list is cut (was: stopped at 400 with no word).
+  const cut = capRows(deals, 400);
+  deals = cut.rows;
 
   const totals = stageTotals(deals.map(d => ({ stage: String(d.stage), valuePaise: BigInt(Math.round(Number(d.vp))) })));
   const open = deals.filter(d => (OPEN_STAGES as readonly string[]).includes(String(d.stage)));
@@ -71,6 +82,7 @@ async function Content({ searchParams }: Props) {
             </form>
           </details>
 
+          <ListCapNotice more={cut.more} shown={400} how="Closed deals older than 90 days drop off; close or mark lost the deals that are finished." />
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 14, alignItems: "start" }}>
             {OPEN_STAGES.map(stage => (
               <section key={stage} style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: 10 }}>

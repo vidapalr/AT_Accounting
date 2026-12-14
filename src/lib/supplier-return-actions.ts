@@ -13,6 +13,8 @@ import { nextCode } from "@/lib/codes";
 import { UserError } from "@/lib/stock-damage";
 import { BatchError, batchesReady, moveRemove } from "@/lib/batches";
 import { parsePaise, parseQtyMilli } from "@/lib/returns-math";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 const PAGE = "/accounting/supplier-returns";
 
@@ -24,7 +26,7 @@ const qtyText = (milli: bigint) =>
   `${milli / 1000n}.${String(milli % 1000n).padStart(3, "0")}`;
 const validDate = (v: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => todayInIndia();
 
 function go(path: string, kind: "saved" | "error", message: string): never {
   redirect(`${path}${path.includes("?") ? "&" : "?"}${kind}=${encodeURIComponent(message.slice(0, 220))}`);

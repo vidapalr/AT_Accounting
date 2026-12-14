@@ -10,7 +10,7 @@ import { canUseBranch, canUseDivision, scopeOf } from "@/lib/scope";
 import { todayInIndia } from "@/lib/format";
 import { box, field, muted, bigButton } from "@/lib/ui/styles";
 import { Badge, Field, Notice, PageHeader, Section } from "@/components/ui";
-import { isOverdue, KINDS, missingForPlan, STATUS, type Kind, type Status } from "@/lib/quality";
+import { isOverdue, KINDS, missingForPlan, STATUS, type Kind, type Status, issueStamp } from "@/lib/quality";
 import { cancelIssueAction, checkIssueAction, markActionDoneAction, saveStepsAction } from "@/lib/quality-actions";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -57,13 +57,16 @@ async function Content({ params, searchParams }: Props) {
       WHERE a.legal_business_id = ? AND a.role <> 'INVESTOR' AND u.status = 'ACTIVE' ORDER BY u.full_name`,
     [businessId]
   );
-  const missing = missingForPlan({
+  const issue = {
     status, whatHappened: String(r.what_happened), fixedNow: r.fixed_now as string | null, whyHappened: r.why_happened as string | null,
     actionPlan: r.action_plan as string | null, actionOwnerId: r.action_owner_id === null ? null : Number(r.action_owner_id),
     actionDue: r.due as string | null, actionDoneOn: r.done_on as string | null, checkResult: r.check_result as string | null,
-  });
+  };
+  const missing = missingForPlan(issue);
   const late = isOverdue({ status, actionDue: r.due as string | null }, today);
-  const hidden = <input type="hidden" name="issue_id" value={id} />;
+  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 12): every form also sends the
+  // stamp of what was on screen, so a save after someone else's change is refused instead of overwriting it.
+  const hidden = <><input type="hidden" name="issue_id" value={id} /><input type="hidden" name="seen" value={issueStamp(issue)} /></>;
 
   return (
     <main style={{ maxWidth: 820 }}>

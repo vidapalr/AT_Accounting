@@ -6,6 +6,8 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { setLowStockLevelAction } from "@/lib/stock-count-actions";
 import { cell, box, field } from "@/lib/ui/styles";
+import { capRows } from "@/lib/list-cap";
+import { ListCapNotice } from "@/components/ui";
 
 type Props = { searchParams: Promise<{ q?: string; saved?: string; error?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -21,7 +23,8 @@ async function LowStockContent({ searchParams }: Props) {
 
   // Per place, items at or below the minimum they should keep (only this person's places).
   const placeScope = scopeSql(user, "w.division_id", "w.branch_id");
-  const [low] = await db.execute<Row[]>(
+  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 11): one row more is read than shown; when it exists the page says the list is cut (was: stopped at 300 with no word).
+  const [lowAll] = await db.execute<Row[]>(
     `SELECT v.id, v.sku, v.size_label, v.color_name, v.low_stock_level, p.product_name,
             w.location_name, COALESCE(s.qty, 0) AS qty
        FROM acct_product_variants v
@@ -36,9 +39,10 @@ async function LowStockContent({ searchParams }: Props) {
         AND v.low_stock_level IS NOT NULL AND v.low_stock_level > 0
         AND COALESCE(s.qty, 0) <= v.low_stock_level${placeScope.sql}
       ORDER BY (COALESCE(s.qty, 0) <= 0) DESC, p.product_name, v.sku, w.location_name
-      LIMIT 300`,
+      LIMIT 301`,
     [businessId, businessId, ...placeScope.params]
   );
+  const { rows: low, more: lowMore } = capRows(lowAll, 300);
 
   const like = `%${search}%`;
   const [setup] = await db.execute<Row[]>(
@@ -66,7 +70,8 @@ async function LowStockContent({ searchParams }: Props) {
       {query.error && <p style={{ color: "#b91c1c" }}>{query.error.slice(0, 300)}</p>}
 
       <section style={box}>
-        <h2>Reorder list ({low.length})</h2>
+        <h2>Reorder list ({low.length}{lowMore ? "+" : ""})</h2>
+        <ListCapNotice more={lowMore} shown={300} how="Items with none left come first. Order those, or set realistic minimums, and the list gets shorter." />
         <table style={{ borderCollapse: "collapse", width: "100%" }}>
           <thead><tr><th style={cell}>Item</th><th style={cell}>Place</th><th style={cell}>Left</th><th style={cell}>Minimum</th></tr></thead>
           <tbody>

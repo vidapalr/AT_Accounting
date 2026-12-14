@@ -11,6 +11,7 @@ import { requireAccess } from "@/lib/auth";
 import { CASHIER_SPENDING_LIMIT } from "@/lib/access";
 import { recordShopSpendingAction } from "@/lib/shop-spending-actions";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
+import { randomUUID } from "node:crypto";
 import SubmitButton from "@/components/SubmitButton";
 import { box } from "@/lib/ui/styles";
 
@@ -88,6 +89,8 @@ async function SpendingContent({ searchParams }: Props) {
       {query.error && <p style={{ color: "#b91c1c", fontSize: 17 }}>{query.error.slice(0, 300)}</p>}
 
       <form action={recordShopSpendingAction} style={{ ...box, display: "grid", gap: 14 }}>
+        {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review 07): one-time token per drawn form; a double tap sends the same token and is saved once. */}
+        <input type="hidden" name="submit_token" value={randomUUID()} />
         <label>How much (₹)
           <input name="amount" inputMode="decimal" required placeholder="250" style={field} />
         </label>

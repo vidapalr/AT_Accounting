@@ -6,6 +6,8 @@ import { requireGroupOwner } from "@/lib/auth";
 import { loadBookLines } from "@/lib/bank-statement-data";
 import { importStatementAction, ignoreLineAction, rematchAction } from "@/lib/bank-statement-actions";
 import { cellTopCompact as cell, box } from "@/lib/ui/styles";
+import { capRows } from "@/lib/list-cap";
+import { ListCapNotice } from "@/components/ui";
 
 type Props = { searchParams: Promise<{ bank?: string; saved?: string; error?: string }> };
 
@@ -25,6 +27,7 @@ async function Content({ searchParams }: Props) {
 
   let ready = true;
   let unmatched: RowDataPacket[] = [], ignored: RowDataPacket[] = [];
+  let unmatchedMore = false;
   let matchedCount = 0;
   let booksOnly: Awaited<ReturnType<typeof loadBookLines>> = [];
   let compare: { bank: number; books: number; date: string } | null = null;
@@ -33,8 +36,11 @@ async function Content({ searchParams }: Props) {
     try {
       const [u] = await db.execute<RowDataPacket[]>(
         `SELECT id, DATE_FORMAT(line_date, '%d-%m-%Y') AS d, description, money_out, money_in FROM acct_bank_statement_lines
-          WHERE legal_business_id = ? AND bank_account_id = ? AND status = 'UNMATCHED' ORDER BY line_date, id LIMIT 300`, [businessId, bankId]);
-      unmatched = u;
+          WHERE legal_business_id = ? AND bank_account_id = ? AND status = 'UNMATCHED' ORDER BY line_date, id LIMIT 301`, [businessId, bankId]);
+      // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 10/11): one row more is read than shown; when it exists the page says the list is cut (was: stopped at 300 with no word).
+      const cut = capRows(u, 300);
+      unmatched = cut.rows;
+      unmatchedMore = cut.more;
       const [ig] = await db.execute<RowDataPacket[]>(
         `SELECT id, DATE_FORMAT(line_date, '%d-%m-%Y') AS d, description, money_out, money_in, note FROM acct_bank_statement_lines
           WHERE legal_business_id = ? AND bank_account_id = ? AND status = 'IGNORED' ORDER BY line_date DESC, id DESC LIMIT 100`, [businessId, bankId]);
@@ -126,6 +132,7 @@ async function Content({ searchParams }: Props) {
           <section style={box}>
             <h2>In the bank, not in your books</h2>
             <p style={{ color: "#64748b" }}>Money moved at the bank but nothing in your books matches: a missing entry, a wrong amount or a wrong account. Find it, fix it, then press Match again.</p>
+            <ListCapNotice more={unmatchedMore} shown={300} how="The oldest are shown first; match or set aside these, then the next ones appear." />
             {unmatched.length === 0 ? <p style={{ color: "#166534" }}>Nothing. Every bank line is in your books.</p> : (
               <div style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>

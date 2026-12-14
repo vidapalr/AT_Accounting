@@ -122,3 +122,12 @@ export function StatTile({ label, value, note }: { label: string; value: ReactNo
     </div>
   );
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.55, review 10/11): says that a list shows only its first rows (see capRows).
+ */
+export function ListCapNotice({ more, shown, how }: { more: boolean; shown: number; how: string }) {
+  if (!more) return null;
+  return <Notice tone="warn">Only the first {shown.toLocaleString("en-IN")} are shown here; there are more. {how}</Notice>;
+}

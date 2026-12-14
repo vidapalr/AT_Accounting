@@ -13,11 +13,17 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { isMissingTable } from "./db-errors.ts";
 
-/** Only references the app itself makes are accepted (a form cannot pick another company's or a made-up one). */
-const OP_KEY = /^(approval|ai-draft)-[1-9]\d{0,11}$/;
+/**
+ * Only references the app itself makes are accepted (a form cannot pick another company's or a made-up one).
+ * Change (14 Dec 2026, tracker 1.55, review 07), Author: Ravi Shanker Vidapalapati: also `form-<uuid>`, the
+ * one-time token a form is drawn with, so a double tap is told apart from two real entries by the form, not by time.
+ */
+const OP_KEY = /^((approval|ai-draft)-[1-9]\d{0,11}|form-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export const approvalKey = (requestId: number) => `approval-${requestId}`;
 export const aiDraftKey = (draftId: number) => `ai-draft-${draftId}`;
+/** The reference of one drawn form (its hidden submit_token), or null when the token is missing or not a UUID. */
+export const formKey = (token: unknown) => opKeyOf(`form-${String(token ?? "").trim().toLowerCase()}`);
 
 /** A reference from a form field, or null when there is none or it is not one the app makes. */
 export function opKeyOf(raw: unknown): string | null {
@@ -43,13 +49,13 @@ type Q = Pick<PoolConnection, "execute">;
  * record made by the earlier save. A second try running at the same moment waits on the first one's row and then
  * sees it. Missing table (135 not run): null, i.e. no protection, as before.
  */
-export async function claimOperation(conn: Q, businessId: number, key: string | null, userId: number): Promise<UsedOperation | null> {
+export async function claimOperation(conn: Q, businessId: number, key: string | null, userId: number, noTable?: () => void): Promise<UsedOperation | null> {
   if (!key) return null;
   try {
     await conn.execute(`INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by) VALUES (?, ?, ?)`, [businessId, key, userId]);
     return null;
   } catch (error) {
-    if (isMissingTable(error)) return null;
+    if (isMissingTable(error)) { noTable?.(); return null; } // 135 not run: the caller may use its older guard
     if ((error as { code?: string })?.code !== "ER_DUP_ENTRY") throw error;
   }
   const [rows] = await conn.execute<RowDataPacket[]>(

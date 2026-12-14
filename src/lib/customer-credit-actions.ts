@@ -10,6 +10,8 @@ import { canUseBranch, canUseDivision, scopeDivision } from "@/lib/scope";
 import { customerCreditPaise, lockCustomer } from "@/lib/customer-credit";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { settleBillFromReturn } from "@/lib/return-credit";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 const METHODS = new Set(["CASH", "UPI", "BANK_TRANSFER", "CARD"]);
 
@@ -134,7 +136,7 @@ export async function useCreditOnSaleAction(form: FormData): Promise<void> {
       if (use <= 0n) {
         result = "credit-none";
       } else {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = todayInIndia();
         const date = today < String(sale.invoice_date) ? String(sale.invoice_date) : today;
         await conn.execute(
           `INSERT INTO acct_sales_payments (legal_business_id, division_id, sale_id, payment_date, payment_method,
@@ -198,7 +200,7 @@ export async function useReturnValueOnSaleAction(form: FormData): Promise<void> 
           ORDER BY r.return_date, r.id`,
         [businessId, Number(sale.customer_id)]
       );
-      const today = new Date().toISOString().slice(0, 10);
+      const today = todayInIndia();
       const date = today < String(sale.invoice_date) ? String(sale.invoice_date) : today;
       let used = 0n;
       for (const r of rets) {

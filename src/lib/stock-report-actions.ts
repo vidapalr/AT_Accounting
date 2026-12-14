@@ -12,6 +12,8 @@ import { requireAccess } from "@/lib/auth";
 import { normalizePhone } from "@/lib/customer-phone";
 import { applyStockDamage, UserError } from "@/lib/stock-damage";
 import { findReporterByPhone, saveStockDrafts } from "@/lib/stock-drafts";
+// Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 09): "today" is India's date (was UTC's, a day behind before 5:30 am).
+import { todayInIndia } from "@/lib/format";
 
 const PAGE = "/accounting/stock-reports";
 function go(q: string): never {
@@ -121,7 +123,7 @@ export async function approveDraftAction(formData: FormData) {
           userId: user.id,
           locationId: Number(d.location_id),
           variantId: Number(d.variant_id),
-          date: new Date().toISOString().slice(0, 10),
+          date: todayInIndia(),
           reason: d.action,
           remarks: `Reported by ${d.reporter_name} on WhatsApp${d.note ? `: ${d.note}` : ""}`.slice(0, 500),
           qtyMilli: BigInt(Math.round(qty * 1000)),
