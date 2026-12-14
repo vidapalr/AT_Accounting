@@ -658,6 +658,15 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Day-to-day, part 2: follow-up review D3 (14 Dec 2026; no migration; tracker 1.55)
+
+Author: Ravi Shanker Vidapalapati.
+- D3-01 staff advance for an approved request: the request is read and held (FOR UPDATE) before anything is saved; it must be this person's approved, not-yet-given advance request and the amount must equal the approved amount (`advanceAgainstRequestProblem`, no variance); requests not set up (111) stop with a message; the request is marked given in the same transaction. The amount box is read-only when opened from a request.
+- D3-02 Quality: `savePlanProblem` refuses a save that would empty the cause, action, person or date of a planned or checking action; `canMarkDone` also re-checks the plan.
+- 10 Deals: totals, open count and win rate come from a per-stage GROUP BY over every deal (`totalsFromGroups`); only the cards stop at 400.
+- 11 Running low: `src/lib/low-stock-data.ts`; pages of 300 (Next / Previous), `/api/low-stock` Excel with every item, WhatsApp in whole-item parts (`whatsappParts` in `src/lib/share-text.ts`).
+- D2-02: `src/lib/approval-request-create.ts` `sendForApproval` is the one way Shop spending, Expenses and Pay supplier send for approval; the form's one-time `submit_token` is claimed with the request, so a repeat makes no second request.
+
 ## Day-to-day fixes and release checks (14 Dec 2026; no new migration; tracker 1.55 and part of 1.56)
 
 Author: Ravi Shanker Vidapalapati.

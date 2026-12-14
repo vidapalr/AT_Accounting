@@ -73,10 +73,30 @@ export function statusAfterSave(i: Issue): Status {
   return i.status;
 }
 
-/** Can the action be marked done? Only a planned action. */
+/**
+ * Can the action be marked done? Only a planned action with its plan complete.
+ * Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review D3-02): before, only the status was
+ * checked, so a planned action whose cause, action, person or date had been emptied could be marked done. Now the
+ * plan is checked again and what is missing is listed.
+ */
 export function canMarkDone(i: Issue): string | null {
   if (i.status !== "ACTION_PLANNED") return "Plan the action first (why it happened, what changes, who, by when).";
+  const missing = missingForPlan(i);
+  if (missing.length > 0) return `The plan is not complete. Fill in: ${missing.join(", ")}.`;
   return null;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.55, review D3-02): a save of steps 2 to 4 that would leave a planned (or
+ * checking) action incomplete is refused. Before: the cause, action, person or date could be emptied and the
+ * problem stayed "action planned". Now: the save lists what is missing and nothing is changed. An open problem
+ * may still be saved bit by bit; it only becomes "planned" when complete (statusAfterSave).
+ */
+export function savePlanProblem(before: Issue, after: Issue): string | null {
+  if (before.status !== "ACTION_PLANNED" && before.status !== "CHECKING") return null;
+  const missing = missingForPlan(after);
+  return missing.length > 0 ? `A planned action needs all of its plan. Fill in: ${missing.join(", ")}. Nothing was saved.` : null;
 }
 
 /**

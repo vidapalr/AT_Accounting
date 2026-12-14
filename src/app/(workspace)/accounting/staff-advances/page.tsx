@@ -77,7 +77,8 @@ async function Content({ searchParams }: Props) {
               {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
             </select>
           </label>
-          <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
+          {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D3-01): for an approved request the amount is the approved one and cannot be typed over; the save checks it again. */}
+          <label>Amount (₹)<input name="amount" inputMode="decimal" required readOnly={/^\d{1,10}$/.test(query.request ?? "")} defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
           {/^\d{1,10}$/.test(query.request ?? "") && <input type="hidden" name="request_id" value={String(query.request)} />}
           <label>Date<input type="date" name="given_on" defaultValue={today} max={today} required style={field} /></label>
           <label>Paid from

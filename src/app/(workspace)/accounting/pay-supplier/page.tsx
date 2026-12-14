@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Suspense } from "react";
 import CashCounter from "@/components/accounting/CashCounter";
 import Link from "next/link";
@@ -129,6 +130,8 @@ async function Content({ searchParams }: Props) {
       {message && <p role="alert" style={{ color: "#b91c1c", fontSize: 17 }}>{message}</p>}
 
       <form action={paySupplierAction}>
+        {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D2-02): one-time token; a double tap above the limit sends one approval request. */}
+        <input type="hidden" name="submit_token" value={randomUUID()} />
         <input type="hidden" name="supplier_id" value={String(supplier.id)} />
         <section style={box}>
           <label>Amount paid (₹), as one payment

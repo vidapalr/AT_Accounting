@@ -25,6 +25,18 @@ export function stageTotals(deals: DealLite[]): Record<Stage, { count: number; v
   return out;
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.55, review 10): totals from the database's own per-stage count and sum, so the
+ * pipeline value, the number of deals and the win rate cover every deal, not only the 400 cards shown.
+ * Before: the totals were added up from the first 400 rows (401 deals of ₹1,000 showed ₹4,00,000).
+ */
+export function totalsFromGroups(groups: Array<{ stage: string; count: number; valuePaise: bigint }>): Record<Stage, { count: number; valuePaise: bigint }> {
+  const out = Object.fromEntries(STAGES.map((s) => [s, { count: 0, valuePaise: 0n }])) as Record<Stage, { count: number; valuePaise: bigint }>;
+  for (const g of groups) if (isStage(g.stage)) { out[g.stage].count += g.count; out[g.stage].valuePaise += g.valuePaise; }
+  return out;
+}
+
 /** Won share of closed deals, as a whole percent, or null when nothing is closed yet. */
 export function winRate(won: number, lost: number): number | null {
   const closed = won + lost;

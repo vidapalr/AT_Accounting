@@ -10,8 +10,8 @@ import { getActiveDivisionId } from "@/lib/division-context";
 import { verifyPurchasePaymentCore } from "@/lib/purchase-payment-verify-core";
 import { paySupplierCore, SupplierPayOutcome, field, paiseOf } from "@/lib/supplier-pay-create";
 import { loadLimits } from "@/lib/approval-requests";
-import { firstStatus, needsApproval } from "@/lib/approval-rules";
-import { isMissingTable } from "@/lib/db-errors";
+import { needsApproval } from "@/lib/approval-rules";
+import { sendForApproval } from "@/lib/approval-request-create";
 
 const BASE = "/accounting/pay-supplier";
 
@@ -34,17 +34,10 @@ export async function paySupplierAction(form: FormData): Promise<void> {
         supplierName = String(r[0]?.supplier_name ?? "");
       }
       const summary = `Pay ${supplierName || "supplier"} · ${field(form, "payment_method")} · ${field(form, "payment_date")}`.slice(0, 300);
-      try {
-        await db.execute(
-          `INSERT INTO acct_approval_requests
-             (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status)
-           VALUES (?, 'SUPPLIER_PAYMENT', ?, ?, ?, ?, ?, ?)`,
-          [user.legal_business_id, amount.toString(), summary, JSON.stringify(payload), user.id, user.role, firstStatus(user.role)]
-        );
-      } catch (e) {
-        if (isMissingTable(e)) redirect(`${BASE}?result=approval-setup`);
-        throw e;
-      }
+      // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review D2-02): sent through
+      // sendForApproval with the form's one-time token. Before: inserted here, so a double tap made two requests.
+      const sent = await sendForApproval(user, { kind: "SUPPLIER_PAYMENT", amountPaise: amount, summary, payload, formToken: form.get("submit_token") });
+      if (sent === "not-set-up") redirect(`${BASE}?result=approval-setup`);
       redirect(`${BASE}?result=sent-for-approval`);
     }
   }

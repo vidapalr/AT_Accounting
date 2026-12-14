@@ -80,6 +80,22 @@ export function firstStep(manager: { employeeId: number; hasLogin: boolean } | n
 }
 
 /** After the manager says yes: done, or (advance above Rs 5,000) on to the owner. */
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.55, review D3-01): an advance given against an approved request must be exactly
+ * the approved amount. Before: any amount could be typed on the payment screen (₹4,000 approved, ₹6,000 given,
+ * past the owner's ₹5,000 rule). Now: a different amount is refused; the person gives the approved amount or asks
+ * for a new approval. No variance is allowed (none was agreed). Money in paise.
+ */
+export function advanceAgainstRequestProblem(givenPaise: bigint, approvedPaise: bigint | null): string | null {
+  if (approvedPaise === null || approvedPaise <= 0n) return "That request has no approved amount. Ask for a new approval.";
+  if (givenPaise !== approvedPaise) {
+    const rs = (p: bigint) => `₹${(p / 100n).toLocaleString("en-IN")}${p % 100n ? `.${String(p % 100n).padStart(2, "0")}` : ""}`;
+    return `This request was approved for ${rs(approvedPaise)}. Give exactly that amount, or ask for a new approval for ${rs(givenPaise)}. Nothing was given.`;
+  }
+  return null;
+}
+
 export function afterManagerYes(kind: RequestKind, amountPaise: bigint | null): "APPROVED" | "OWNER" {
   return kind === "ADVANCE" && (amountPaise ?? 0n) > OWNER_ADVANCE_LIMIT_PAISE ? "OWNER" : "APPROVED";
 }

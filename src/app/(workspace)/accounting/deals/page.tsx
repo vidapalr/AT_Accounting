@@ -5,7 +5,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { addDealAction, moveDealAction, editDealAction } from "@/lib/deal-actions";
-import { OPEN_STAGES, STAGE_LABEL, neighbour, stageTotals, winRate, type Stage } from "@/lib/deals-math";
+import { OPEN_STAGES, STAGE_LABEL, neighbour, totalsFromGroups, winRate, type Stage } from "@/lib/deals-math";
 import { prettyPhone } from "@/lib/customer-phone";
 import styles from "../accounting.module.css";
 import { capRows } from "@/lib/list-cap";
@@ -28,16 +28,22 @@ async function Content({ searchParams }: Props) {
   const q = await searchParams;
   const today = todayIst();
   let deals: RowDataPacket[] = [];
+  let groups: RowDataPacket[] = [];
   let notReady = false;
+  const scope = customerScopeSql(user, "customer_id", "created_by");
+  const which = `legal_business_id = ? AND (stage IN ('ENQUIRY','QUOTED','NEGOTIATING') OR closed_on >= (CURDATE() - INTERVAL 90 DAY))${scope.sql}`;
   try {
     [deals] = await db.execute<RowDataPacket[]>(
       `SELECT id, party_name, phone, customer_id, title, stage, note, lost_reason,
               ROUND(expected_value * 100) AS vp, DATE_FORMAT(expected_close, '%Y-%m-%d') AS close_on, expected_value,
               DATE_FORMAT(closed_on, '%d %b %Y') AS closed
          FROM acct_deals
-        WHERE legal_business_id = ? AND (stage IN ('ENQUIRY','QUOTED','NEGOTIATING') OR closed_on >= (CURDATE() - INTERVAL 90 DAY))
-          ${customerScopeSql(user, "customer_id", "created_by").sql}
-        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 401`, [user.legal_business_id, ...customerScopeSql(user, "customer_id", "created_by").params]);
+        WHERE ${which}
+        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 401`, [user.legal_business_id, ...scope.params]);
+    // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review 10): totals over every deal, by the database.
+    [groups] = await db.execute<RowDataPacket[]>(
+      `SELECT stage, COUNT(*) AS n, COALESCE(SUM(ROUND(expected_value * 100)), 0) AS vp FROM acct_deals WHERE ${which} GROUP BY stage`,
+      [user.legal_business_id, ...scope.params]);
   } catch (e) {
     // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55): only "table not there yet" means not set up;
     // any other failure is shown (was: every failure read as "not set up", hiding real problems).
@@ -48,7 +54,8 @@ async function Content({ searchParams }: Props) {
   const cut = capRows(deals, 400);
   deals = cut.rows;
 
-  const totals = stageTotals(deals.map(d => ({ stage: String(d.stage), valuePaise: BigInt(Math.round(Number(d.vp))) })));
+  const totals = totalsFromGroups(groups.map((g) => ({ stage: String(g.stage), count: Number(g.n), valuePaise: BigInt(String(g.vp).split(".")[0]) })));
+  const openCount = OPEN_STAGES.reduce((s, st) => s + totals[st].count, 0);
   const open = deals.filter(d => (OPEN_STAGES as readonly string[]).includes(String(d.stage)));
   const closed = deals.filter(d => !(OPEN_STAGES as readonly string[]).includes(String(d.stage)));
   const openValue = OPEN_STAGES.reduce((s, st) => s + totals[st].valuePaise, 0n);
@@ -65,7 +72,7 @@ async function Content({ searchParams }: Props) {
       {!notReady && (
         <>
           <p style={{ fontSize: 16 }}>
-            <strong>{open.length}</strong> open deals worth about <strong>{rupees(openValue)}</strong>.
+            <strong>{openCount}</strong> open deals worth about <strong>{rupees(openValue)}</strong>.
             {rate !== null && <> Of deals closed in the last 90 days, <strong>{rate}%</strong> were won.</>}
           </p>
 

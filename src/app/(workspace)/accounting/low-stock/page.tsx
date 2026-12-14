@@ -1,5 +1,4 @@
 import { Suspense } from "react";
-import { scopeSql } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -7,9 +6,10 @@ import { requireAccess } from "@/lib/auth";
 import { setLowStockLevelAction } from "@/lib/stock-count-actions";
 import { cell, box, field } from "@/lib/ui/styles";
 import { capRows } from "@/lib/list-cap";
-import { ListCapNotice } from "@/components/ui";
+import { LOW_PAGE_SIZE, loadLowStock } from "@/lib/low-stock-data";
+import { whatsappParts } from "@/lib/share-text";
 
-type Props = { searchParams: Promise<{ q?: string; saved?: string; error?: string }> };
+type Props = { searchParams: Promise<{ q?: string; page?: string; saved?: string; error?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const n = (v: string | number | null) => String(Number(v ?? 0));
@@ -21,28 +21,17 @@ async function LowStockContent({ searchParams }: Props) {
   const query = await searchParams;
   const search = (query.q ?? "").trim().slice(0, 60);
 
-  // Per place, items at or below the minimum they should keep (only this person's places).
-  const placeScope = scopeSql(user, "w.division_id", "w.branch_id");
-  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 11): one row more is read than shown; when it exists the page says the list is cut (was: stopped at 300 with no word).
-  const [lowAll] = await db.execute<Row[]>(
-    `SELECT v.id, v.sku, v.size_label, v.color_name, v.low_stock_level, p.product_name,
-            w.location_name, COALESCE(s.qty, 0) AS qty
-       FROM acct_product_variants v
-       JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
-       JOIN acct_inventory_locations w ON w.legal_business_id = v.legal_business_id
-                                       AND w.division_id = v.division_id AND w.status = 'ACTIVE'
-                                       AND w.location_code NOT LIKE 'WITH-CUST-%'
-       LEFT JOIN (SELECT variant_id, location_id, SUM(quantity_change) AS qty
-                    FROM acct_stock_movements WHERE legal_business_id = ? GROUP BY variant_id, location_id) s
-              ON s.variant_id = v.id AND s.location_id = w.id
-      WHERE v.legal_business_id = ? AND v.status = 'ACTIVE'
-        AND v.low_stock_level IS NOT NULL AND v.low_stock_level > 0
-        AND COALESCE(s.qty, 0) <= v.low_stock_level${placeScope.sql}
-      ORDER BY (COALESCE(s.qty, 0) <= 0) DESC, p.product_name, v.sku, w.location_name
-      LIMIT 301`,
-    [businessId, businessId, ...placeScope.params]
-  );
-  const { rows: low, more: lowMore } = capRows(lowAll, 300);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.55, review 11): the reorder list in pages of 300 (Next / Previous), a download of
+   * the full list, and WhatsApp in whole-item parts. Before: the first 300 only, the rest out of reach, and the
+   * WhatsApp text cut at 1,500 characters (items could be lost mid-line). Now: every item can be seen, downloaded
+   * and shared.
+   */
+  const pageNo = /^[1-9]\d{0,4}$/.test(query.page ?? "") ? Number(query.page) : 1;
+  const lowAll = await loadLowStock(user, (pageNo - 1) * LOW_PAGE_SIZE, LOW_PAGE_SIZE + 1);
+  const { rows: low, more: lowMore } = capRows(lowAll, LOW_PAGE_SIZE);
+  const firstNo = (pageNo - 1) * LOW_PAGE_SIZE + 1;
 
   const like = `%${search}%`;
   const [setup] = await db.execute<Row[]>(
@@ -56,9 +45,9 @@ async function LowStockContent({ searchParams }: Props) {
   );
 
   const back = `/accounting/low-stock${search ? `?q=${encodeURIComponent(search)}` : ""}`;
-  const shareText = `Items to reorder:\n${low
-    .map((r) => `${name(r)} (${r.sku}) at ${r.location_name}: ${n(r.qty)} left`)
-    .join("\n")}`;
+  const shareParts = whatsappParts(`Items to reorder${pageNo > 1 || lowMore ? `, ${firstNo} to ${firstNo + low.length - 1}` : ""}`,
+    low.map((r) => `${name(r)} (${r.sku}) at ${r.location_name}: ${n(r.qty)} left`));
+  const pageLink = (to: number) => `/accounting/low-stock?page=${to}${search ? `&q=${encodeURIComponent(search)}` : ""}`;
 
   return (
     <main style={{ padding: 24, maxWidth: 1000 }}>
@@ -70,8 +59,12 @@ async function LowStockContent({ searchParams }: Props) {
       {query.error && <p style={{ color: "#b91c1c" }}>{query.error.slice(0, 300)}</p>}
 
       <section style={box}>
-        <h2>Reorder list ({low.length}{lowMore ? "+" : ""})</h2>
-        <ListCapNotice more={lowMore} shown={300} how="Items with none left come first. Order those, or set realistic minimums, and the list gets shorter." />
+        <h2>Reorder list{low.length > 0 ? ` (${firstNo} to ${firstNo + low.length - 1}${lowMore ? ", more on the next page" : ""})` : ""}</h2>
+        <p style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "0 0 10px" }}>
+          {pageNo > 1 && <a className="btn-link" href={pageLink(pageNo - 1)}>← Previous {LOW_PAGE_SIZE}</a>}
+          {lowMore && <a className="btn-link" href={pageLink(pageNo + 1)}>Next {LOW_PAGE_SIZE} →</a>}
+          {(low.length > 0 || pageNo > 1) && <a className="btn-link" href="/api/low-stock">Download the full list (Excel)</a>}
+        </p>
         <table style={{ borderCollapse: "collapse", width: "100%" }}>
           <thead><tr><th style={cell}>Item</th><th style={cell}>Place</th><th style={cell}>Left</th><th style={cell}>Minimum</th></tr></thead>
           <tbody>
@@ -86,11 +79,13 @@ async function LowStockContent({ searchParams }: Props) {
             {low.length === 0 && <tr><td style={cell} colSpan={4}>Nothing is running low. Set minimums below to start.</td></tr>}
           </tbody>
         </table>
-        {low.length > 0 && (
-          <p style={{ marginTop: 12 }}>
-            <a className="btn-link" href={`https://wa.me/?text=${encodeURIComponent(shareText.slice(0, 1500))}`} target="_blank" rel="noreferrer">
-              Send this list on WhatsApp
-            </a>
+        {shareParts.length > 0 && (
+          <p style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
+            {shareParts.map((text, i) => (
+              <a key={i} className="btn-link" href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">
+                {shareParts.length === 1 ? "Send this list on WhatsApp" : `Send part ${i + 1} of ${shareParts.length} on WhatsApp`}
+              </a>
+            ))}
           </p>
         )}
       </section>

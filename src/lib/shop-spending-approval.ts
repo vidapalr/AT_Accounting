@@ -12,8 +12,8 @@ import "server-only";
 import { db } from "@/lib/db";
 import { CASHIER_SPENDING_LIMIT } from "@/lib/access";
 import { loadLimits } from "@/lib/approval-requests";
-import { firstStatus, needsApproval, shopSpendingLimit } from "@/lib/approval-rules";
-import { isMissingTable } from "@/lib/db-errors";
+import { needsApproval, shopSpendingLimit } from "@/lib/approval-rules";
+import { sendForApproval } from "@/lib/approval-request-create";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 
@@ -32,22 +32,21 @@ export async function shopSpendingNeedsApproval(user: Asker, paise: bigint): Pro
   return needsApproval(user.role, limit, paise);
 }
 
-export type ShopSpendingRequest = { kind: string; note: string; payee: string; amount: string; drawer: number; cashNotes?: string };
+export type ShopSpendingRequest = { kind: string; note: string; payee: string; amount: string; drawer: number; cashNotes?: string; formToken?: unknown };
 
-/** Sends shop spending for approval (not posted yet). The cash notes counted go with it. */
-export async function sendShopSpendingForApproval(user: Asker, r: ShopSpendingRequest, paise: bigint): Promise<void> {
+/**
+ * Sends shop spending for approval (not posted yet). The cash notes counted go with it.
+ * Change (14 Dec 2026, tracker 1.55, review D2-02), Author: Ravi Shanker Vidapalapati: goes through
+ * sendForApproval with the form's one-time token, so a double tap sends one request. Returns false when this same
+ * form had already been sent.
+ */
+export async function sendShopSpendingForApproval(user: Asker, r: ShopSpendingRequest, paise: bigint): Promise<boolean> {
   const kind = SPENDING_KINDS[r.kind];
   if (!kind) throw new QuickExpenseError("Choose what the money was spent on.");
   const payload = { kind: r.kind, note: r.note, payee: r.payee, amount: r.amount, drawer: String(r.drawer), cash_notes: r.cashNotes ?? "" };
-  try {
-    await db.execute(
-      `INSERT INTO acct_approval_requests
-         (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status)
-       VALUES (?, 'SHOP_SPENDING', ?, ?, ?, ?, ?, ?)`,
-      [user.legal_business_id, paise.toString(), `${kind.label}: ${r.note}${r.payee ? ` · ${r.payee}` : ""}`.slice(0, 300), JSON.stringify(payload), user.id, user.role, firstStatus(user.role)]
-    );
-  } catch (e) {
-    if (isMissingTable(e)) throw new QuickExpenseError("Approvals are not set up yet (database step 081 is missing). Nothing was saved.");
-    throw e;
-  }
+  const sent = await sendForApproval(user, {
+    kind: "SHOP_SPENDING", amountPaise: paise, summary: `${kind.label}: ${r.note}${r.payee ? ` · ${r.payee}` : ""}`, payload, formToken: r.formToken,
+  });
+  if (sent === "not-set-up") throw new QuickExpenseError("Approvals are not set up yet (database step 081 is missing). Nothing was saved.");
+  return sent === "sent";
 }

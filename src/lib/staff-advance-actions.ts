@@ -7,7 +7,8 @@ import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { ifNotMigrated } from "@/lib/db-errors";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
+import { advanceAgainstRequestProblem } from "@/lib/staff-requests";
 import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
@@ -69,6 +70,33 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       [businessId, employeeId]
     );
     if (emps.length !== 1) throw new Stop("That person is not on the active list");
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (14 Dec 2026, tracker 1.55, review D3-01): an advance given for an approved staff request.
+     * Before (morning of 14 Dec): only marked afterwards; a missing table or column counted as success, and the
+     * amount was not compared. Now: the request is read and held here (FOR UPDATE) before anything is saved. It must
+     * be this person's approved advance request, not given yet, and the amount must equal the approved amount.
+     * Any failure, including requests not set up (111 not run), stops with a message and nothing is given; the
+     * request is marked given in the same transaction below. Why: an approval covers one amount, once.
+     */
+    const requestId = Number(text("request_id")) || 0;
+    if (requestId > 0) {
+      let reqs: Row[];
+      try {
+        [reqs] = await conn.execute<Row[]>(
+          `SELECT id, ROUND(amount * 100) AS paise, advance_id FROM acct_staff_requests
+            WHERE legal_business_id = ? AND id = ? AND employee_id = ? AND kind = 'ADVANCE' AND status = 'APPROVED' FOR UPDATE`,
+          [businessId, requestId, employeeId]
+        );
+      } catch (e) {
+        if (isMissingTable(e) || isMissingColumn(e)) throw new Stop("Staff requests are not set up yet (database step 111). Nothing was given.");
+        throw e;
+      }
+      if (!reqs[0]) throw new Stop("That is not an approved advance request for this person. Nothing was given.");
+      if (reqs[0].advance_id !== null) throw new Stop("This request was already given. Nothing was given twice.");
+      const problem = advanceAgainstRequestProblem(amount, reqs[0].paise === null ? null : BigInt(String(reqs[0].paise)));
+      if (problem) throw new Stop(problem);
+    }
     let bankId: number | null = null;
     let cashId: number | null = null;
     if (kind === "CASH") {
@@ -105,23 +133,13 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       }
     }
     // Given for an approved request (Requests and approvals): mark it given, so it is not given twice.
-    const requestId = Number(text("request_id")) || 0;
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (14 Dec 2026, tracker 1.55): marking the staff request as given.
-     * Before: any failure here was ignored, and a request already given could be given again (nothing checked
-     * that the mark landed). Now: only "column not there yet" is passed over; if the request is not an approved,
-     * not-yet-given advance request of this person, nothing is saved and the reason is shown. Why: no advance twice.
-     */
+    // The approved request (checked and held above) is now marked given, in this same transaction.
     if (requestId > 0) {
-      const marked = await ifNotMigrated(async () => {
-        const [u] = await conn.execute<ResultSetHeader>(
-          `UPDATE acct_staff_requests SET advance_id = ? WHERE legal_business_id = ? AND id = ? AND employee_id = ? AND kind = 'ADVANCE' AND status = 'APPROVED' AND advance_id IS NULL`,
-          [ins.insertId, businessId, requestId, employeeId]
-        );
-        return u.affectedRows;
-      }, () => 1);
-      if (marked !== 1) throw new Stop("This request was already given, or is not an approved advance request for this person. Nothing was given.");
+      const [u] = await conn.execute<ResultSetHeader>(
+        `UPDATE acct_staff_requests SET advance_id = ? WHERE legal_business_id = ? AND id = ? AND advance_id IS NULL`,
+        [ins.insertId, businessId, requestId]
+      );
+      if (u.affectedRows !== 1) throw new Stop("The request could not be marked as given, so nothing was given. Please try again.");
     }
     target = `${PAGE}?saved=${encodeURIComponent(`${no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} given to ${emps[0].full_name}.`)}`;
     await recordOperation(conn, businessId, opKey, { type: "STAFF_ADVANCE", id: ins.insertId, no, link: target });

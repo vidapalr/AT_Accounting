@@ -57,5 +57,5 @@ test("returns and refunds use India's date for 'today'", () => {
 test("a staff advance request is marked given, or nothing is saved", () => {
   const src = read("lib/staff-advance-actions.ts");
   assert.doesNotMatch(src, /\.catch\(\(\) => undefined\)/);
-  assert.match(src, /if \(marked !== 1\) throw new Stop/);
+  assert.match(src, /if \(u\.affectedRows !== 1\) throw new Stop/); // tightened again in review D3-01
 });

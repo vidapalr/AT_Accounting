@@ -12,7 +12,7 @@ import { canUseBranch, canUseDivision, scopeOf } from "@/lib/scope";
 import { audit, changedFields } from "@/lib/audit";
 import { nextCode } from "@/lib/codes";
 import { todayInIndia } from "@/lib/format";
-import { afterCheck, canMarkDone, issueStamp, KINDS, statusAfterSave, type Issue, type Status } from "@/lib/quality";
+import { afterCheck, canMarkDone, issueStamp, KINDS, savePlanProblem, statusAfterSave, type Issue, type Status } from "@/lib/quality";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const LIST = "/quality";
@@ -177,6 +177,8 @@ export async function saveStepsAction(form: FormData): Promise<void> {
       actionOwnerId: ownerId,
       actionDue: due || null,
     };
+    const incomplete = savePlanProblem(before, after);
+    if (incomplete) go(page, "error", incomplete);
     // A planned action that is being changed stays planned; a checking one goes back to planned if its plan changes.
     let status = statusAfterSave(after);
     const planChanged = before.actionPlan !== after.actionPlan || before.actionDue !== after.actionDue || before.actionOwnerId !== after.actionOwnerId;

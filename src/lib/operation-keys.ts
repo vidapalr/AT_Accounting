@@ -6,7 +6,9 @@
  * timeout or an interrupted save could book the same money twice.
  * Now: the save that makes the entry first claims its reference (`approval-12`, `ai-draft-40`) in the SAME
  * transaction. A second try finds the reference already used and is shown the record made the first time.
- * Before migration 135 is run there is no table: the claim answers "fresh" and saving works as before.
+ * Before migration 135 is run there is no table: the claim answers "fresh" (null) and calls `noTable` when given, so
+ * a caller with an older guard (shop spending's one-minute rule) keeps using it; any other failure is passed on.
+ * Change (14 Dec 2026, tracker 1.55): references `form-<uuid>` (a drawn form's one-time token) and `noTable` added.
  */
 import { createHash } from "node:crypto";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";

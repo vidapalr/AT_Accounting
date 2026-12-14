@@ -62,21 +62,25 @@ export async function recordShopSpendingAction(formData: FormData) {
   const [w, f = ""] = amount.split(".");
   const paise = BigInt(w) * 100n + BigInt(f.padEnd(2, "0"));
   let needs = false;
+  let sentNow = true;
   try {
     needs = await shopSpendingNeedsApproval(user, paise);
     if (needs) {
       if (investor) go("error", "Investor money can be used by the manager or the owner.");
-      await sendShopSpendingForApproval(user, { kind: text("kind"), note, payee, amount, drawer: drawerId, cashNotes: text("cash_notes") }, paise);
+      sentNow = await sendShopSpendingForApproval(user, { kind: text("kind"), note, payee, amount, drawer: drawerId, cashNotes: text("cash_notes"), formToken: text("submit_token") }, paise);
     }
   } catch (error) {
     if (error instanceof QuickExpenseError) go("error", error.message);
     throw error;
   }
-  if (needs) go("saved", "That is above your limit, so it was not noted yet. It has been sent for approval. Follow it on the Approvals page.");
+  if (needs) go("saved", sentNow
+    ? "That is above your limit, so it was not noted yet. It has been sent for approval. Follow it on the Approvals page."
+    : "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.");
 
   try {
     // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 07): the form's one-time token
-    // is the double-tap guard (was: same words and amount within a minute).
+    // is the double-tap guard (was: same words and amount within a minute). The one-minute rule still applies when
+    // the form has no token (opened before this change) or migration 135 is not run (see saveShopSpending).
     const saved = await saveShopSpending(user, { kind: text("kind"), note, payee, amount, drawerId, cashNotes: investor ? "" : text("cash_notes"), investor }, { opKey: formKey(text("submit_token")) });
     revalidatePath(PAGE);
     revalidatePath("/accounting/cash-closing");

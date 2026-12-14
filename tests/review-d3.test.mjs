@@ -1,0 +1,67 @@
+// Author: Ravi Shanker Vidapalapati
+// Created (14 Dec 2026, tracker 1.55 part 2): review D3-01, D3-02, D2-02 and the remaining parts of 10 and 11.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { advanceAgainstRequestProblem } from "../src/lib/staff-requests.ts";
+import { canMarkDone, savePlanProblem } from "../src/lib/quality.ts";
+import { totalsFromGroups, winRate } from "../src/lib/deals-math.ts";
+import { whatsappParts } from "../src/lib/share-text.ts";
+
+const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+
+test("D3-01: an advance for an approved request must be the approved amount", () => {
+  assert.equal(advanceAgainstRequestProblem(400000n, 400000n), null);
+  assert.match(advanceAgainstRequestProblem(600000n, 400000n), /approved for ₹4,000.*Nothing was given/);
+  assert.match(advanceAgainstRequestProblem(399900n, 400000n), /approved for ₹4,000/);
+  assert.match(advanceAgainstRequestProblem(400000n, null), /no approved amount/);
+  const src = read("lib/staff-advance-actions.ts");
+  assert.match(src, /status = 'APPROVED' FOR UPDATE/, "the request is read and held before anything is saved");
+  assert.match(src, /Staff requests are not set up yet/, "a missing table stops, it does not pass");
+  assert.match(src, /if \(u\.affectedRows !== 1\) throw new Stop/);
+});
+
+const planned = { status: "ACTION_PLANNED", whatHappened: "Colour ran", fixedNow: "Replaced", whyHappened: "Dye not fixed by supplier", actionPlan: "Wash test on every new batch", actionOwnerId: 4, actionDue: "2026-12-30", actionDoneOn: null, checkResult: null };
+
+test("D3-02: a planned action cannot lose its plan, and cannot be marked done incomplete", () => {
+  assert.equal(canMarkDone(planned), null);
+  for (const gap of [{ whyHappened: "" }, { actionPlan: null }, { actionOwnerId: null }, { actionDue: null }]) {
+    assert.match(canMarkDone({ ...planned, ...gap }), /not complete/);
+    assert.match(savePlanProblem(planned, { ...planned, ...gap }), /Nothing was saved/);
+    assert.match(savePlanProblem({ ...planned, status: "CHECKING" }, { ...planned, ...gap }), /Fill in/);
+  }
+  // An open problem can still be filled in bit by bit.
+  assert.equal(savePlanProblem({ ...planned, status: "OPEN" }, { ...planned, status: "OPEN", actionPlan: null }), null);
+});
+
+test("10: pipeline totals cover every deal (401 deals of ₹1,000 = ₹4,01,000)", () => {
+  const t = totalsFromGroups([{ stage: "ENQUIRY", count: 401, valuePaise: 40100000n }, { stage: "WON", count: 3, valuePaise: 300000n }, { stage: "LOST", count: 1, valuePaise: 0n }, { stage: "NOT_A_STAGE", count: 9, valuePaise: 1n }]);
+  assert.equal(t.ENQUIRY.count, 401);
+  assert.equal(t.ENQUIRY.valuePaise, 40100000n);
+  assert.equal(winRate(t.WON.count, t.LOST.count), 75);
+  assert.match(read("app/(workspace)/accounting/deals/page.tsx"), /GROUP BY stage/);
+});
+
+test("11: WhatsApp parts never split or drop an item, each within the size", () => {
+  const lines = Array.from({ length: 120 }, (_, i) => `Cotton saree red ${i + 1} (SKU-${1000 + i}) at Kukatpally: 0 left`);
+  const parts = whatsappParts("Items to reorder", lines, 1500);
+  assert.ok(parts.length > 1);
+  for (const p of parts) assert.ok(p.length <= 1500, `part is ${p.length} long`);
+  const back = parts.flatMap((p) => p.split("\n").slice(1));
+  assert.deepEqual(back, lines);
+  assert.match(parts[0], /^Items to reorder \(part 1 of \d+\):/);
+  assert.deepEqual(whatsappParts("x", []), []);
+  assert.equal(whatsappParts("Items", ["a", "b"]).length, 1);
+});
+
+test("D2-02: every screen sends for approval through the one helper with the form's token", () => {
+  for (const f of ["lib/expense-actions.ts", "lib/supplier-pay-actions.ts", "lib/shop-spending-approval.ts"]) {
+    const src = read(f);
+    assert.match(src, /sendForApproval\(/, f);
+    assert.doesNotMatch(src, /INSERT INTO acct_approval_requests/, `${f} still inserts by itself`);
+  }
+  for (const p of ["app/(workspace)/accounting/expenses/page.tsx", "app/(workspace)/accounting/pay-supplier/page.tsx", "app/(workspace)/accounting/shop-spending/page.tsx"]) {
+    assert.match(read(p), /name="submit_token" value=\{randomUUID\(\)\}/, p);
+  }
+  assert.match(read("lib/approval-request-create.ts"), /claimOperation\(conn, businessId, key/);
+});

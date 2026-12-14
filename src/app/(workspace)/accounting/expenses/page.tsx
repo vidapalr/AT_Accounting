@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import TableSearch from "@/components/TableSearch";
 
 import { Suspense } from "react";
@@ -247,6 +248,8 @@ async function ExpensesContent({ searchParams }: Props) {
           action={createExpenseAction}
           style={{ display: "grid", gap: 18 }}
         >
+          {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D2-02): one-time token; a double tap above the limit sends one approval request. */}
+          <input type="hidden" name="submit_token" value={randomUUID()} />
           <ExpenseAllocationFields
             groupName={brand.groupName}
             division={activeDivision}
