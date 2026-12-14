@@ -75,6 +75,37 @@ export async function claimOperation(conn: Q, businessId: number, key: string | 
   };
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.59 part 2, review 3.1): what was already done under any of `keys`, without
+ * claiming anything. Used by the assistant before it works out a limit, so a draft that already sent a request (or
+ * already saved) keeps that outcome even if the limit or the person's role changed since. Missing table (135 not
+ * run): null.
+ */
+export async function findOperation(conn: Q, businessId: number, keys: string[]): Promise<(UsedOperation & { key: string }) | null> {
+  const wanted = keys.filter((k) => opKeyOf(k) !== null);
+  if (wanted.length === 0) return null;
+  let rows: RowDataPacket[];
+  try {
+    [rows] = await conn.execute<RowDataPacket[]>(
+      `SELECT op_key, record_type, record_id, record_no, link FROM acct_operation_keys
+        WHERE legal_business_id = ? AND op_key IN (${wanted.map(() => "?").join(", ")}) ORDER BY id LIMIT 1`,
+      [businessId, ...wanted]);
+  } catch (error) {
+    if (isMissingTable(error)) return null;
+    throw error;
+  }
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    key: String(r.op_key),
+    recordType: r.record_type == null ? null : String(r.record_type),
+    recordId: r.record_id == null ? null : Number(r.record_id),
+    recordNo: r.record_no == null ? null : String(r.record_no),
+    link: r.link == null ? null : String(r.link),
+  };
+}
+
 /** Notes what the claimed reference made, in the same transaction as the record. */
 export async function recordOperation(conn: Q, businessId: number, key: string | null, rec: { type: string; id: number | null; no?: string | null; link: string | null }): Promise<void> {
   if (!key) return;

@@ -189,7 +189,7 @@ async function Content({ searchParams }: Props) {
                       <StatusBadge r={r} />
                       {r.kind === "ADVANCE" && r.advanceId ? <Badge tone="info">Given</Badge> : null}
                       {r.kind === "ADVANCE" && r.status === "APPROVED" && !r.advanceId && canAccess(user, "salary", "EDIT") && (
-                        <Link className="btn-link btn-link-small" href={`/accounting/staff-advances?employee=${r.employeeId}&amount=${encodeURIComponent(String(Number(r.amount)))}&request=${r.id}`}>Give the advance</Link>
+                        <Link className="btn-link btn-link-small" href={`/accounting/staff-advances?request=${r.id}`} /* tracker 1.59 part 2: only the request number; the advance page reads the rest from the database */>Give the advance</Link>
                       )}
                     </span>
                   </div>

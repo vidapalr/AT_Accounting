@@ -15,10 +15,11 @@ test("D3-01: an advance for an approved request must be the approved amount", ()
   assert.match(advanceAgainstRequestProblem(600000n, 400000n), /approved for ₹4,000.*Nothing was given/);
   assert.match(advanceAgainstRequestProblem(399900n, 400000n), /approved for ₹4,000/);
   assert.match(advanceAgainstRequestProblem(400000n, null), /no approved amount/);
-  const src = read("lib/staff-advance-actions.ts");
+  const src = read("lib/staff-advance-request.ts"); // moved here in 1.59 part 2
   assert.match(src, /status = 'APPROVED' FOR UPDATE/, "the request is read and held before anything is saved");
   assert.match(src, /Staff requests are not set up yet/, "a missing table stops, it does not pass");
-  assert.match(src, /if \(u\.affectedRows !== 1\) throw new Stop/);
+  assert.match(src, /if \(u\.affectedRows !== 1\) throw new RequestProblem/);
+  assert.match(read("lib/staff-advance-actions.ts"), /await holdApprovedRequest\(conn/);
 });
 
 const planned = { status: "ACTION_PLANNED", whatHappened: "Colour ran", fixedNow: "Replaced", whyHappened: "Dye not fixed by supplier", actionPlan: "Wash test on every new batch", actionOwnerId: 4, actionDue: "2026-12-30", actionDoneOn: null, checkResult: null };
@@ -80,8 +81,7 @@ test("D4-01: deals sections use the database counts; last 90 days is 90 dates", 
   const page = read("app/(workspace)/accounting/deals/page.tsx");
   assert.match(page, /closedCount === 0/);
   assert.match(page, /totals\[stage\]\.count === 0/);
-  assert.match(page, /closed_on > \(CURDATE\(\) - INTERVAL 90 DAY\)/);
-  assert.doesNotMatch(page, /closed_on >= \(CURDATE\(\) - INTERVAL 90 DAY\)/);
+  assert.match(page, /closedWindow\(today\)/); // 1.59 part 2: India's dates from the app
 });
 
 test("D4 on 11: running low keeps a fixed order and says when a later page is empty", () => {
@@ -96,4 +96,53 @@ test("D4: Expenses and Pay supplier say 'Already sent for approval' for a repeat
     assert.match(read(p), /"already-sent": "Already sent for approval\. Nothing was sent twice\./, p);
   }
   for (const f of ["lib/expense-actions.ts", "lib/supplier-pay-actions.ts"]) assert.match(read(f), /sent === "already" \? "already-sent"/, f);
+});
+
+// Author: Ravi Shanker Vidapalapati. Tracker 1.59 part 2 (review of 14 Dec, 16:01).
+import { closedWindow } from "../src/lib/deals-math.ts";
+import { spendingRoute } from "../src/lib/ai/spending-route.ts";
+
+test("3.4: the 90-day window is India's dates, today included, future and day 90 left out", () => {
+  const w = closedWindow("2026-12-14");
+  const inWindow = (d) => d >= w.from && d <= w.to;
+  assert.equal(inWindow("2026-12-14"), true); // closed today
+  assert.equal(inWindow("2026-09-16"), true); // 89 days ago
+  assert.equal(inWindow("2026-09-15"), false); // 90 days ago
+  assert.equal(inWindow("2026-12-15"), false); // future date
+  assert.deepEqual(closedWindow("2026-03-01"), { from: "2025-12-02", to: "2026-03-01" }); // across a year end
+  // At 00:15 IST on 14 Dec the UTC date is still 13 Dec; the page passes India's date, never the database clock.
+  const istToday = new Date(Date.UTC(2026, 11, 13, 18, 45) + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  assert.equal(istToday, "2026-12-14");
+  const page = read("app/(workspace)/accounting/deals/page.tsx");
+  assert.doesNotMatch(page, /CURDATE\(\)/);
+  assert.match(page, /closed_on BETWEEN \? AND \?/);
+});
+
+test("3.1: an assistant draft's earlier outcome wins over today's limit or role", () => {
+  assert.equal(spendingRoute({ recordType: "APPROVAL_REQUEST" }, () => false), "already-requested");
+  assert.equal(spendingRoute({ recordType: "APPROVAL_REQUEST" }, () => true), "already-requested");
+  assert.equal(spendingRoute({ recordType: "EXPENSE" }, () => true), "already-saved");
+  assert.equal(spendingRoute(null, () => true), "request");
+  assert.equal(spendingRoute(null, () => false), "save");
+  let asked = false;
+  spendingRoute({ recordType: "EXPENSE" }, () => { asked = true; return true; });
+  assert.equal(asked, false, "the limit is not even worked out when the draft already has an outcome");
+  const ai = read("lib/ai/draft-actions.ts");
+  assert.match(ai, /findOperation\(db, user\.legal_business_id, \[aiDraftKey\(id\), aiDraftRequestKey\(id\)\]\)/);
+  assert.match(ai, /opKey: aiDraftKey\(id\) \}, paise\)/, "the request uses the same reference as the direct save");
+  assert.match(read("lib/shop-spending-core.ts"), /used\.recordType === "APPROVAL_REQUEST"/);
+});
+
+test("3.2: request links carry only the request; an unusable request fills nothing in", () => {
+  assert.match(read("app/(workspace)/accounting/requests/page.tsx"), /href=\{`\/accounting\/staff-advances\?request=\$\{r\.id\}`\}/);
+  const page = read("app/(workspace)/accounting/staff-advances/page.tsx");
+  assert.match(page, /requestParam === null && \/\^\\d\{1,10\}\$\/\.test\(query\.employee/);
+  assert.match(page, /Give a separate advance \(not for a request\)/);
+  assert.match(read("lib/staff-advance-actions.ts"), /const back = backRequest \? `\$\{PAGE\}\?request=\$\{backRequest\}&`/);
+});
+
+test("3.3: going live always makes one merge point; undo instructions match", () => {
+  const go = readFileSync(new URL("../docs/GO_LIVE.md", import.meta.url), "utf8");
+  assert.match(go, /git merge --no-ff feat\/ledger-dry-run/);
+  assert.match(readFileSync(new URL("../CLAUDE.md", import.meta.url), "utf8"), /git merge --no-ff feat\/ledger-dry-run/);
 });

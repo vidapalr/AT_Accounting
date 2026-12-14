@@ -37,6 +37,20 @@ export function totalsFromGroups(groups: Array<{ stage: string; count: number; v
   return out;
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.59 part 2, review 3.4 on D4-01): the "closed in the last 90 days" window, worked
+ * out from India's business date by the app. Before: the database's CURDATE() (its own clock, UTC on most hosts),
+ * so between midnight and 5:30 am IST the window was a day behind the date the deal was closed on; future-dated
+ * closures were not left out. Now: from = today - 89 days, to = today (90 dates, today included); the query uses
+ * closed_on BETWEEN from AND to. Pure (no clock): pass today.
+ */
+export function closedWindow(todayIso: string): { from: string; to: string } {
+  const d = new Date(`${todayIso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 89);
+  return { from: d.toISOString().slice(0, 10), to: todayIso };
+}
+
 /** Won share of closed deals, as a whole percent, or null when nothing is closed yet. */
 export function winRate(won: number, lost: number): number | null {
   const closed = won + lost;

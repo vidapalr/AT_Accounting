@@ -19,6 +19,7 @@ const paise = (v: unknown) => BigInt(Math.round(Number(v ?? 0) * 100));
 const rupees = (p: bigint) => `₹${(p / 100n).toLocaleString("en-IN")}.${String(p % 100n).padStart(2, "0")}`;
 const pretty = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 const right: React.CSSProperties = { ...cell, textAlign: "right" };
+const formGrid: React.CSSProperties = { display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", alignItems: "end" };
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("salary");
@@ -74,6 +75,42 @@ async function Content({ searchParams }: Props) {
   }
 
   const owing = people.filter((p) => paise(p.given) - paise(p.taken) > 0n);
+  // Date, paid from, how, instalment, note, notes counted and the button: the same for both advance forms.
+  const commonFields = (
+    <>
+          <label>Date<input type="date" name="given_on" defaultValue={today} max={today} required style={field} /></label>
+          <label>Paid from
+            <select name="account" required defaultValue="" style={field}>
+              <option value="" disabled>Choose…</option>
+              {payFrom.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+            </select>
+          </label>
+          <label>How
+            <select name="how" required defaultValue="CASH" style={field}>
+              <option value="CASH">Cash</option><option value="UPI">UPI</option><option value="BANK_TRANSFER">Bank transfer</option><option value="CHEQUE">Cheque</option>
+            </select>
+          </label>
+          <label>Take off each month (₹, optional)<input name="instalment" inputMode="decimal" placeholder="empty = all at once" style={field} /></label>
+          <label>Note (optional)<input name="note" maxLength={300} style={field} /></label>
+          <CashCounter direction="OUT" person="staff member" banks={banks.map((b) => ({ id: Number(b.id), label: `${String(b.bank_name)}${b.account_number_last4 ? ` ••${b.account_number_last4}` : ""}` }))} amountField="amount" cashWhen={{ field: "account", prefix: "CASH:" }} name="cash_notes" />
+          <div><SubmitButton label="Give advance" question="Give this advance? Money leaves the chosen cash drawer or bank now." /></div>
+    </>
+  );
+  // The plain advance form: person and amount typed here (never filled from a request).
+  const plainForm = (
+    <form action={giveStaffAdvanceAction} style={formGrid}>
+      <input type="hidden" name="mode" value="PLAIN" />
+      <label>Person
+        <select name="employee_id" required defaultValue={requestParam === null && /^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
+          <option value="" disabled>Choose…</option>
+          {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
+        </select>
+      </label>
+      <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={requestParam === null && /^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
+          {commonFields}
+    </form>
+  );
+
   const totalOwed = owing.reduce((t, p) => t + paise(p.given) - paise(p.taken), 0n);
 
   return (
@@ -97,48 +134,40 @@ async function Content({ searchParams }: Props) {
       </section>
 
       <section style={box}>
-        <h2>{request ? `Give the advance for request #${request.id}` : "Give an advance"}</h2>
-        {requestProblem && <p style={{ color: "#b91c1c" }}>{requestProblem} You can still give a plain advance below.</p>}
-        <form action={giveStaffAdvanceAction} style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", alignItems: "end" }}>
-          {request ? (
-            <>
-              {/* From an approved request: person and amount come from the request in the database and cannot be changed here; the save checks them again against the request. */}
+        {/*
+          Author: Ravi Shanker Vidapalapati
+          Change (14 Dec 2026, tracker 1.59 part 2, review 3.2): opened from a request, only the request is used.
+          Before: the link also carried the person and amount, and when the request could not be used the plain form
+          was filled with them, so a separate advance could be given by mistake. Now: the link carries only the request
+          number; a usable request shows its own form (person and amount from the database); an unusable one shows why,
+          nothing is filled in, and a separate advance is a deliberate choice ("Give a separate advance").
+        */}
+        {request ? (
+          <>
+            <h2>Give the advance for request #{String(request.id)}</h2>
+            <form action={giveStaffAdvanceAction} style={formGrid}>
               <input type="hidden" name="mode" value="REQUEST" />
               <input type="hidden" name="request_id" value={String(request.id)} />
               <input type="hidden" name="employee_id" value={String(request.employee_id)} />
               <input type="hidden" name="amount" value={String(Number(request.amount))} />
               <p style={{ margin: 0 }}>Person<br /><strong>{String(request.full_name)}</strong></p>
               <p style={{ margin: 0 }}>Approved amount<br /><strong>{rupees(paise(request.amount))}</strong></p>
-            </>
-          ) : (
-            <>
-              <input type="hidden" name="mode" value="PLAIN" />
-              <label>Person
-                <select name="employee_id" required defaultValue={/^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
-                  <option value="" disabled>Choose…</option>
-                  {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
-                </select>
-              </label>
-              <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
-            </>
-          )}
-          <label>Date<input type="date" name="given_on" defaultValue={today} max={today} required style={field} /></label>
-          <label>Paid from
-            <select name="account" required defaultValue="" style={field}>
-              <option value="" disabled>Choose…</option>
-              {payFrom.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
-            </select>
-          </label>
-          <label>How
-            <select name="how" required defaultValue="CASH" style={field}>
-              <option value="CASH">Cash</option><option value="UPI">UPI</option><option value="BANK_TRANSFER">Bank transfer</option><option value="CHEQUE">Cheque</option>
-            </select>
-          </label>
-          <label>Take off each month (₹, optional)<input name="instalment" inputMode="decimal" placeholder="empty = all at once" style={field} /></label>
-          <label>Note (optional)<input name="note" maxLength={300} style={field} /></label>
-          <CashCounter direction="OUT" person="staff member" banks={banks.map((b) => ({ id: Number(b.id), label: `${String(b.bank_name)}${b.account_number_last4 ? ` ••${b.account_number_last4}` : ""}` }))} amountField="amount" cashWhen={{ field: "account", prefix: "CASH:" }} name="cash_notes" />
-          <div><SubmitButton label="Give advance" question="Give this advance? Money leaves the chosen cash drawer or bank now." /></div>
-        </form>
+          {commonFields}
+            </form>
+          </>
+        ) : null}
+        {requestParam !== null && !request && <p style={{ color: "#b91c1c" }}>{requestProblem} Nothing is filled in. If you need to give a different advance, choose &ldquo;Give a separate advance&rdquo; below.</p>}
+        {requestParam === null ? (
+          <>
+            <h2>Give an advance</h2>
+            {plainForm}
+          </>
+        ) : (
+          <details style={{ marginTop: 16 }}>
+            <summary style={{ cursor: "pointer", fontWeight: 700 }}>Give a separate advance (not for a request)</summary>
+            {plainForm}
+          </details>
+        )}
       </section>
 
       <section style={box}>

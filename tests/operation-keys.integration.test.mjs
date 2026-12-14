@@ -12,13 +12,17 @@ import { randomUUID } from "node:crypto";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const BIZ = 900005;
-let pool, ops, sendForApproval;
+const BIZ2 = 900006; // a second company, for "same reference in two companies"
+let pool, ops, sendForApproval, spendingRoute, sar;
 
 async function cleanup() {
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
-  await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ?", [BIZ]);
-  await pool.query("DELETE FROM acct_approval_requests WHERE legal_business_id = ?", [BIZ]);
-  await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [BIZ]);
+  for (const b of [BIZ, BIZ2]) {
+    for (const t of ["acct_operation_keys", "acct_approval_requests", "acct_staff_requests", "acct_employees"]) {
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [b]);
+    }
+    await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [b]);
+  }
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
 }
 
@@ -32,8 +36,11 @@ before(async () => {
   });
   ops = await import("../src/lib/operation-keys.ts");
   ({ sendForApproval } = await import("../src/lib/approval-request-create.ts"));
+  ({ spendingRoute } = await import("../src/lib/ai/spending-route.ts"));
+  sar = await import("../src/lib/staff-advance-request.ts");
   await cleanup();
-  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, 'Operation keys test')", [BIZ]);
+  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, 'Operation keys test'), (?, 'Second company')", [BIZ, BIZ2]);
+  await pool.query("INSERT INTO acct_employees (id, legal_business_id, full_name, monthly_salary, created_by) VALUES (900501, ?, 'Test person', 15000, 1)", [BIZ]);
 });
 
 after(async () => {
@@ -99,5 +106,92 @@ test("an assistant draft's approval request is made once, apart from what the dr
   const req = { kind: "SHOP_SPENDING", amountPaise: 1000000n, summary: "Assistant", payload: { amount: "10000" }, opKey: ops.aiDraftRequestKey(7171) };
   assert.equal(await sendForApproval(user, req), "sent");
   assert.equal(await sendForApproval(user, req), "already"); // retry after a failure before the draft was marked done
-  assert.equal(await inTx((c) => ops.claimOperation(c, BIZ, ops.aiDraftKey(7171), 1)), null); // the draft's own save key is separate
+  assert.equal(await inTx((c) => ops.claimOperation(c, BIZ, ops.aiDraftKey(7171), 1)), null); // the older request key is separate
+});
+
+// ---- Tracker 1.59 part 2 (review 3.1 and "additional tests"), Author: Ravi Shanker Vidapalapati, 14 Dec 2026 ----
+
+test("assistant: request saved, draft interrupted, then the limit goes up: the retry keeps the request and cannot save", { skip: !enabled }, async () => {
+  const user = { id: 1, legal_business_id: BIZ, role: "CASHIER" };
+  const key = ops.aiDraftKey(8181);
+  assert.equal(await sendForApproval(user, { kind: "SHOP_SPENDING", amountPaise: 1000000n, summary: "₹10,000", payload: {}, opKey: key }), "sent");
+  // ...the draft was never marked done. Retry: the limit is now ₹15,000 (no approval needed) and the role changed.
+  for (const overLimit of [false, true]) {
+    const done = await ops.findOperation(pool, BIZ, [key, ops.aiDraftRequestKey(8181)]);
+    assert.equal(spendingRoute(done, () => overLimit), "already-requested");
+  }
+  // Even if something tried to save it directly, the same reference is already the request.
+  const used = await inTx((c) => ops.claimOperation(c, BIZ, key, 1));
+  assert.equal(used.recordType, "APPROVAL_REQUEST");
+  const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM acct_approval_requests WHERE legal_business_id = ? AND summary = '₹10,000'", [BIZ]);
+  assert.equal(Number(n), 1);
+});
+
+test("assistant: saved directly, then the limit goes down: the retry keeps the save and sends no request", { skip: !enabled }, async () => {
+  const key = ops.aiDraftKey(8282);
+  await inTx(async (c) => { await ops.claimOperation(c, BIZ, key, 1); await ops.recordOperation(c, BIZ, key, { type: "EXPENSE", id: 5, no: "EXP-0005", link: "/accounting/expenses" }); });
+  const done = await ops.findOperation(pool, BIZ, [key]);
+  assert.equal(spendingRoute(done, () => true), "already-saved");
+  assert.equal(await sendForApproval({ id: 1, legal_business_id: BIZ, role: "CASHIER" }, { kind: "SHOP_SPENDING", amountPaise: 1n, summary: "x", payload: {}, opKey: key }), "already");
+});
+
+test("the same reference in two companies is two separate things", { skip: !enabled }, async () => {
+  const key = ops.approvalKey(9191);
+  assert.equal(await inTx((c) => ops.claimOperation(c, BIZ, key, 1)), null);
+  assert.equal(await inTx((c) => ops.claimOperation(c, BIZ2, key, 1)), null);
+  assert.equal(await ops.findOperation(pool, BIZ2, [ops.approvalKey(4242)]), null); // company 1's record is not seen by company 2
+});
+
+test("database file 135 missing: no protection, the caller is told, nothing breaks", { skip: !enabled }, async () => {
+  await pool.query("RENAME TABLE acct_operation_keys TO acct_operation_keys_hidden");
+  try {
+    let told = false;
+    assert.equal(await inTx((c) => ops.claimOperation(c, BIZ, ops.approvalKey(1), 1, () => { told = true; })), null);
+    assert.equal(told, true);
+    assert.equal(await ops.findOperation(pool, BIZ, [ops.approvalKey(1)]), null);
+  } finally {
+    await pool.query("RENAME TABLE acct_operation_keys_hidden TO acct_operation_keys");
+  }
+});
+
+const newRequest = async (amount) => {
+  const [r] = await pool.query(
+    "INSERT INTO acct_staff_requests (legal_business_id, employee_id, kind, amount, status) VALUES (?, 900501, 'ADVANCE', ?, 'APPROVED')", [BIZ, amount]);
+  return r.insertId;
+};
+
+test("staff advance: two payments against one approved request at the same moment: one is given, the other refused", { skip: !enabled }, async () => {
+  const rq = await newRequest(4000);
+  const a = await pool.getConnection(), b = await pool.getConnection();
+  try {
+    await a.beginTransaction(); await b.beginTransaction();
+    await sar.holdApprovedRequest(a, BIZ, rq, 900501, 400000n);
+    const bTry = sar.holdApprovedRequest(b, BIZ, rq, 900501, 400000n).then(() => "held", (e) => e.message); // waits on a
+    await new Promise((r) => setTimeout(r, 300));
+    await sar.markRequestGiven(a, BIZ, rq, 111);
+    await a.commit();
+    assert.match(await bTry, /already given/);
+    await b.rollback();
+  } finally { a.release(); b.release(); }
+  const [[r]] = await pool.query("SELECT advance_id FROM acct_staff_requests WHERE id = ?", [rq]);
+  assert.equal(Number(r.advance_id), 111);
+});
+
+test("staff advance: a failure after the money step but before finishing leaves the request not given", { skip: !enabled }, async () => {
+  const rq = await newRequest(2500);
+  await assert.rejects(inTx(async (c) => {
+    await sar.holdApprovedRequest(c, BIZ, rq, 900501, 250000n);
+    await sar.markRequestGiven(c, BIZ, rq, 222);
+    throw new Error("cash notes did not add up"); // e.g. the handover check fails after the advance row was written
+  }));
+  const [[r]] = await pool.query("SELECT advance_id FROM acct_staff_requests WHERE id = ?", [rq]);
+  assert.equal(r.advance_id, null);
+  await inTx((c) => sar.holdApprovedRequest(c, BIZ, rq, 900501, 250000n)); // still available to give properly
+});
+
+test("staff advance: a different amount, another person, or an unapproved request is refused", { skip: !enabled }, async () => {
+  const rq = await newRequest(4000);
+  await assert.rejects(inTx((c) => sar.holdApprovedRequest(c, BIZ, rq, 900501, 600000n)), /approved for ₹4,000/);
+  await assert.rejects(inTx((c) => sar.holdApprovedRequest(c, BIZ, rq, 900999, 400000n)), /not an approved advance request/);
+  await assert.rejects(inTx((c) => sar.holdApprovedRequest(c, BIZ2, rq, 900501, 400000n)), /not an approved advance request/);
 });

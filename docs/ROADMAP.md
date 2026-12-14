@@ -658,6 +658,15 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Review D4 corrections, part 2 (14 Dec 2026; no migration; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- Assistant shop spending: `findOperation` looks up what the draft already did before any limit is worked out; `spendingRoute` (src/lib/ai/spending-route.ts) keeps an earlier request or save whatever the limit or role is now; the request and the direct save claim the same reference `ai-draft-<id>`, and `saveShopSpending` refuses a reference already used by a request.
+- Staff advance: request links carry only `?request=<id>`; the page reads everything from the database; an unusable request fills nothing in and a separate advance sits behind "Give a separate advance (not for a request)"; fixable refusals return to the same request. Request checks moved to `src/lib/staff-advance-request.ts` (`holdApprovedRequest`, `markRequestGiven`).
+- Deals: `closedWindow(today)` from India's date; `closed_on BETWEEN from AND to` (90 dates, future left out); no database clock.
+- Going live: `git merge --no-ff` always (one "Release" merge point); undo `git revert -m 1 HEAD` checked against `git log`; a fast-forwarded release is undone by reverting its commit range. Rehearsed on a copy (see the release records).
+- Database-level tests now 12: limit and role change between assistant retries, saved then limit down, two companies, 135 missing, two payments against one approved request, failure partway, wrong amount / person / company.
+
 ## Review D4 corrections (14 Dec 2026; no migration; tracker 1.59)
 
 Author: Ravi Shanker Vidapalapati.
