@@ -159,3 +159,46 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 134 | 134_quality_documents.sql | Unknown |  |  |  |  |
 | 135 | 135_operation_keys.sql | Unknown |  |  |  |  |
 | 136 | 136_approval_post_attempt.sql | Unknown |  |  |  |  |
+
+127.0.0.1:3306/u629163322_abhiram_cms/		https://auth-db1555.hstgr.io/index.php?route=/database/sql&db=u629163322_abhiram_cms
+
+   Showing rows 25 - 49 (96 total, Query took 0.2367 seconds.) [file: 066_BILL_TERMS.SQL... - 090_GST.SQL...]
+
+
+-- Author: Ravi Shanker Vidapalapati
+-- Created (14 Dec 2026, tracker 1.59 part 4, review 3.2) by scripts/migration-register.mjs. Do not edit by hand.
+-- What it does: READS ONLY. For each database file from 041 it counts how many of the tables, columns and keys the
+-- file creates exist on THIS database exactly as the file makes them (a unique key must be unique with exactly its
+-- columns; a column must have its type, unsigned, NOT NULL and number default), and says Present, Missing or
+-- Partly present or different. "check by hand" means part of the file (a data change, or a structure change it
+-- cannot look for) needs a person: such a file is not Verified by this script alone. Paste it whole in phpMyAdmin
+-- (SQL tab) on the LIVE database and copy the results into docs/LIVE_DATABASE.md. It changes nothing.
+
+SELECT '041_shop_email_verification.sql' AS file, 3 AS expected, (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acc[...]
+
+file   	expected	found	result	
+066_bill_terms.sql	2	2	Present (data change: check by hand)	
+067_customer_notes.sql	1	1	Present	
+068_leads.sql	1	1	Present	
+069_deals.sql	1	1	Present	
+070_lots.sql	4	4	Present	
+071_serials.sql	3	3	Present	
+072_cash_note_log.sql	1	1	Present	
+073_reel_tracks.sql	1	1	Present	
+074_wa_broadcasts.sql	5	5	Present (data change: check by hand)	
+075_supplier_payment_batches.sql	2	2	Present	
+076_owner_accounts_cash_destinations.sql	8	8	Present	
+077_wa_status_log.sql	1	1	Present	
+078_follow_ups.sql	4	4	Present	
+079_service_tickets.sql	3	3	Present	
+080_budgets.sql	2	2	Present	
+081_approval_requests.sql	1	1	Present	
+082_customer_credit.sql	2	2	Present	
+083_business_hosts_and_brand.sql	1	1	Present (data change: check by hand)	
+084_letter_templates.sql	1	1	Present	
+085_account_map.sql	1	1	Present	
+086_business_payment_account.sql	1	1	Present (data change: check by hand)	
+087_document_number_codes.sql	0	0	data change: check by hand	
+088_payroll.sql	16	16	Present (data change: check by hand)	
+089_tax_and_year_end.sql	8	8	Present	
+090_gst.sql	27	27	Present (data change: check by hand)	
