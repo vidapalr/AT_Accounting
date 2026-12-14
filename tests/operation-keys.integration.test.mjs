@@ -195,3 +195,61 @@ test("staff advance: a different amount, another person, or an unapproved reques
   await assert.rejects(inTx((c) => sar.holdApprovedRequest(c, BIZ, rq, 900999, 400000n)), /not an approved advance request/);
   await assert.rejects(inTx((c) => sar.holdApprovedRequest(c, BIZ2, rq, 900501, 400000n)), /not an approved advance request/);
 });
+
+// ---- Tracker 1.59 part 3 (review of 14 Dec, 16:37), Author: Ravi Shanker Vidapalapati ----
+
+test("assistant attempts: a slow older attempt cannot overwrite a newer attempt's result", { skip: !enabled }, async () => {
+  const { claimDraftAttempt, finishDraftAttempt } = await import("../src/lib/ai/draft-attempt.ts");
+  const [ins] = await pool.query(
+    "INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, created_by, status) VALUES (?, 'SHOP_SPENDING', 'attempt test', '{}', 1, 'WAITING')", [BIZ]);
+  const id = ins.insertId;
+  const first = await claimDraftAttempt(pool, BIZ, id, 1);
+  assert.equal(first, 1);
+  assert.equal(await claimDraftAttempt(pool, BIZ, id, 2), null, "a second press while it is being saved is refused");
+  // The first attempt hangs; after 5 minutes it is put back, and a new attempt starts and finishes.
+  await pool.query("UPDATE acct_ai_drafts SET status = 'FAILED' WHERE id = ?", [id]);
+  const second = await claimDraftAttempt(pool, BIZ, id, 2);
+  assert.equal(second, 2);
+  assert.equal(await finishDraftAttempt(pool, BIZ, id, second, true, "Saved as EXP-0009", "/accounting/expenses"), true);
+  // The old attempt finally finishes: it changes nothing.
+  assert.equal(await finishDraftAttempt(pool, BIZ, id, first, false, "Not saved: timeout", null), false);
+  const [[d]] = await pool.query("SELECT status, result_note FROM acct_ai_drafts WHERE id = ?", [id]);
+  assert.deepEqual([d.status, d.result_note], ["DONE", "Saved as EXP-0009"]);
+  await pool.query("DELETE FROM acct_ai_drafts WHERE id = ?", [id]);
+});
+
+test("'Post it now' after an interruption: the real posting code finds the entry made the first time", { skip: !enabled }, async () => {
+  const { replayRequest } = await import("../src/lib/approval-requests.ts");
+  // A person who asked, a place and a cash drawer of this company.
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_app_users (id, full_name, password_hash, status) VALUES (900551, 'Asker', 'x', 'ACTIVE') ON DUPLICATE KEY UPDATE status = 'ACTIVE'");
+  await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (900551, ?, 'GROUP_OWNER')", [BIZ]);
+  await pool.query("INSERT INTO acct_divisions (id, legal_business_id, code, name) VALUES (900561, ?, 'TD', 'Test division')", [BIZ]);
+  await pool.query(
+    `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
+     VALUES (900571, ?, 900561, 'TC', 'Test drawer', 'SHOP_CASH', 'Test', 1, 1, 'ACTIVE')`, [BIZ]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  try {
+    // The first post made EXP-0042 and recorded it under the request's reference, then the app stopped.
+    const requestId = 777001;
+    await inTx(async (c) => {
+      await ops.claimOperation(c, BIZ, ops.approvalKey(requestId), 1);
+      await ops.recordOperation(c, BIZ, ops.approvalKey(requestId), { type: "EXPENSE", id: 42, no: "EXP-0042", link: "/accounting/expenses" });
+    });
+    const [[before]] = await pool.query("SELECT COUNT(*) AS n FROM acct_expenses WHERE legal_business_id = ?", [BIZ]);
+    const payload = { kind: "TRANSPORT", note: "Auto", payee: "", amount: "7000", drawer: "900571", cash_notes: "" };
+    const again = await replayRequest((await import("../src/lib/db.ts")).db, "SHOP_SPENDING", payload, 900551, "Owner", requestId);
+    assert.equal(again.ok, true);
+    assert.equal(again.id, 42);
+    assert.match(again.note, /Already posted as EXP-0042; nothing was added twice/);
+    const [[after]] = await pool.query("SELECT COUNT(*) AS n FROM acct_expenses WHERE legal_business_id = ?", [BIZ]);
+    assert.equal(Number(after.n), Number(before.n), "no second expense");
+  } finally {
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_cash_accounts WHERE id = 900571");
+    await pool.query("DELETE FROM acct_divisions WHERE id = 900561");
+    await pool.query("DELETE FROM acct_user_access WHERE user_id = 900551");
+    await pool.query("DELETE FROM acct_app_users WHERE id = 900551");
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  }
+});

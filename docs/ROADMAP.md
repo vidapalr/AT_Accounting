@@ -98,13 +98,14 @@ Nothing is removed until the owner approves this table. Old links will redirect.
 
 The hosting service builds and publishes whenever the connected branch changes, so **merging to `main` is going live**. Database changes are not applied automatically.
 
-1. Run every pending file in `migrations/` in phpMyAdmin, in number order, **before** merging. They are safe to run twice.
+<!-- Changed 14 Dec 2026 (tracker 1.59 part 3, review 3.1), Ravi Shanker Vidapalapati: points to the one register and the release records. -->
+1. Run every database file the register **docs/MIGRATIONS.md** shows as not yet run on live, in number order, **before** merging, and fill its live columns. They are safe to run twice. 135_operation_keys is required for duplicate protection.
 2. Check environment variables on the hosting service (WhatsApp keys only if automatic sending is used).
-3. Merge the pull request. The site rebuilds; the build installs new packages by itself.
-4. Open the site, sign in, and check Dashboard, Reports and one invoice.
-5. Roll back by reverting the merge if needed; migrations only add things, so they do not need undoing.
+3. Merge with `git merge --no-ff feat/ledger-dry-run -m "Release <date>"` (one merge point). The site rebuilds; the build installs new packages by itself.
+4. Open the site, sign in, and check Dashboard, Reports and one invoice. Tick the production check in the release record (`docs/releases/`).
+5. Roll back with the steps in that release record (code, then the data checklist). Migrations only add things, so they do not need undoing.
 
-Migrations so far (see GO_LIVE for the full list): 001 investor capital account; 002 missing live columns; 003 set-up costs; 004 opening date; 005 returns, refunds, damaged stock; 006 set-up cost asset; 007 business settings; 008 WhatsApp reports; 009 barcodes for existing products; 010 customers; 011 catalogue photos and new-stock events; 012 customer message log; 013 staff stock reports (WhatsApp); 014 online shop switch per product; 015 Instagram post history; 016 shop price per size/colour; 017 GST-ready columns (switched off); 018 supplier returns (debit notes), supplier refunds and free stock; 019 items on approval (customer takes items home to try); 020 daily cash closing; ... 088 payroll; 089 income tax and year-end pack; 090 GST.
+The full list of database files, with what each is for, is **docs/MIGRATIONS.md** (the one register).
 
 ## 8. Known open items
 
@@ -657,6 +658,15 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Payroll (06): a failure reading staff advances stops "Work out payslips" with a plain message instead of taking back ₹0; the closed-month check before paying salary and the advances column on the payroll screen follow the same rule.
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
+
+## Review D4 corrections, part 3 (14 Dec 2026; no migration; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- `docs/MIGRATIONS.md`: the one register of database files (number, file, commit that brought it, purpose, needs first, test status, four live columns for the owner, undo note); 135 marked required. GO_LIVE and section 7 point to it; `tests/migrations-register.test.mjs` fails when a file has no row.
+- Rollback data checks: `scripts/release-rollback-checks.sql` (counts, unfinished drafts, drafts that already made something under ai-draft-<id>, open approvals; a commented-out step to close those drafts) and section 5b of the release record; `docs/releases/README.md` makes it standard.
+- Staff advance: any `request` parameter makes it a request link (`requestLink`); a broken one warns and nothing from the link is used.
+- Assistant drafts: `src/lib/ai/draft-attempt.ts`: the claim returns an attempt number (`attempts = LAST_INSERT_ID(attempts + 1)`), and only that attempt, still PROCESSING, may write the result.
+- Database tests now 14, including attempts (a late older attempt cannot overwrite) and "Post it now" through the real `replayRequest` (finds the first entry, no second expense).
 
 ## Review D4 corrections, part 2 (14 Dec 2026; no migration; tracker 1.59)
 
