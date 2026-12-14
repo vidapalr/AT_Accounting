@@ -55,7 +55,7 @@ test("returns and refunds use India's date for 'today'", () => {
 });
 
 test("a staff advance request is marked given, or nothing is saved", () => {
-  const src = read("lib/staff-advance-actions.ts");
-  assert.doesNotMatch(src, /\.catch\(\(\) => undefined\)/);
-  assert.match(src, /if \(u\.affectedRows !== 1\) throw new Stop/); // tightened again in review D3-01
+  assert.doesNotMatch(read("lib/staff-advance-actions.ts"), /\.catch\(\(\) => undefined\)/);
+  // Tightened again in review D3-01 and moved to staff-advance-request.ts in 1.59 part 2 (tested on a database there).
+  assert.match(read("lib/staff-advance-request.ts"), /if \(u\.affectedRows !== 1\) throw new RequestProblem/);
 });

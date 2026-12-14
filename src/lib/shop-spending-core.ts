@@ -52,6 +52,9 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
     const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id, () => { unguarded = true; });
     if (used) {
       await conn.rollback();
+      // Change (14 Dec 2026, tracker 1.59 part 2, review 3.1): the same reference was used to send this for approval,
+      // so it is never also saved directly; the approval will post it.
+      if (used.recordType === "APPROVAL_REQUEST") throw new QuickExpenseError("This was already sent for approval, so it is not saved directly. The approval will post it.");
       return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
     }
 

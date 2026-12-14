@@ -7,8 +7,7 @@ import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
-import { advanceAgainstRequestProblem } from "@/lib/staff-requests";
+import { holdApprovedRequest, markRequestGiven, RequestProblem } from "@/lib/staff-advance-request";
 import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
@@ -41,7 +40,15 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   const note = text("note").slice(0, 300);
   const account = /^(CASH|BANK|INVESTOR):([1-9]\d*)$/.exec(text("account"));
   const how = text("how");
-  const fail = (m: string) => redirect(`${PAGE}?error=${encodeURIComponent(m)}`);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.59 part 2, review 3.2): after a fixable refusal (no account chosen, a wrong
+   * date, notes not adding up) a request advance goes back to the same request. Before: back to the plain page, where
+   * the request was lost. A plain advance goes back to the plain page as before.
+   */
+  const backRequest = text("mode") === "REQUEST" && /^[1-9]\d{0,9}$/.test(text("request_id")) ? text("request_id") : "";
+  const back = backRequest ? `${PAGE}?request=${backRequest}&` : `${PAGE}?`;
+  const fail = (m: string) => redirect(`${back}error=${encodeURIComponent(m)}`);
 
   if (!Number.isInteger(employeeId) || employeeId <= 0) fail("Choose the person");
   if (amount <= 0n) fail("Type the amount in rupees");
@@ -88,23 +95,7 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
     if ((fromRequest || rawRequest !== "") && requestId === 0) {
       throw new Stop("This advance was for a staff request, but the request is missing or not valid. Nothing was given. Open it again from Requests and approvals.");
     }
-    if (requestId > 0) {
-      let reqs: Row[];
-      try {
-        [reqs] = await conn.execute<Row[]>(
-          `SELECT id, ROUND(amount * 100) AS paise, advance_id FROM acct_staff_requests
-            WHERE legal_business_id = ? AND id = ? AND employee_id = ? AND kind = 'ADVANCE' AND status = 'APPROVED' FOR UPDATE`,
-          [businessId, requestId, employeeId]
-        );
-      } catch (e) {
-        if (isMissingTable(e) || isMissingColumn(e)) throw new Stop("Staff requests are not set up yet (database step 111). Nothing was given.");
-        throw e;
-      }
-      if (!reqs[0]) throw new Stop("That is not an approved advance request for this person. Nothing was given.");
-      if (reqs[0].advance_id !== null) throw new Stop("This request was already given. Nothing was given twice.");
-      const problem = advanceAgainstRequestProblem(amount, reqs[0].paise === null ? null : BigInt(String(reqs[0].paise)));
-      if (problem) throw new Stop(problem);
-    }
+    if (requestId > 0) await holdApprovedRequest(conn, businessId, requestId, employeeId, amount); // tracker 1.59 part 2: moved to staff-advance-request.ts
     let bankId: number | null = null;
     let cashId: number | null = null;
     if (kind === "CASH") {
@@ -140,15 +131,8 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
         throw e;
       }
     }
-    // Given for an approved request (Requests and approvals): mark it given, so it is not given twice.
-    // The approved request (checked and held above) is now marked given, in this same transaction.
-    if (requestId > 0) {
-      const [u] = await conn.execute<ResultSetHeader>(
-        `UPDATE acct_staff_requests SET advance_id = ? WHERE legal_business_id = ? AND id = ? AND advance_id IS NULL`,
-        [ins.insertId, businessId, requestId]
-      );
-      if (u.affectedRows !== 1) throw new Stop("The request could not be marked as given, so nothing was given. Please try again.");
-    }
+    // The approved request (checked and held above) is marked given in this same transaction.
+    if (requestId > 0) await markRequestGiven(conn, businessId, requestId, ins.insertId);
     target = `${PAGE}?saved=${encodeURIComponent(`${no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} given to ${emps[0].full_name}.`)}`;
     await recordOperation(conn, businessId, opKey, { type: "STAFF_ADVANCE", id: ins.insertId, no, link: target });
     await conn.commit();
@@ -156,7 +140,7 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
     await conn.rollback().catch(() => {});
     if (isRedirect(error)) throw error;
     if (error instanceof AlreadyGiven) target = error.link;
-    else if (error instanceof Stop) target = `${PAGE}?error=${encodeURIComponent(error.message)}`;
+    else if (error instanceof Stop || error instanceof RequestProblem) target = `${back}error=${encodeURIComponent(error.message)}`;
     else console.error("Staff advance failed:", error);
   } finally {
     conn.release();

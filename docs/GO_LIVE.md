@@ -27,7 +27,7 @@ git checkout feat/ledger-dry-run
 git pull
 git checkout main
 git pull
-git merge feat/ledger-dry-run
+git merge --no-ff feat/ledger-dry-run -m "Release <date>"
 git push origin main
 git checkout feat/ledger-dry-run
 
@@ -35,6 +35,10 @@ git checkout feat/ledger-dry-run
 Dashboard, Reports, one invoice, /shop opens (even in a private window), a product's Post to Instagram page.
 
 ## Undo
+<!-- Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, review 3.3): the merge always makes one "Release" merge
+point (--no-ff), so this one revert undoes the whole release. Before: a plain merge could fast-forward, and then
+"revert -m 1 HEAD" undid only the last commit (rehearsed: it left the 1.59 code in place). -->
+git log --oneline -1          (must show "Release <date>"; if not, use the steps in that release's record in docs/releases/)
 git revert -m 1 HEAD
 git push origin main
 (Database changes stay; they only add tables and columns and do not break the old version.)

@@ -77,8 +77,9 @@ The app will be sold to other companies, adapted to new kinds of business and tu
   1. `cd E:\Projects\abhiram-accounting`
   2. `git checkout feat/ledger-dry-run` then `git pull` (make sure nothing is left uncommitted)
   3. `git checkout main` then `git pull`
-  4. `git merge feat/ledger-dry-run`
+  4. `git merge --no-ff feat/ledger-dry-run -m "Release <date>"` (always one merge point, so one command undoes the whole release; changed 14 Dec 2026, review 3.3)
   5. `git push origin main` (the site rebuilds automatically)
   6. `git checkout feat/ledger-dry-run` (go back to the working branch)
-  Then open the live site and check Dashboard, Reports and one invoice. To undo: `git revert -m 1 HEAD` then `git push origin main`.
+  Then open the live site and check Dashboard, Reports and one invoice. To undo a release merged this way: `git revert -m 1 HEAD` then `git push origin main` (HEAD must be the "Release" merge; check with `git log --oneline -1`). A release merged by fast-forward (no merge point) is undone with `git revert --no-edit <previous verified>..<last release commit>`, as its release record says.
+- Every release gets a record in `docs/releases/` (copy the latest): previous verified commit, release commit, final reviewed revision, database files, testing evidence, known limitations, rollback steps with a rehearsal, production check, owner approval.
 - Always list the pending migrations at that moment together with these commands.

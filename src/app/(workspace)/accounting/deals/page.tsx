@@ -5,7 +5,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { addDealAction, moveDealAction, editDealAction } from "@/lib/deal-actions";
-import { OPEN_STAGES, STAGE_LABEL, neighbour, totalsFromGroups, winRate, type Stage } from "@/lib/deals-math";
+import { OPEN_STAGES, STAGE_LABEL, closedWindow, neighbour, totalsFromGroups, winRate, type Stage } from "@/lib/deals-math";
 import { prettyPhone } from "@/lib/customer-phone";
 import styles from "../accounting.module.css";
 import { capRows } from "@/lib/list-cap";
@@ -33,7 +33,8 @@ async function Content({ searchParams }: Props) {
    * cap, and every "nothing here" message uses the database counts.
    * Before: one list of 400 cards fed both sections, so with 400 open deals the closed list could say "Nothing
    * closed yet" beside "Won 1". Now: a section is empty only when its count is 0; cards not shown are said.
-   * "Last 90 days" is exactly 90 dates including today (closed_on > today - 90 days); before, >= gave 91.
+   * "Last 90 days" is exactly 90 dates including today; before, >= gave 91. Its dates now come from closedWindow()
+   * (India's date, tracker 1.59 part 2).
    */
   const OPEN_CAP = 400, CLOSED_CAP = 200;
   let openRows: RowDataPacket[] = [];
@@ -42,21 +43,24 @@ async function Content({ searchParams }: Props) {
   let notReady = false;
   const scope = customerScopeSql(user, "customer_id", "created_by");
   const openWhere = `legal_business_id = ? AND stage IN ('ENQUIRY','QUOTED','NEGOTIATING')${scope.sql}`;
-  const closedWhere = `legal_business_id = ? AND stage IN ('WON','LOST') AND closed_on > (CURDATE() - INTERVAL 90 DAY)${scope.sql}`;
+  // Tracker 1.59 part 2 (review 3.4): India's dates from the app, not the database clock; future dates left out.
+  const window90 = closedWindow(today);
+  const closedWhere = `legal_business_id = ? AND stage IN ('WON','LOST') AND closed_on BETWEEN ? AND ?${scope.sql}`;
   const cols = `id, party_name, phone, customer_id, title, stage, note, lost_reason,
               ROUND(expected_value * 100) AS vp, DATE_FORMAT(expected_close, '%Y-%m-%d') AS close_on, expected_value,
               DATE_FORMAT(closed_on, '%d %b %Y') AS closed`;
   const params = [user.legal_business_id, ...scope.params];
+  const closedParams = [user.legal_business_id, window90.from, window90.to, ...scope.params];
   try {
     [openRows] = await db.execute<RowDataPacket[]>(
       `SELECT ${cols} FROM acct_deals WHERE ${openWhere} ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT ${OPEN_CAP + 1}`, params);
     [closedRows] = await db.execute<RowDataPacket[]>(
-      `SELECT ${cols} FROM acct_deals WHERE ${closedWhere} ORDER BY closed_on DESC, id DESC LIMIT ${CLOSED_CAP + 1}`, params);
+      `SELECT ${cols} FROM acct_deals WHERE ${closedWhere} ORDER BY closed_on DESC, id DESC LIMIT ${CLOSED_CAP + 1}`, closedParams);
     // Totals over every deal, by the database (tracker 1.55, review 10).
     [groups] = await db.execute<RowDataPacket[]>(
       `SELECT stage, COUNT(*) AS n, COALESCE(SUM(ROUND(expected_value * 100)), 0) AS vp FROM acct_deals
         WHERE (${openWhere}) OR (${closedWhere}) GROUP BY stage`,
-      [...params, ...params]);
+      [...params, ...closedParams]);
   } catch (e) {
     // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55): only "table not there yet" means not set up;
     // any other failure is shown (was: every failure read as "not set up", hiding real problems).

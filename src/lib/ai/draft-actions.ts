@@ -12,7 +12,8 @@ import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import { saveShopSpending } from "@/lib/shop-spending-core";
 import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
-import { aiDraftKey, aiDraftRequestKey, uuidFromKey } from "@/lib/operation-keys";
+import { aiDraftKey, aiDraftRequestKey, findOperation, uuidFromKey } from "@/lib/operation-keys";
+import { spendingRoute } from "@/lib/ai/spending-route";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { createSaleAction } from "@/lib/sales-actions";
 import { createPurchaseDraftAction } from "@/lib/purchase-actions";
@@ -82,11 +83,26 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
       const [w, f = ""] = amountText.split(".");
       const paise = BigInt(w) * 100n + BigInt(f.padEnd(2, "0"));
       const note = `${String(payload.note ?? "")} · from assistant draft #${id}`.slice(0, 200);
-      if (await shopSpendingNeedsApproval(user, paise)) {
-        // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.59, review D4 on D2-02): the request is
-        // tied to this draft (ai-draft-<id>-request). Before: a retry after the request was saved but before the draft
-        // was marked done sent a second request. Now: the retry finds the first one. Needs migration 135.
-        const sentNow = await sendShopSpendingForApproval(user, { kind: String(payload.kind), note, payee: String(payload.payee ?? ""), amount: amountText, drawer: Number(payload.drawerId), opKey: aiDraftRequestKey(id) }, paise);
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (14 Dec 2026, tracker 1.59 part 2, review 3.1): what this draft already did is checked FIRST
+       * (findOperation), before any limit is worked out; the request and the direct save use the same reference
+       * ai-draft-<id> (the older ai-draft-<id>-request is still looked for). Before (morning): the limit was worked
+       * out again on each try, so after a limit or role change a draft that had sent a request could also be saved.
+       * Now: one draft, one outcome. Needs migration 135; without it each try decides afresh, as before.
+       */
+      const done = await findOperation(db, user.legal_business_id, [aiDraftKey(id), aiDraftRequestKey(id)]);
+      const needs = done ? false : await shopSpendingNeedsApproval(user, paise);
+      const route = spendingRoute(done, () => needs);
+      if (route === "already-requested" || route === "already-saved") {
+        const msg = route === "already-requested"
+          ? "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page."
+          : `Already saved${done?.recordNo ? ` as ${done.recordNo}` : ""}. Nothing was saved twice.`;
+        await finish(true, route === "already-requested" ? "Already sent for approval" : "Already saved", route === "already-requested" ? "/accounting/approvals" : "/accounting/expenses");
+        go("saved", msg);
+      }
+      if (route === "request") {
+        const sentNow = await sendShopSpendingForApproval(user, { kind: String(payload.kind), note, payee: String(payload.payee ?? ""), amount: amountText, drawer: Number(payload.drawerId), opKey: aiDraftKey(id) }, paise);
         await finish(true, sentNow ? "Above your limit: sent for approval" : "Already sent for approval", "/accounting/approvals");
         go("saved", sentNow
           ? "That is above your limit, so it was sent for approval instead of being saved. Follow it on the Approvals page."
