@@ -2,6 +2,7 @@ import "server-only";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { canUseBranch } from "@/lib/scope";
@@ -28,7 +29,7 @@ export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolea
  * double-tap check does not cover a later retry, and approvals skip it). Now: the reference is claimed in the same
  * transaction as the expense; a second try returns the first expense (duplicate: true). Why: no double booking.
  */
-export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { skipDuplicateCheck?: boolean; opKey?: string | null } = {}): Promise<ShopSpendResult> {
+export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { skipDuplicateCheck?: boolean; opKey?: string | null; guard?: (conn: PoolConnection) => Promise<void> } = {}): Promise<ShopSpendResult> {
   const businessId = user.legal_business_id;
   const kind = SPENDING_KINDS[input.kind];
   if (!kind) throw new QuickExpenseError("Choose what the money was spent on.");
@@ -48,6 +49,11 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       throw new QuickExpenseError(inv ? "That place is not one you work in." : "That cash drawer is not available.");
     }
 
+    // Tracker 1.59 part 5 (review 3.2), Ravi Shanker Vidapalapati: an approval's posting proves, inside this same
+    // transaction, that it still owns the request (see approval-requests.ts postingGuard). Refused: nothing is saved.
+    // It runs BEFORE the reference is claimed, so every posting locks the request first, then the reference (the same
+    // order as the final result step): two attempts wait for each other instead of deadlocking.
+    if (opts.guard) await opts.guard(conn);
     let unguarded = !opts.opKey;
     const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id, () => { unguarded = true; });
     if (used) {
@@ -57,6 +63,7 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       if (used.recordType === "APPROVAL_REQUEST") throw new QuickExpenseError("This was already sent for approval, so it is not saved directly. The approval will post it.");
       return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
     }
+
 
     /*
      * Author: Ravi Shanker Vidapalapati

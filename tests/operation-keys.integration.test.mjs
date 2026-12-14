@@ -18,7 +18,7 @@ let pool, ops, sendForApproval, spendingRoute, sar;
 async function cleanup() {
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   for (const b of [BIZ, BIZ2]) {
-    for (const t of ["acct_operation_keys", "acct_approval_requests", "acct_staff_requests", "acct_employees"]) {
+    for (const t of ["acct_operation_keys", "acct_approval_requests", "acct_staff_requests", "acct_employees", "acct_expense_payments", "acct_expenses", "acct_document_sequences"]) {
       await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [b]);
     }
     await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [b]);
@@ -218,7 +218,10 @@ test("assistant attempts: a slow older attempt cannot overwrite a newer attempt'
   await pool.query("DELETE FROM acct_ai_drafts WHERE id = ?", [id]);
 });
 
-test("'Post it now' after an interruption: the real posting code finds the entry made the first time", { skip: !enabled }, async () => {
+// What this verifies (honest scope, review 5): the real replayRequest, given a reference that is already recorded,
+// answers with that record and inserts no expense. It does NOT create the first expense or the POSTING request;
+// the end-to-end test below does.
+test("replay with a reference already recorded answers with that record and adds no expense (reference level)", { skip: !enabled }, async () => {
   const { replayRequest } = await import("../src/lib/approval-requests.ts");
   // A person who asked, a place and a cash drawer of this company.
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
@@ -238,7 +241,7 @@ test("'Post it now' after an interruption: the real posting code finds the entry
     });
     const [[before]] = await pool.query("SELECT COUNT(*) AS n FROM acct_expenses WHERE legal_business_id = ?", [BIZ]);
     const payload = { kind: "TRANSPORT", note: "Auto", payee: "", amount: "7000", drawer: "900571", cash_notes: "" };
-    const again = await replayRequest((await import("../src/lib/db.ts")).db, "SHOP_SPENDING", payload, 900551, "Owner", requestId);
+    const again = await replayRequest((await import("../src/lib/db.ts")).db, "SHOP_SPENDING", payload, 900551, "Owner", requestId, { businessId: BIZ, guarded: false }); // no request row in this reference-level test
     assert.equal(again.ok, true);
     assert.equal(again.id, 42);
     assert.match(again.note, /Already posted as EXP-0042; nothing was added twice/);
@@ -252,4 +255,223 @@ test("'Post it now' after an interruption: the real posting code finds the entry
     await pool.query("DELETE FROM acct_app_users WHERE id = 900551");
     await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   }
+});
+
+// ---- Tracker 1.59 part 4 (review of 14 Dec 20:10, section 5), Author: Ravi Shanker Vidapalapati ----
+// End to end, on the real database and the real posting code:
+//   1. an approved ₹700 shop-spending request is POSTING (attempt 1) and the first posting really creates the expense;
+//   2. the app stops before the approval is marked done (the request stays POSTING);
+//   3. "Post it now" (attempt 2) finds that expense, adds none, marks the request APPROVED with the expense's id and
+//      writes one "posted" history line;
+//   4. the slow first attempt then finishes: it writes nothing (superseded).
+// Checked: exactly one expense, of ₹700, linked to the request; the request APPROVED once; one APPROVAL_POSTED line.
+test("'Post it now' end to end: one real expense, the right amount, one final approval, one history line", { skip: !enabled }, async () => {
+  const { replayRequest, postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  let requestId = 0;
+  try {
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_app_users (id, full_name, password_hash, status) VALUES (900552, 'Asker two', 'x', 'ACTIVE') ON DUPLICATE KEY UPDATE status = 'ACTIVE'");
+  await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (900552, ?, 'GROUP_OWNER')", [BIZ]);
+  await pool.query("INSERT INTO acct_divisions (id, legal_business_id, code, name) VALUES (900562, ?, 'TD2', 'Test division 2')", [BIZ]);
+  await pool.query(
+    `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
+     VALUES (900572, ?, 900562, 'TC2', 'Test drawer 2', 'SHOP_CASH', 'Test', 2, 1, 'ACTIVE')`, [BIZ]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const payload = { kind: "TRANSPORT", note: "Auto to the bank", payee: "", amount: "700", drawer: "900572", cash_notes: "" };
+  const [ins] = await pool.query(
+    `INSERT INTO acct_approval_requests (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status, final_by, final_at, post_attempt)
+     VALUES (?, 'SHOP_SPENDING', 70000, 'Auto to the bank', ?, 900552, 'CASHIER', 'POSTING', 900552, UTC_TIMESTAMP() - INTERVAL 10 MINUTE, 1)`, [BIZ, JSON.stringify(payload)]);
+  requestId = ins.insertId;
+  const actor = { id: 900552, legal_business_id: BIZ, full_name: "Owner" };
+  const expensesOf = async () => (await pool.query("SELECT id, amount FROM acct_expenses WHERE legal_business_id = ? AND description LIKE '%Auto to the bank%'", [BIZ]))[0];
+    // 1-2. The first attempt posts for real, then the app stops before the request is marked done.
+    const first = await replayRequest(appDb, "SHOP_SPENDING", payload, 900552, "Owner", requestId, { businessId: BIZ, attempt: 1 });
+    assert.equal(first.ok, true, first.note);
+    const made = await expensesOf();
+    assert.equal(made.length, 1);
+    assert.equal(Number(made[0].amount), 700);
+    let [[req]] = await pool.query("SELECT * FROM acct_approval_requests WHERE id = ?", [requestId]);
+    assert.equal(req.status, "POSTING");
+    // 3. "Post it now": a new attempt (as postAgainRequestAction does), then the real posting.
+    await pool.query("UPDATE acct_approval_requests SET post_attempt = post_attempt + 1, final_at = UTC_TIMESTAMP() WHERE id = ?", [requestId]);
+    [[req]] = await pool.query("SELECT * FROM acct_approval_requests WHERE id = ?", [requestId]);
+    const again = await postApprovedRequest(appDb, requestId, req, actor, Number(req.post_attempt));
+    assert.equal(again.outcome, "posted");
+    assert.match(again.note, /Already posted/);
+    // 4. The slow first attempt finishes now: it must change nothing.
+    const late = await postApprovedRequest(appDb, requestId, req, actor, 1);
+    assert.equal(late.outcome, "superseded");
+    assert.equal(late.status, "APPROVED");
+    // Checks.
+    const after = await expensesOf();
+    assert.equal(after.length, 1, "exactly one expense");
+    assert.equal(Number(after[0].amount), 700, "the right amount");
+    [[req]] = await pool.query("SELECT status, result_id, post_attempt FROM acct_approval_requests WHERE id = ?", [requestId]);
+    assert.deepEqual([req.status, Number(req.result_id), Number(req.post_attempt)], ["APPROVED", Number(after[0].id), 2]);
+    const [audit] = await pool.query(
+      "SELECT action, JSON_EXTRACT(details_json, '$.attempt') AS attempt FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ? ORDER BY id", [requestId]);
+    assert.deepEqual(audit.map((a) => [a.action, Number(a.attempt)]), [["APPROVAL_POSTED", 2]], "one history line, from the attempt that owned it");
+  } finally {
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ?", [requestId]);
+    await pool.query("DELETE FROM acct_cash_accounts WHERE id = 900572");
+    await pool.query("DELETE FROM acct_divisions WHERE id = 900562");
+    await pool.query("DELETE FROM acct_user_access WHERE user_id = 900552");
+    await pool.query("DELETE FROM acct_app_users WHERE id = 900552");
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  }
+});
+
+// ---- Tracker 1.59 part 5 (review of 14 Dec 20:47), Author: Ravi Shanker Vidapalapati ----
+
+// The live check run on this fresh database (built from every file) must find every structure exactly; and it must
+// NOT report 135 or 136 as Present when the key is not unique / the column is not as the file makes it.
+test("live check: everything present on a database built from the files; a non-unique 135 key or a loose 136 column is caught", { skip: !enabled }, async () => {
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync(new URL("../scripts/verify-migrations.sql", import.meta.url), "utf8").split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim().replace(/;$/, "");
+  const run = async () => Object.fromEntries((await pool.query(sql))[0].map((r) => [r.file, String(r.result)]));
+  const ok = await run();
+  const bad = Object.entries(ok).filter(([, r]) => /^(Missing|Partly)/.test(r));
+  assert.deepEqual(bad, [], "a structure the files make was not found");
+  assert.equal(ok["135_operation_keys.sql"], "Present");
+  assert.equal(ok["136_approval_post_attempt.sql"], "Present");
+  const k135 = "SHOW INDEX FROM acct_operation_keys WHERE Key_name = 'uq_operation_key'";
+  const [[before135]] = await pool.query(k135);
+  if (before135) {
+    // The company foreign key needs an index starting with legal_business_id while the key is swapped.
+    await pool.query("ALTER TABLE acct_operation_keys ADD INDEX tmp_test_business (legal_business_id)");
+    await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD INDEX uq_operation_key (legal_business_id, op_key)");
+    try {
+      assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a non-unique key must not pass");
+      await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (op_key, legal_business_id)");
+      assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a unique key on the columns in another order must not pass");
+      await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (legal_business_id, op_key, created_by)");
+      assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a unique key with an extra column must not pass");
+    } finally {
+      await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (legal_business_id, op_key)");
+      await pool.query("ALTER TABLE acct_operation_keys DROP INDEX tmp_test_business");
+    }
+  }
+  await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT NULL DEFAULT NULL");
+  try {
+    assert.notEqual((await run())["136_approval_post_attempt.sql"], "Present", "a signed, nullable column with no default must not pass");
+  } finally {
+    await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT UNSIGNED NOT NULL DEFAULT 0");
+  }
+  assert.equal((await run())["135_operation_keys.sql"], "Present");
+});
+
+// Shared set-up for the approval races: an asker (cashier), an owner who approves, a place and an open cash drawer.
+async function approvalWorld(tag) {
+  const ids = { asker: 900560 + tag, owner: 900580 + tag, division: 900600 + tag, drawer: 900620 + tag };
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_app_users (id, full_name, password_hash, status) VALUES (?, 'Asker', 'x', 'ACTIVE'), (?, 'Owner', 'x', 'ACTIVE')", [ids.asker, ids.owner]);
+  await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (?, ?, 'GROUP_OWNER'), (?, ?, 'GROUP_OWNER')", [ids.asker, BIZ, ids.owner, BIZ]);
+  await pool.query("INSERT INTO acct_divisions (id, legal_business_id, code, name) VALUES (?, ?, ?, 'Race division')", [ids.division, BIZ, `R${tag}`]);
+  await pool.query(
+    `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
+     VALUES (?, ?, ?, ?, 'Race drawer', 'SHOP_CASH', 'Test', ?, 1, 'ACTIVE')`, [ids.drawer, BIZ, ids.division, `RD${tag}`, 100 + tag]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const note = `Race ${tag} auto`;
+  const payload = { kind: "TRANSPORT", note, payee: "", amount: "700", drawer: String(ids.drawer), cash_notes: "" };
+  const [ins] = await pool.query(
+    `INSERT INTO acct_approval_requests (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status, final_by, final_at, post_attempt)
+     VALUES (?, 'SHOP_SPENDING', 70000, ?, ?, ?, 'CASHIER', 'POSTING', ?, UTC_TIMESTAMP() - INTERVAL 10 MINUTE, 1)`, [BIZ, note, JSON.stringify(payload), ids.asker, ids.owner]);
+  const requestId = ins.insertId;
+  const expenses = async () => (await pool.query("SELECT id, amount FROM acct_expenses WHERE legal_business_id = ? AND description LIKE ?", [BIZ, `%${note}%`]))[0];
+  const request = async () => (await pool.query("SELECT * FROM acct_approval_requests WHERE id = ?", [requestId]))[0][0];
+  const audits = async () => (await pool.query("SELECT action, JSON_EXTRACT(details_json, '$.attempt') AS attempt FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ? ORDER BY id", [requestId]))[0].map((a) => [a.action, a.attempt === null ? null : Number(a.attempt)]);
+  const drawerOpen = (open) => pool.query("UPDATE acct_cash_accounts SET status = ? WHERE id = ?", [open ? "ACTIVE" : "INACTIVE", ids.drawer]);
+  const cleanupWorld = async () => {
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ?", [requestId]);
+    await pool.query("DELETE FROM acct_cash_accounts WHERE id = ?", [ids.drawer]);
+    await pool.query("DELETE FROM acct_divisions WHERE id = ?", [ids.division]);
+    await pool.query("DELETE FROM acct_user_access WHERE user_id IN (?, ?)", [ids.asker, ids.owner]);
+    await pool.query("DELETE FROM acct_app_users WHERE id IN (?, ?)", [ids.asker, ids.owner]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  };
+  return { ids, requestId, payload, expenses, request, audits, drawerOpen, cleanupWorld };
+}
+
+test("race: the second attempt fails first, then the delayed first attempt resumes: no expense is booked", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(1);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    const atStart = await w.request(); // the first attempt read the request here (attempt 1), then stalled
+    // "Post it now": attempt 2, which fails (the drawer is closed at that moment) and marks the request FAILED.
+    await pool.query("UPDATE acct_approval_requests SET post_attempt = 2, final_at = UTC_TIMESTAMP() WHERE id = ?", [w.requestId]);
+    await w.drawerOpen(false);
+    const second = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+    assert.equal(second.outcome, "failed");
+    await w.drawerOpen(true);
+    // The first attempt resumes now, with the drawer open again: its save must be refused inside its transaction.
+    const first = await postApprovedRequest(appDb, w.requestId, atStart, actor, 1);
+    assert.equal(first.outcome, "superseded");
+    assert.equal((await w.expenses()).length, 0, "no expense may be booked against a FAILED request");
+    assert.equal((await w.request()).status, "FAILED");
+    assert.deepEqual(await w.audits(), [["APPROVAL_POST_FAILED", 2]]);
+  } finally { await w.cleanupWorld(); }
+});
+
+test("race: the first attempt saved the expense, the second fails before reaching it: the request is approved with that expense", { skip: !enabled }, async () => {
+  const { replayRequest, postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(2);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    const first = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1 });
+    assert.equal(first.ok, true, first.note); // saved, then the app stopped before writing the result
+    await pool.query("UPDATE acct_approval_requests SET post_attempt = 2, final_at = UTC_TIMESTAMP() WHERE id = ?", [w.requestId]);
+    await w.drawerOpen(false); // the second attempt fails at the drawer check, before it reaches the reference
+    const second = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+    assert.equal(second.outcome, "posted");
+    assert.match(second.note, /found under this request/);
+    const ex = await w.expenses();
+    assert.equal(ex.length, 1);
+    assert.equal(Number(ex[0].amount), 700);
+    const r = await w.request();
+    assert.deepEqual([r.status, Number(r.result_id)], ["APPROVED", Number(ex[0].id)]);
+    assert.deepEqual(await w.audits(), [["APPROVAL_POSTED", 2]]);
+  } finally { await w.cleanupWorld(); }
+});
+
+test("'Post it now' through the real step: not the asker, not before 5 minutes; then one expense, approved, history in order", { skip: !enabled }, async () => {
+  const { postAgainCore } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(3);
+  try {
+    const asOwner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const asAsker = { ...asOwner, id: w.ids.asker, full_name: "Asker" };
+    assert.equal(await postAgainCore(asAsker, w.requestId), "not-allowed", "the person who asked may not press it");
+    await pool.query("UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP() - INTERVAL 2 MINUTE WHERE id = ?", [w.requestId]);
+    assert.equal(await postAgainCore(asOwner, w.requestId), "not-allowed", "not before 5 minutes");
+    await pool.query("UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE id = ?", [w.requestId]);
+    assert.equal(await postAgainCore(asOwner, w.requestId), "approved");
+    assert.equal(await postAgainCore(asOwner, w.requestId), "not-allowed", "a second press after it is done does nothing");
+    const ex = await w.expenses();
+    assert.equal(ex.length, 1);
+    assert.equal(Number(ex[0].amount), 700);
+    const r = await w.request();
+    assert.deepEqual([r.status, Number(r.result_id), Number(r.post_attempt)], ["APPROVED", Number(ex[0].id), 2]);
+    assert.deepEqual(await w.audits(), [["APPROVAL_POST_AGAIN", 2], ["APPROVAL_POSTED", 2]]);
+  } finally { await w.cleanupWorld(); }
+});
+
+test("company separation: a request is posted only with the asker's access in the request's own company", { skip: !enabled }, async () => {
+  const { replayRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(4);
+  try {
+    // The asker also works in a second company; the request belongs to the first.
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("UPDATE acct_user_access SET legal_business_id = ? WHERE user_id = ?", [BIZ2, w.ids.asker]); // only in company 2 now
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+    const r = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1 });
+    assert.equal(r.ok, false);
+    assert.match(r.note, /no longer has access/);
+    assert.equal((await w.expenses()).length, 0);
+  } finally { await w.cleanupWorld(); }
 });

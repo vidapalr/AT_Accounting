@@ -99,11 +99,11 @@ Nothing is removed until the owner approves this table. Old links will redirect.
 The hosting service builds and publishes whenever the connected branch changes, so **merging to `main` is going live**. Database changes are not applied automatically.
 
 <!-- Changed 14 Dec 2026 (tracker 1.59 part 3, review 3.1), Ravi Shanker Vidapalapati: points to the one register and the release records. -->
-1. Run every database file the register **docs/MIGRATIONS.md** shows as not yet run on live, in number order, **before** merging, and fill its live columns. They are safe to run twice. 135_operation_keys is required for duplicate protection.
+1. Run `scripts/verify-migrations.sql` on live, mark files Verified or Pending in **docs/MIGRATIONS.md**, and run only Pending files in number order **before** merging (never a file just because its date is blank; files that change data are read first). 135_operation_keys (with its unique key) is required for duplicate protection; 136 for the "Post it now" attempt check.
 2. Check environment variables on the hosting service (WhatsApp keys only if automatic sending is used).
 3. Merge with `git merge --no-ff feat/ledger-dry-run -m "Release <date>"` (one merge point). The site rebuilds; the build installs new packages by itself.
 4. Open the site, sign in, and check Dashboard, Reports and one invoice. Tick the production check in the release record (`docs/releases/`).
-5. Roll back with the steps in that release record (code, then the data checklist). Migrations only add things, so they do not need undoing.
+5. Roll back with the steps in that release record: the data checks FIRST (stop assistant work, finish half-posted approvals, reconcile drafts), then undo the code (each merge of the release, newest first), then compare counts and totals. Migrations only add things, so they do not need undoing. (Order corrected 14 Dec 2026, tracker 1.59 part 4: data checks come before the code, as in the release records.)
 
 The full list of database files, with what each is for, is **docs/MIGRATIONS.md** (the one register).
 
@@ -658,6 +658,29 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Payroll (06): a failure reading staff advances stops "Work out payslips" with a plain message instead of taking back ₹0; the closed-month check before paying salary and the advances column on the payroll screen follow the same rule.
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
+
+## Review D4 corrections, part 5 (14 Dec 2026; no new migration; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- sanitize-html 2.18.2 (fixes the three alerts of 12 Nov 2026).
+- Approval posting: `postingGuard` (approval-requests.ts) runs inside the money's own transaction, before the reference is claimed (request locked first, then the reference, the same order as the result step); a late attempt is refused and rolled back. Before writing "could not post" the result step looks for an entry saved under the request's reference and, if found, records "Approved and posted" with it.
+- D2-04: `replayRequest` reads the asker's access only in the request's company.
+- `src/lib/approval-request-core.ts`: `move`, `postAgainCore` (owner/manager, not the asker, 5 minutes) and `resultWord`; the action only reads the user and form.
+- Approvals page: open requests 100 per page with Next / Previous (being posted, final approval, check; oldest first); latest 100 finished separately.
+- Register split: `docs/MIGRATIONS.md` = the app's list (matches the code exactly); `docs/LIVE_DATABASE.md` = live record (statuses and live columns, never shortened); `docs/releases/` = archive. Undo restores the records and the live record, never the newer app list.
+- Live check: unique keys checked for uniqueness and exact columns (with prefixes); columns for type, unsigned, NOT NULL and number default; MODIFY checked by resulting type; a column or key a later file changes is checked exactly only for the later file; structure or data changes it cannot see say "check by hand".
+- Rollback SQL: supplier payments, purchases and purchase orders included; step 6 refuses PROCESSING drafts and drafts whose record is missing; step 8 explains increases and decreases.
+- Database tests 20: live check on a fresh database (all present; non-unique, reordered or widened 135 key and loose 136 column caught), both races, the real "Post it now" step with its rules, company separation.
+
+## Review D4 corrections, part 4 (14 Dec 2026; migration 136; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- Register rebuilt by `scripts/migration-register.mjs` from the FULL Git history (the earlier copy was shallow: 81 files showed d8eae42). Whole descriptions, what each file does to the database (adds structure / changes or drops structure / inserts rows / changes data), what it creates, live status (Included in base, Verified, Pending, Unknown, Failed, Superseded). `scripts/verify-migrations.sql` (generated, read-only) checks each file's tables, columns and keys on live. The test checks commits, dates, kinds, statuses against the files and history; the GitHub check fetches the whole history.
+- GO_LIVE: check first, run only Pending, never a blank date; undo on main, parents checked, each merge of a release reverted newest first, records kept; ROADMAP section 7 order aligned (data checks before code).
+- Rollback checks rewritten: company by company, counts and rupee totals, statuses, running work, references with no record or used twice, close step only for typed draft numbers.
+- Approvals: 136 `post_attempt`; approve and "Post it now" take a new attempt (LAST_INSERT_ID); `postApprovedRequest` (approval-requests.ts) writes the result and its history line in one transaction, only for the owning attempt; a late attempt answers "superseded". Approvals page: open requests first, cap notice.
+- Assistant: a replaced attempt shows the draft's latest stored result.
+- Database tests 15: end-to-end "Post it now" with a real ₹700 expense (one expense, right amount, one APPROVED, one history line from the owning attempt, late attempt superseded).
 
 ## Review D4 corrections, part 3 (14 Dec 2026; no migration; tracker 1.59)
 
