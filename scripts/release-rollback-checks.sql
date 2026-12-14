@@ -1,47 +1,86 @@
 -- Author: Ravi Shanker Vidapalapati
 -- Created (14 Dec 2026, tracker 1.59 part 3, review 3.2): the data checks for rolling back a release.
--- Why: undoing the code does not undo what the newer version already saved. The newer version (14 Dec 2026 (b))
--- marks an assistant draft's request or save with the reference ai-draft-<id>; the older version looks for
--- ai-draft-<id>-request, so a draft left unfinished could send a second request after a rollback.
--- How: paste ONE STEP AT A TIME in phpMyAdmin (SQL tab) on the LIVE database, BEFORE undoing the code, and keep the
--- results (screenshot or export) with the release record. Steps 1 to 4 only read. Step 5 changes drafts: run it
--- only after reading steps 2 and 3. Replace 1 below with your company id if it is different
--- (Accounting > Accounting health shows it, or: SELECT id, legal_name FROM acct_legal_businesses).
+-- Change (14 Dec 2026, part 4, review 3.4): before, one company number was set once at the top (a separate run in
+-- phpMyAdmin may forget it), only counts were compared, a reference was taken as proof that a record exists, and the
+-- close step closed every matching draft. Now: every query works company by company with no setting; counts AND
+-- rupee totals; references with no matching record and repeated references are listed; "being saved" drafts and
+-- "being posted" approvals are listed (wait until none); the close step touches only the draft numbers you type.
+-- Why: undoing the code does not undo what the newer version saved, and a wrong total is as bad as a wrong count.
+--
+-- How: on the LIVE database, in phpMyAdmin (SQL tab), paste ONE STEP AT A TIME, BEFORE undoing the code. Keep every
+-- result (Export > CSV, or a screenshot) with the release record, OUTSIDE the code (for example in the master
+-- tracker or a dated folder), so the evidence survives the undo. Steps 1 to 5 only read. Step 6 changes drafts.
 
-SET @biz = 1;
+-- STEP 1. Counts and rupee totals, company by company. Write them down (again after the rollback, step 8).
+SELECT b.id AS company, b.legal_name,
+  (SELECT COUNT(*) FROM acct_expenses x WHERE x.legal_business_id = b.id) AS expenses,
+  (SELECT COALESCE(SUM(x.amount), 0) FROM acct_expenses x WHERE x.legal_business_id = b.id) AS expenses_rupees,
+  (SELECT COUNT(*) FROM acct_purchase_payments x WHERE x.legal_business_id = b.id) AS supplier_payments,
+  (SELECT COALESCE(SUM(x.amount), 0) FROM acct_purchase_payments x WHERE x.legal_business_id = b.id) AS supplier_payments_rupees,
+  (SELECT COUNT(*) FROM acct_staff_advances x WHERE x.legal_business_id = b.id) AS staff_advances,
+  (SELECT COALESCE(SUM(x.amount), 0) FROM acct_staff_advances x WHERE x.legal_business_id = b.id) AS staff_advances_rupees
+FROM acct_legal_businesses b ORDER BY b.id;
 
--- STEP 1. Counts to compare before and after (write them down).
-SELECT
-  (SELECT COUNT(*) FROM acct_expenses WHERE legal_business_id = @biz) AS expenses,
-  (SELECT COUNT(*) FROM acct_purchase_payments WHERE legal_business_id = @biz) AS supplier_payments,
-  (SELECT COUNT(*) FROM acct_staff_advances WHERE legal_business_id = @biz) AS staff_advances,
-  (SELECT COUNT(*) FROM acct_approval_requests WHERE legal_business_id = @biz) AS approval_requests,
-  (SELECT COUNT(*) FROM acct_approval_requests WHERE legal_business_id = @biz AND status IN ('WAITING_CHECK','WAITING_FINAL','POSTING')) AS approvals_open,
-  (SELECT COUNT(*) FROM acct_ai_drafts WHERE legal_business_id = @biz AND status IN ('WAITING','PROCESSING','FAILED')) AS drafts_open;
+-- STEP 2. Approval requests and assistant drafts by status, company by company.
+SELECT legal_business_id AS company, 'approval request' AS what, status, COUNT(*) AS how_many, COALESCE(SUM(amount), 0) / 100 AS rupees
+  FROM acct_approval_requests GROUP BY legal_business_id, status
+UNION ALL
+SELECT legal_business_id, 'assistant draft', status, COUNT(*), NULL
+  FROM acct_ai_drafts GROUP BY legal_business_id, status
+ORDER BY company, what, status;
 
--- STEP 2. Unfinished assistant drafts (not yet done or thrown away).
-SELECT id, kind, status, attempts, result_note, decided_at
-  FROM acct_ai_drafts WHERE legal_business_id = @biz AND status IN ('WAITING','PROCESSING','FAILED') ORDER BY id;
+-- STEP 3. Work still running. Wait and run again until this shows NO rows (a draft "being saved", an approval
+-- "being posted"). An approval shown here for more than 5 minutes: press "Post it now" on the Approvals page.
+SELECT legal_business_id AS company, 'assistant draft being saved' AS what, id, kind AS detail, decided_at AS since
+  FROM acct_ai_drafts WHERE status = 'PROCESSING'
+UNION ALL
+SELECT legal_business_id, 'approval being posted', id, kind, final_at
+  FROM acct_approval_requests WHERE status = 'POSTING'
+ORDER BY company, since;
 
--- STEP 3. Unfinished drafts that ALREADY saved something or sent a request under the newer reference.
--- These are the ones an older version could do a second time. Each row: what was made, its number and link.
-SELECT d.id AS draft, d.kind, d.status AS draft_status, k.op_key, k.record_type, k.record_id, k.record_no, k.link
+-- STEP 4. Unfinished assistant drafts that ALREADY sent a request or saved something under the newer reference,
+-- and whether that record really exists. These are the drafts an older version could run a second time.
+SELECT d.legal_business_id AS company, d.id AS draft, d.kind, d.status AS draft_status, k.op_key, k.record_type, k.record_id, k.record_no,
+  CASE k.record_type
+    WHEN 'APPROVAL_REQUEST' THEN (SELECT COUNT(*) FROM acct_approval_requests r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    WHEN 'EXPENSE' THEN (SELECT COUNT(*) FROM acct_expenses r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    WHEN 'STAFF_ADVANCE' THEN (SELECT COUNT(*) FROM acct_staff_advances r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    WHEN 'PURCHASE' THEN (SELECT COUNT(*) FROM acct_purchase_headers r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    WHEN 'PURCHASE_ORDER' THEN (SELECT COUNT(*) FROM acct_purchase_orders r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    ELSE NULL END AS record_found
   FROM acct_ai_drafts d
-  JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id AND k.op_key = CONCAT('ai-draft-', d.id)
- WHERE d.legal_business_id = @biz AND d.status IN ('WAITING','PROCESSING','FAILED');
+  JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id
+   AND k.op_key IN (CONCAT('ai-draft-', d.id), CONCAT('ai-draft-', d.id, '-request'))
+ WHERE d.status IN ('WAITING', 'PROCESSING', 'FAILED')
+ ORDER BY company, draft;
 
--- STEP 4. Approvals still open. "POSTING" means approved but the app stopped while posting: open the Approvals page
--- and press "Post it now" on each BEFORE the rollback (the newer version finds an entry already made instead of
--- making a second one).
-SELECT id, kind, status, amount, summary, result_note
-  FROM acct_approval_requests WHERE legal_business_id = @biz AND status IN ('WAITING_CHECK','WAITING_FINAL','POSTING') ORDER BY id;
+-- STEP 5. References that point to nothing (record_found 0 or the record was never written), and any reference used
+-- twice (the unique key should make this impossible; a row here means the key is missing: tell the developer).
+SELECT k.legal_business_id AS company, k.op_key, k.record_type, k.record_id, k.record_no, 'no record written' AS problem
+  FROM acct_operation_keys k WHERE k.record_type IS NULL
+UNION ALL
+SELECT k.legal_business_id, k.op_key, k.record_type, k.record_id, k.record_no, 'record not found'
+  FROM acct_operation_keys k
+ WHERE (k.record_type = 'EXPENSE' AND NOT EXISTS (SELECT 1 FROM acct_expenses r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+    OR (k.record_type = 'APPROVAL_REQUEST' AND NOT EXISTS (SELECT 1 FROM acct_approval_requests r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+    OR (k.record_type = 'STAFF_ADVANCE' AND NOT EXISTS (SELECT 1 FROM acct_staff_advances r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+    OR (k.record_type = 'SUPPLIER_PAYMENT' AND NOT EXISTS (SELECT 1 FROM acct_purchase_payments r WHERE BINARY r.batch_no = BINARY k.record_no AND r.legal_business_id = k.legal_business_id))
+UNION ALL
+SELECT legal_business_id, op_key, NULL, COUNT(*), NULL, 'reference used twice'
+  FROM acct_operation_keys GROUP BY legal_business_id, op_key HAVING COUNT(*) > 1
+ORDER BY company, op_key;
 
--- STEP 5 (changes data; only after reading step 3). Close the drafts from step 3, so no version can run them again.
+-- STEP 6 (changes data). Close ONLY the drafts you checked in step 4 whose record_found is 1. Type their draft
+-- numbers between the brackets (for example 12, 15) AND the company number, remove the -- at the start of the five
+-- lines, and run. Drafts not typed here are not touched. Check the "rows affected" equals the number you typed.
 -- UPDATE acct_ai_drafts d
---   JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id AND k.op_key = CONCAT('ai-draft-', d.id)
---    SET d.status = 'DONE',
---        d.result_note = CONCAT('Closed before rollback: already ', IF(k.record_type = 'APPROVAL_REQUEST', 'sent for approval', CONCAT('saved ', COALESCE(k.record_no, ''))))
---  WHERE d.legal_business_id = @biz AND d.status IN ('WAITING','PROCESSING','FAILED');
+--   JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id AND k.op_key IN (CONCAT('ai-draft-', d.id), CONCAT('ai-draft-', d.id, '-request'))
+--    SET d.status = 'DONE', d.result_note = CONCAT('Closed before rollback: already ', IF(k.record_type = 'APPROVAL_REQUEST', 'sent for approval', CONCAT('saved ', COALESCE(k.record_no, ''))))
+--  WHERE d.legal_business_id = 1 /* company */ AND d.id IN (0 /* draft numbers from step 4 */)
+--    AND d.status IN ('WAITING', 'PROCESSING', 'FAILED');
 
--- STEP 6. After the rollback, run STEP 1 again: expenses, supplier payments, advances and approval requests must
--- not have gone up except by work people really did. Only then give back "Assistant drafts" access.
+-- STEP 7. A draft from step 4 with record_found 0: do NOT close it. Tell the developer: the reference exists but the
+-- record does not, so it must be decided by hand (the draft may need to be approved again, or thrown away).
+
+-- STEP 8. After the rollback, run steps 1 and 2 again. Counts and rupee totals must not have gone up except for real
+-- work done meanwhile, and no approval may be "being posted". Only then give back "Assistant drafts" access.

@@ -128,3 +128,53 @@ export async function replayRequest(
     return { ok: false, id: null, note: problems[result] ?? problems.failed };
   }
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (14 Dec 2026, tracker 1.59 part 4, review 4.3 / D2-05): posting an approved request and writing its result,
+ * owned by one attempt. Moved here from approval-request-actions.ts so it can be tested on a real database.
+ * Before: after posting, the result ("Approved and posted" / "Could not post") was written to any request still in
+ * POSTING, and its history line separately (an audit failure was ignored). A slow first posting finishing after
+ * "Post it now" had started could write over the newer attempt. Now: the result and its history line are written in
+ * one transaction, only by the attempt that still owns the request (post_attempt, migration 136). A replaced attempt
+ * writes nothing and answers "superseded" with the request's latest status. Before 136 (attempt null): as before,
+ * but result and history still saved together.
+ */
+export type PostingActor = { id: number; legal_business_id: number; full_name: string };
+export type PostingResult = { outcome: "posted" | "failed" | "superseded"; status: string; note: string; resultId: number | null };
+
+export async function postApprovedRequest(db: Pool, id: number, row: RowDataPacket, actor: PostingActor, attempt: number | null): Promise<PostingResult> {
+  let payload: Record<string, string> = {};
+  try { payload = JSON.parse(String(row.payload_json)); } catch { /* the replay reports it */ }
+  const posted = await replayRequest(db, String(row.kind), payload, Number(row.requested_by), actor.full_name, id);
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const owner = attempt === null ? "" : " AND post_attempt = ?";
+    const ownerArgs = attempt === null ? [] : [attempt];
+    const [upd] = posted.ok
+      ? await conn.execute(`UPDATE acct_approval_requests SET status = 'APPROVED', result_id = ?, result_note = ? WHERE id = ? AND legal_business_id = ? AND status = 'POSTING'${owner}`,
+          [posted.id, posted.note.slice(0, 300), id, actor.legal_business_id, ...ownerArgs])
+      : await conn.execute(`UPDATE acct_approval_requests SET status = 'FAILED', result_note = ? WHERE id = ? AND legal_business_id = ? AND status = 'POSTING'${owner}`,
+          [posted.note.slice(0, 300), id, actor.legal_business_id, ...ownerArgs]);
+    if ((upd as { affectedRows?: number }).affectedRows !== 1) {
+      await conn.rollback();
+      const [latest] = await db.execute<RowDataPacket[]>(`SELECT status, result_id, result_note FROM acct_approval_requests WHERE id = ? AND legal_business_id = ?`, [id, actor.legal_business_id]);
+      const l = latest[0];
+      return { outcome: "superseded", status: String(l?.status ?? ""), note: String(l?.result_note ?? ""), resultId: l?.result_id == null ? null : Number(l.result_id) };
+    }
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+       VALUES (?, ?, ?, 'APPROVAL_REQUEST', ?, ?)`,
+      [actor.legal_business_id, actor.id, posted.ok ? "APPROVAL_POSTED" : "APPROVAL_POST_FAILED", id,
+        JSON.stringify(posted.ok ? { kind: row.kind, resultId: posted.id, note: posted.note, attempt } : { note: posted.note, attempt })]
+    );
+    await conn.commit();
+    return { outcome: posted.ok ? "posted" : "failed", status: posted.ok ? "APPROVED" : "FAILED", note: posted.note, resultId: posted.id };
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}

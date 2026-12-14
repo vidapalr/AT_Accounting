@@ -8,17 +8,24 @@ repository had reached 135. Now: one register, kept with every new file (a test 
 
 ## 1. Database (phpMyAdmin, on the LIVE database)
 
-The one list of database files, with what each is for and a column for when it was run on the live site, is
-**[docs/MIGRATIONS.md](MIGRATIONS.md)**. Before merging:
+<!-- Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.59 part 4, review 3.2): before, this said to run
+every file with a blank "date run". A blank date only means nobody wrote it down: several of 091 to 135 change
+existing data (097, 105, 108, 120, 124 …), so running them again on live data is not the same as a test run. Now: check
+first, then run only files confirmed missing. -->
 
-1. Open the release record for this release in `docs/releases/`: its "Database prerequisite" names the files it needs.
-2. In the register, find every file with no "Live: date run" yet, up to the newest number. Paste each in the SQL tab,
-   in number order (all are safe to run twice).
-3. Fill the four "Live" columns for each one you ran.
-4. Accounting > Accounting health must show no database file as missing.
+The one list of database files is **[docs/MIGRATIONS.md](MIGRATIONS.md)**. Each file has a live status: Included in base,
+Verified, Pending, **Unknown**, Failed or Superseded. A blank date or "Unknown" is **not** a reason to run a file.
 
-**Required now:** 135_operation_keys.sql (duplicate protection). Without it the app works, but a retry or a double
-tap can save the same entry twice.
+1. Paste **scripts/verify-migrations.sql** in phpMyAdmin (SQL tab) on the LIVE database. It only reads. It lists each
+   file from 041 as Present, Partly present, Missing, or Data only.
+2. In the register: Present → **Verified** (write the date and "live check"). Missing → **Pending**.
+   Partly present or Data only → stop and read the file with the developer; do not run it until decided.
+3. Run only **Pending** files, in number order. For a Pending file whose undo note says "Read the file" (it changes
+   existing data or structure), take a database backup first. Fill the four live columns.
+4. Run the check again: everything needed must be Present. For **135** the check must find both the table
+   acct_operation_keys and its unique key uq_operation_key (duplicate protection). 136 is needed for the "Post it now"
+   attempt check.
+5. The release record (`docs/releases/`) names the files the release needs; they must be Verified before merging.
 
 ## 2. Server settings on Hostinger (Node.js app, environment variables)
 Required:
@@ -42,14 +49,33 @@ git checkout feat/ledger-dry-run
 ## 4. Check on the live site
 Dashboard, Reports, one invoice, /shop opens (even in a private window), a product's Post to Instagram page.
 
-## Undo
-<!-- Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, review 3.3): the merge always makes one "Release" merge
-point (--no-ff), so this one revert undoes the whole release. Before: a plain merge could fast-forward, and then
-"revert -m 1 HEAD" undid only the last commit (rehearsed: it left the 1.59 code in place). -->
-git log --oneline -1          (must show "Release <date>"; if not, use the steps in that release's record in docs/releases/)
-git revert -m 1 HEAD
+## Undo (only if the live site is wrong after the merge)
+<!-- Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.59 part 4, review 3.3): the undo happens on
+main (the steps above end on the working branch, so switch back first), checks the merge's parents, does the data
+checks BEFORE the code, keeps the release records, and handles a release that came in more than one merge. Before:
+"git revert -m 1 HEAD" from wherever you were, which undid only the last merge (14 Dec: part 3 only, not part 2). -->
+1. Data first: section "Data checks for a rollback" in the release record (stop assistant work, finish half-posted
+   approvals, run scripts/release-rollback-checks.sql, close the drafts it lists).
+2. PowerShell:
+```
+git checkout main
+git pull
+git log -3 --format="%h %p  %s"
+```
+   The release record names its merge commit(s) and the previous verified commit. Each merge to undo must show two
+   parents. If what you see does not match the record, stop and ask.
+3. Undo each merge of the release, newest first, then put the records back:
+```
+git revert --no-edit -m 1 <newest merge>
+git revert --no-edit -m 1 <older merge, if the release had two>
+git checkout <newest merge> -- docs/releases docs/MIGRATIONS.md
+git commit -m "Keep release records after undo"
 git push origin main
-(Database changes stay; they only add tables and columns and do not break the old version.)
+git checkout feat/ledger-dry-run
+```
+4. Check: `git diff --stat <previous verified commit> main -- . ":!docs"` shows nothing (the code is back exactly).
+   Then step 6 of the data checks (compare counts and totals).
+(Database files stay: they only add tables and columns, which the older version ignores.)
 
 ## After go-live
 - Add the shop WhatsApp number on the Catalogue page; switch products on for the shop.

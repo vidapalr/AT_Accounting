@@ -28,6 +28,10 @@ jobs:
       DB_DATABASE: acct_ci_test
     steps:
       - uses: actions/checkout@v5
+        # Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59 part 4): the whole history, so the register test
+        # can check which commit brought each database file (a shallow copy gave 81 wrong commits).
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22

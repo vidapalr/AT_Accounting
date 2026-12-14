@@ -7,7 +7,8 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { replayRequest } from "@/lib/approval-requests";
+import { postApprovedRequest, type PostingResult } from "@/lib/approval-requests";
+import { isMissingColumn } from "@/lib/db-errors";
 import {
   APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject, limitKey, rupeesToLimit, STUCK_AFTER_MINUTES,
   type RequestStatus,
@@ -36,9 +37,9 @@ async function move(
   businessId: number,
   who: Parameters<typeof requesterScopeSql>[0],
   decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
-  apply: string,
+  apply: string | { withAttempt: string; without: string },
   values: Array<string | number | null>
-): Promise<{ ok: boolean; row?: Row; changed?: boolean }> {
+): Promise<{ ok: boolean; row?: Row; changed?: boolean; attempt?: number | null }> {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -50,9 +51,27 @@ async function move(
       await conn.rollback();
       return { ok: false };
     }
-    const [upd] = await conn.execute(apply, [...values, id]);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (14 Dec 2026, tracker 1.59 part 4, review 4.3): a posting step may give the request a new attempt number
+     * (post_attempt = LAST_INSERT_ID(post_attempt + 1), read back as insertId). Before 136 is run the column is
+     * missing: the same step runs without it and the attempt is null (posting as before).
+     */
+    let attempt: number | null = null;
+    let upd: unknown;
+    if (typeof apply === "string") {
+      [upd] = await conn.execute(apply, [...values, id]);
+    } else {
+      try {
+        [upd] = await conn.execute(apply.withAttempt, [...values, id]);
+        attempt = Number((upd as { insertId?: number }).insertId ?? 0) || null;
+      } catch (e) {
+        if (!isMissingColumn(e)) throw e;
+        [upd] = await conn.execute(apply.without, [...values, id]);
+      }
+    }
     await conn.commit();
-    return { ok: true, row: r, changed: (upd as { affectedRows?: number }).affectedRows === 1 };
+    return { ok: true, row: r, changed: (upd as { affectedRows?: number }).affectedRows === 1, attempt };
   } catch (e) {
     await conn.rollback().catch(() => {});
     console.error("Approval step failed:", e);
@@ -86,32 +105,22 @@ export async function checkRequestAction(form: FormData): Promise<void> {
 export async function approveRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
-  const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r),
-    `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`, [user.id]);
+  const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r), {
+    withAttempt: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted', post_attempt = LAST_INSERT_ID(post_attempt + 1) WHERE id = ?`,
+    without: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`,
+  }, [user.id]);
   if (!res.ok || !res.row) {
     revalidatePath(PAGE);
     redirect(`${PAGE}?result=not-allowed`);
   }
-  await audit(user.legal_business_id, user.id, "APPROVAL_APPROVED", id, { kind: res.row.kind });
-  const posted = await postRequest(id, res.row, user);
+  await audit(user.legal_business_id, user.id, "APPROVAL_APPROVED", id, { kind: res.row.kind, attempt: res.attempt });
+  const posted = await postApprovedRequest(db, id, res.row, user, res.attempt ?? null);
   revalidatePath(PAGE);
-  redirect(`${PAGE}?result=${posted ? "approved" : "failed"}`);
+  redirect(`${PAGE}?result=${resultWord(posted)}`);
 }
 
-/** Runs the post of a request already in POSTING and records the result. */
-async function postRequest(id: number, row: Row, user: { id: number; legal_business_id: number; full_name: string }): Promise<boolean> {
-  let payload: Record<string, string> = {};
-  try { payload = JSON.parse(String(row.payload_json)); } catch { /* the replay reports it */ }
-  const posted = await replayRequest(db, String(row.kind), payload, Number(row.requested_by), user.full_name, id);
-  if (posted.ok) {
-    await db.execute(`UPDATE acct_approval_requests SET status = 'APPROVED', result_id = ?, result_note = ? WHERE id = ? AND status = 'POSTING'`, [posted.id, posted.note.slice(0, 300), id]);
-    await audit(user.legal_business_id, user.id, "APPROVAL_POSTED", id, { kind: row.kind, resultId: posted.id, note: posted.note });
-  } else {
-    await db.execute(`UPDATE acct_approval_requests SET status = 'FAILED', result_note = ? WHERE id = ? AND status = 'POSTING'`, [posted.note.slice(0, 300), id]);
-    await audit(user.legal_business_id, user.id, "APPROVAL_POST_FAILED", id, { note: posted.note });
-  }
-  return posted.ok;
-}
+/** The page message for a posting: a replaced (late) attempt shows the request's latest status, not its own. */
+const resultWord = (p: PostingResult) => p.outcome === "posted" ? "approved" : p.outcome === "failed" ? "failed" : p.status === "APPROVED" ? "already-posted" : "superseded";
 
 /**
  * Author: Ravi Shanker Vidapalapati
@@ -124,16 +133,20 @@ export async function postAgainRequestAction(form: FormData): Promise<void> {
   const id = idOf(form);
   const res = await move(id, user.legal_business_id, user,
     (r) => canPostAgain(user.role, user.id, { ...r, minutesSinceApproval: STUCK_AFTER_MINUTES }),
-    `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again'
-      WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`, []);
+    {
+      withAttempt: `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again', post_attempt = LAST_INSERT_ID(post_attempt + 1)
+        WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
+      without: `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again'
+        WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
+    }, []);
   if (!res.ok || !res.row || !res.changed) {
     revalidatePath(PAGE);
     redirect(`${PAGE}?result=not-allowed`);
   }
-  await audit(user.legal_business_id, user.id, "APPROVAL_POST_AGAIN", id, { kind: res.row.kind });
-  const posted = await postRequest(id, res.row, user);
+  await audit(user.legal_business_id, user.id, "APPROVAL_POST_AGAIN", id, { kind: res.row.kind, attempt: res.attempt });
+  const posted = await postApprovedRequest(db, id, res.row, user, res.attempt ?? null);
   revalidatePath(PAGE);
-  redirect(`${PAGE}?result=${posted ? "approved" : "failed"}`);
+  redirect(`${PAGE}?result=${resultWord(posted)}`);
 }
 
 export async function rejectRequestAction(form: FormData): Promise<void> {

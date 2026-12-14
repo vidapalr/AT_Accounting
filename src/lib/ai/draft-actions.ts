@@ -58,8 +58,23 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
   if (attempt === null) go("error", "That draft was already handled or is being saved.");
   const finish = async (ok: boolean, note: string, link: string | null) => {
     const current = await finishDraftAttempt(db, user.legal_business_id, id, attempt!, ok, note, link);
-    if (!current) console.warn(`AI draft ${id}: attempt ${attempt} finished after a newer attempt or a put-back; its result was not written (${note})`);
     revalidatePath(PAGE);
+    if (!current) {
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (14 Dec 2026, tracker 1.59 part 4, review 4.2): an attempt that is no longer current shows the draft's
+       * latest saved result, not its own. Before: its own message (for example "Not saved") was shown although a newer
+       * attempt had saved it. Now: the stored status and note are read back and shown, and this attempt stops here.
+       */
+      console.warn(`AI draft ${id}: attempt ${attempt} finished after a newer attempt or a put-back; its result was not written (${note})`);
+      const [latest] = await db.execute<RowDataPacket[]>(
+        `SELECT status, result_note FROM acct_ai_drafts WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, id]);
+      const st = String(latest[0]?.status ?? "");
+      const said = String(latest[0]?.result_note ?? "");
+      if (st === "DONE") go("saved", `This draft was already finished by a later approval: ${said}`);
+      if (st === "PROCESSING") go("error", "This draft is being saved by a later approval. Refresh in a moment to see the result.");
+      go("error", `This approval took too long and was replaced. The draft now says: ${said || st}. Check it before approving again.`);
+    }
   };
 
   if (kind === "NOTE") { await finish(true, "Read", null); go("saved", "Marked as read."); }

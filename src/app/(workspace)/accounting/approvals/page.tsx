@@ -5,6 +5,8 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
+import { capRows } from "@/lib/list-cap";
+import { ListCapNotice } from "@/components/ui";
 import SubmitButton from "@/components/SubmitButton";
 import {
   KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject,
@@ -27,6 +29,9 @@ const MESSAGES: Record<string, [string, boolean]> = {
   "reason-needed": ["Please type a reason to reject.", false],
   "not-allowed": ["That is no longer possible (someone else may have acted, or it is your own request).", false],
   invalid: ["Something was wrong with that request.", false],
+  // Tracker 1.59 part 4 (review 4.3), Ravi Shanker Vidapalapati: a late posting attempt shows the request's latest state.
+  "already-posted": ["This was already posted by a later attempt. Nothing was posted twice.", true],
+  superseded: ["This posting was replaced by a later attempt. See the request's latest status below.", false],
 };
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 10, padding: 16, margin: "12px 0", background: "#fff" };
 const big: React.CSSProperties = { fontSize: 16, padding: "12px 22px" };
@@ -48,12 +53,17 @@ async function Content({ searchParams }: Props) {
          LEFT JOIN acct_app_users c ON c.id = r.checked_by
          LEFT JOIN acct_app_users f ON f.id = r.final_by
         WHERE r.legal_business_id = ?${theirs.sql}
-        ORDER BY r.id DESC LIMIT 200`, [user.legal_business_id, ...theirs.params]);
+        ORDER BY (r.status IN ('WAITING_CHECK', 'WAITING_FINAL', 'POSTING')) DESC, r.id DESC LIMIT 201`, [user.legal_business_id, ...theirs.params]);
   } catch (e) {
     if (isMissingTable(e)) return <p role="alert" style={{ color: "#b91c1c" }}>Approvals are not set up yet. Run database step 081 (migrations/081_approval_requests.sql).</p>;
     throw e;
   }
 
+  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.59 part 4, review 3.4): open requests (waiting,
+  // being posted) come first, so an older unfinished one is never pushed out by newer finished ones; a list cut at
+  // 200 says so. Before: the newest 200 of any status, with no word that older ones existed.
+  const cut = capRows(rows, 200);
+  rows = cut.rows;
   const view = (r: Row) => ({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) });
   /*
    * Author: Ravi Shanker Vidapalapati
@@ -117,6 +127,7 @@ async function Content({ searchParams }: Props) {
   return (
     <>
       {msg && <p role="status" style={{ color: msg[1] ? "#166534" : "#b91c1c" }}>{msg[0]}</p>}
+      <ListCapNotice more={cut.more} shown={200} how="Waiting and half-posted requests always come first; older finished ones are left out." />
       <h2>Waiting for you ({toAct.length})</h2>
       {toAct.length === 0 ? <p style={{ color: "#64748b" }}>Nothing is waiting for you.</p> : toAct.map(card)}
       <h2>Everything else</h2>
