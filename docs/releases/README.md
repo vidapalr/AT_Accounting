@@ -10,3 +10,9 @@ Every record also has a **data checklist for a rollback** (see 2026-12-14-b.md s
 `scripts/release-rollback-checks.sql`): stop new work that the release changed, finish half-done approvals, list
 unfinished drafts and what they already made, close them, undo the code, then compare the counts. Undoing the code
 does not undo saved data. (Added 14 Dec 2026, tracker 1.59 part 3, Ravi Shanker Vidapalapati.)
+
+**One record per merge to main** (corrected 14 Dec 2026, tracker 1.59 part 4, review 3.3): name it after that merge,
+fill "Previous verified application", "Release merge on main" with its two parents, "Application commit" and "Final
+reviewed revision" from `git log -3 --format="%h %p  %s"` on main, and say how to undo that merge alone and together
+with the merges before it. Keep the evidence (exports, screenshots) outside the code as well, because undoing a release
+also takes its records out of the code until they are put back.
