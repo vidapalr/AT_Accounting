@@ -136,7 +136,7 @@ test("3.1: an assistant draft's earlier outcome wins over today's limit or role"
 test("3.2: request links carry only the request; an unusable request fills nothing in", () => {
   assert.match(read("app/(workspace)/accounting/requests/page.tsx"), /href=\{`\/accounting\/staff-advances\?request=\$\{r\.id\}`\}/);
   const page = read("app/(workspace)/accounting/staff-advances/page.tsx");
-  assert.match(page, /requestParam === null && \/\^\\d\{1,10\}\$\/\.test\(query\.employee/);
+  assert.match(page, /!requestLink && \/\^\\d\{1,10\}\$\/\.test\(query\.employee/); // tightened in part 3
   assert.match(page, /Give a separate advance \(not for a request\)/);
   assert.match(read("lib/staff-advance-actions.ts"), /const back = backRequest \? `\$\{PAGE\}\?request=\$\{backRequest\}&`/);
 });
@@ -145,4 +145,31 @@ test("3.3: going live always makes one merge point; undo instructions match", ()
   const go = readFileSync(new URL("../docs/GO_LIVE.md", import.meta.url), "utf8");
   assert.match(go, /git merge --no-ff feat\/ledger-dry-run/);
   assert.match(readFileSync(new URL("../CLAUDE.md", import.meta.url), "utf8"), /git merge --no-ff feat\/ledger-dry-run/);
+});
+
+// Author: Ravi Shanker Vidapalapati. Tracker 1.59 part 3 (review of 14 Dec, 16:37).
+test("3.3: any link with a request parameter, even a broken one, fills nothing in", () => {
+  const page = read("app/(workspace)/accounting/staff-advances/page.tsx");
+  assert.match(page, /const requestLink = query\.request !== undefined;/);
+  assert.match(page, /That request link is not valid\./);
+  assert.match(page, /defaultValue=\{!requestLink && /);
+  assert.doesNotMatch(page, /requestParam === null && \/\^/);
+});
+
+test("3.4: assistant attempts: claim gives an attempt number, finish needs it", () => {
+  const src = read("lib/ai/draft-attempt.ts");
+  assert.match(src, /attempts = LAST_INSERT_ID\(attempts \+ 1\)/);
+  assert.match(src, /status = 'PROCESSING' AND attempts = \?/);
+  const ai = read("lib/ai/draft-actions.ts");
+  assert.match(ai, /claimDraftAttempt\(db, user\.legal_business_id, id, user\.id\)/);
+  assert.match(ai, /finishDraftAttempt\(db, user\.legal_business_id, id, attempt!/);
+  assert.doesNotMatch(ai, /UPDATE acct_ai_drafts SET status = \?, result_note = \?, result_link = \?, decided_at = UTC_TIMESTAMP\(\) WHERE id = \?`/);
+});
+
+test("3.2: the rollback data checks exist and only step 5 changes data, commented out", () => {
+  const sql = readFileSync(new URL("../scripts/release-rollback-checks.sql", import.meta.url), "utf8");
+  const live = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+  assert.doesNotMatch(live, /\bUPDATE\b|\bDELETE\b|\bINSERT\b/i, "only reads run as pasted");
+  assert.match(sql, /-- UPDATE acct_ai_drafts d/);
+  assert.match(readFileSync(new URL("../docs/releases/2026-12-14-b.md", import.meta.url), "utf8"), /5b\. Data checks for a rollback/);
 });

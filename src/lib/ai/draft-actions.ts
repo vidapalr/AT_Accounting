@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
@@ -14,6 +14,7 @@ import { saveShopSpending } from "@/lib/shop-spending-core";
 import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
 import { aiDraftKey, aiDraftRequestKey, findOperation, uuidFromKey } from "@/lib/operation-keys";
 import { spendingRoute } from "@/lib/ai/spending-route";
+import { claimDraftAttempt, finishDraftAttempt } from "@/lib/ai/draft-attempt";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { createSaleAction } from "@/lib/sales-actions";
 import { createPurchaseDraftAction } from "@/lib/purchase-actions";
@@ -44,21 +45,20 @@ export async function approveAiDraftAction(form: FormData): Promise<void> {
   if (feature && !canAccess(user, feature as Feature)) go("error", "You are not allowed to approve this kind of draft.");
   const payload = JSON.parse(String(draft.payload_json)) as Record<string, unknown>;
 
-  // Claim it first, so two people pressing Approve cannot both run it.
-  const [claim] = await db.execute<ResultSetHeader>(
-    `UPDATE acct_ai_drafts SET status = 'PROCESSING', decided_by = ?, decided_at = UTC_TIMESTAMP(), attempts = attempts + 1, result_note = 'Being saved'
-      WHERE id = ? AND legal_business_id = ? AND status IN ('WAITING', 'FAILED')`,
-    [user.id, id, user.legal_business_id]
-  ).catch((e: { code?: string }) => {
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.59 part 3, review 3.4 / D2-05): claim and finish go through draft-attempt.ts.
+   * Before: finished by draft id only, so a slow older attempt could overwrite a newer one's result. Now: the claim
+   * returns this attempt's number and only that attempt, still PROCESSING, may write the result.
+   */
+  const attempt = await claimDraftAttempt(db, user.legal_business_id, id, user.id).catch((e: { code?: string }) => {
     if (e.code === "ER_BAD_FIELD_ERROR") go("error", "Run the database step 103_ai_draft_outcome in phpMyAdmin first.");
     throw e;
   });
-  if (claim.affectedRows !== 1) go("error", "That draft was already handled or is being saved.");
+  if (attempt === null) go("error", "That draft was already handled or is being saved.");
   const finish = async (ok: boolean, note: string, link: string | null) => {
-    await db.execute(
-      `UPDATE acct_ai_drafts SET status = ?, result_note = ?, result_link = ?, decided_at = UTC_TIMESTAMP() WHERE id = ?`,
-      [ok ? "DONE" : "FAILED", note.slice(0, 300), link, id]
-    );
+    const current = await finishDraftAttempt(db, user.legal_business_id, id, attempt!, ok, note, link);
+    if (!current) console.warn(`AI draft ${id}: attempt ${attempt} finished after a newer attempt or a put-back; its result was not written (${note})`);
     revalidatePath(PAGE);
   };
 

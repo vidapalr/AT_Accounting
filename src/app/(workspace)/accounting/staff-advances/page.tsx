@@ -54,9 +54,14 @@ async function Content({ searchParams }: Props) {
    * them against the request). A request that is not approved, already given or not found shows a message and no
    * request form; the plain advance form stays available.
    */
-  const requestParam = /^[1-9]\d{0,9}$/.test(query.request ?? "") ? Number(query.request) : null;
+  // Change (14 Dec 2026, tracker 1.59 part 3, review 3.3): a link that has a request parameter at all is a request
+  // link, even when the number is broken (old or edited links). Before: a broken number counted as "no request", so
+  // the person and amount from the link filled the separate-advance form. Now: it shows the warning, and nothing from
+  // the link is used anywhere. Only the page opened with no request parameter is a plain advance.
+  const requestLink = query.request !== undefined;
+  const requestParam = requestLink && /^[1-9]\d{0,9}$/.test(query.request ?? "") ? Number(query.request) : null;
   let request: Row | null = null;
-  let requestProblem = "";
+  let requestProblem = requestLink && requestParam === null ? "That request link is not valid." : "";
   if (requestParam !== null) {
     try {
       const [rq] = await db.execute<Row[]>(
@@ -101,12 +106,12 @@ async function Content({ searchParams }: Props) {
     <form action={giveStaffAdvanceAction} style={formGrid}>
       <input type="hidden" name="mode" value="PLAIN" />
       <label>Person
-        <select name="employee_id" required defaultValue={requestParam === null && /^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
+        <select name="employee_id" required defaultValue={!requestLink && /^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
           <option value="" disabled>Choose…</option>
           {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
         </select>
       </label>
-      <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={requestParam === null && /^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
+      <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={!requestLink && /^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
           {commonFields}
     </form>
   );
@@ -156,8 +161,8 @@ async function Content({ searchParams }: Props) {
             </form>
           </>
         ) : null}
-        {requestParam !== null && !request && <p style={{ color: "#b91c1c" }}>{requestProblem} Nothing is filled in. If you need to give a different advance, choose &ldquo;Give a separate advance&rdquo; below.</p>}
-        {requestParam === null ? (
+        {requestLink && !request && <p style={{ color: "#b91c1c" }}>{requestProblem} Nothing is filled in. If you need to give a different advance, choose &ldquo;Give a separate advance&rdquo; below.</p>}
+        {!requestLink ? (
           <>
             <h2>Give an advance</h2>
             {plainForm}
