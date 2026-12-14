@@ -1,6 +1,7 @@
 # Database migrations
 
-Plain SQL files, applied in numeric order. Each one is idempotent
+Plain SQL files, applied in numeric order. Only numbered files (`NNN_name.sql`) belong here; old one-off set-up
+scripts live in `scripts/` and must not be run again (a test fails if an unnumbered file is put here). Each one is idempotent
 (safe to run twice) and must be applied to a **test copy of the
 database first**.
 
