@@ -658,6 +658,18 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Review D4 corrections (14 Dec 2026; no migration; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- Staff advance from a request: the page reads the request (person, approved amount, approved, not given) from the database and posts `mode=REQUEST`; the action refuses a REQUEST form whose request id is missing or invalid (never a plain advance). A request that cannot be given shows a message; the plain form stays.
+- Assistant shop spending above the limit: the approval request is claimed with `ai-draft-<id>-request` (kept apart from the draft's own `ai-draft-<id>`); a retry answers "Already sent for approval".
+- Deals: open and closed cards are read separately (400 / 200 caps, each with its notice); empty messages use the database counts; "last 90 days" is `closed_on > CURDATE() - INTERVAL 90 DAY` (90 dates including today).
+- Running low: place id returned and used as the last sort key and row key; WhatsApp buttons say "Send items 1 to 300"; an empty later page says "No more items on this page".
+- Expenses and Pay supplier: "already-sent" result with the same words as Shop spending; approval messages on Pay supplier are no longer red.
+- Comments corrected: `whatsappParts` (room kept for the title), staff advance (amount from the database), approval protection (needs 135 and a valid token), staff-requests (manager comment back above its function).
+- `tests/operation-keys.integration.test.mjs` (real database, in the GitHub check): save once, rollback frees, two at once, same form twice, assistant request once.
+- Release records: `docs/releases/`.
+
 ## Day-to-day, part 2: follow-up review D3 (14 Dec 2026; no migration; tracker 1.55)
 
 Author: Ravi Shanker Vidapalapati.

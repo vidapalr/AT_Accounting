@@ -78,8 +78,16 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
      * be this person's approved advance request, not given yet, and the amount must equal the approved amount.
      * Any failure, including requests not set up (111 not run), stops with a message and nothing is given; the
      * request is marked given in the same transaction below. Why: an approval covers one amount, once.
+     * Change (14 Dec 2026, tracker 1.59, review D4 on D3-01): a form opened from a request says so (mode=REQUEST).
+     * Before: if its request reference was lost or became 0, the advance went through as an ordinary one. Now: a
+     * REQUEST form needs a valid request id, or nothing is given; only a form opened as a plain advance gives one.
      */
-    const requestId = Number(text("request_id")) || 0;
+    const fromRequest = text("mode") === "REQUEST";
+    const rawRequest = text("request_id");
+    const requestId = /^[1-9]\d{0,9}$/.test(rawRequest) ? Number(rawRequest) : 0;
+    if ((fromRequest || rawRequest !== "") && requestId === 0) {
+      throw new Stop("This advance was for a staff request, but the request is missing or not valid. Nothing was given. Open it again from Requests and approvals.");
+    }
     if (requestId > 0) {
       let reqs: Row[];
       try {

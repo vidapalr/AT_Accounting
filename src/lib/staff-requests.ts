@@ -79,7 +79,6 @@ export function firstStep(manager: { employeeId: number; hasLogin: boolean } | n
   return manager?.hasLogin ? "MANAGER" : "OWNER";
 }
 
-/** After the manager says yes: done, or (advance above Rs 5,000) on to the owner. */
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (14 Dec 2026, tracker 1.55, review D3-01): an advance given against an approved request must be exactly
@@ -96,6 +95,7 @@ export function advanceAgainstRequestProblem(givenPaise: bigint, approvedPaise: 
   return null;
 }
 
+/** After the manager says yes: done, or (advance above Rs 5,000) on to the owner. */
 export function afterManagerYes(kind: RequestKind, amountPaise: bigint | null): "APPROVED" | "OWNER" {
   return kind === "ADVANCE" && (amountPaise ?? 0n) > OWNER_ADVANCE_LIMIT_PAISE ? "OWNER" : "APPROVED";
 }

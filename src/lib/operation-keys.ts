@@ -20,10 +20,14 @@ import { isMissingTable } from "./db-errors.ts";
  * Change (14 Dec 2026, tracker 1.55, review 07), Author: Ravi Shanker Vidapalapati: also `form-<uuid>`, the
  * one-time token a form is drawn with, so a double tap is told apart from two real entries by the form, not by time.
  */
-const OP_KEY = /^((approval|ai-draft)-[1-9]\d{0,11}|form-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+// Change (14 Dec 2026, tracker 1.59, review D4 on D2-02): `ai-draft-<id>-request`, the approval request an
+// assistant draft sends (kept apart from `ai-draft-<id>`, the record the same draft saves when within the limit).
+const OP_KEY = /^((approval|ai-draft)-[1-9]\d{0,11}|ai-draft-[1-9]\d{0,11}-request|form-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export const approvalKey = (requestId: number) => `approval-${requestId}`;
 export const aiDraftKey = (draftId: number) => `ai-draft-${draftId}`;
+/** The one approval request an assistant draft may send (tracker 1.59). */
+export const aiDraftRequestKey = (draftId: number) => `ai-draft-${draftId}-request`;
 /** The reference of one drawn form (its hidden submit_token), or null when the token is missing or not a UUID. */
 export const formKey = (token: unknown) => opKeyOf(`form-${String(token ?? "").trim().toLowerCase()}`);
 

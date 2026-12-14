@@ -6,6 +6,7 @@ import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { isMissingTable } from "@/lib/db-errors";
 import { requireAccess } from "@/lib/auth";
 import { giveStaffAdvanceAction } from "@/lib/staff-advance-actions";
 import SubmitButton from "@/components/SubmitButton";
@@ -45,6 +46,33 @@ async function Content({ searchParams }: Props) {
     `SELECT id, bank_name, account_number_last4 FROM acct_bank_accounts
       WHERE legal_business_id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED' AND can_send = 1 ORDER BY bank_name`, [businessId]);
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.59, review D4 on D3-01): opened from an approved request, the form shows the
+   * person and the amount read from the database (was: taken from the web address, though the save always checked
+   * them against the request). A request that is not approved, already given or not found shows a message and no
+   * request form; the plain advance form stays available.
+   */
+  const requestParam = /^[1-9]\d{0,9}$/.test(query.request ?? "") ? Number(query.request) : null;
+  let request: Row | null = null;
+  let requestProblem = "";
+  if (requestParam !== null) {
+    try {
+      const [rq] = await db.execute<Row[]>(
+        `SELECT r.id, r.employee_id, r.amount, r.advance_id, r.status, r.kind, e.full_name
+           FROM acct_staff_requests r JOIN acct_employees e ON e.id = r.employee_id AND e.legal_business_id = r.legal_business_id
+          WHERE r.legal_business_id = ? AND r.id = ?`, [businessId, requestParam]);
+      const r = rq[0];
+      if (!r || r.kind !== "ADVANCE") requestProblem = "That advance request was not found.";
+      else if (r.status !== "APPROVED") requestProblem = "That request is not approved yet.";
+      else if (r.advance_id !== null) requestProblem = "That request was already given.";
+      else request = r;
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
+      requestProblem = "Staff requests are not set up yet (database step 111).";
+    }
+  }
+
   const owing = people.filter((p) => paise(p.given) - paise(p.taken) > 0n);
   const totalOwed = owing.reduce((t, p) => t + paise(p.given) - paise(p.taken), 0n);
 
@@ -69,17 +97,31 @@ async function Content({ searchParams }: Props) {
       </section>
 
       <section style={box}>
-        <h2>Give an advance</h2>
+        <h2>{request ? `Give the advance for request #${request.id}` : "Give an advance"}</h2>
+        {requestProblem && <p style={{ color: "#b91c1c" }}>{requestProblem} You can still give a plain advance below.</p>}
         <form action={giveStaffAdvanceAction} style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", alignItems: "end" }}>
-          <label>Person
-            <select name="employee_id" required defaultValue={/^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
-              <option value="" disabled>Choose…</option>
-              {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
-            </select>
-          </label>
-          {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D3-01): for an approved request the amount is the approved one and cannot be typed over; the save checks it again. */}
-          <label>Amount (₹)<input name="amount" inputMode="decimal" required readOnly={/^\d{1,10}$/.test(query.request ?? "")} defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
-          {/^\d{1,10}$/.test(query.request ?? "") && <input type="hidden" name="request_id" value={String(query.request)} />}
+          {request ? (
+            <>
+              {/* From an approved request: person and amount come from the request in the database and cannot be changed here; the save checks them again against the request. */}
+              <input type="hidden" name="mode" value="REQUEST" />
+              <input type="hidden" name="request_id" value={String(request.id)} />
+              <input type="hidden" name="employee_id" value={String(request.employee_id)} />
+              <input type="hidden" name="amount" value={String(Number(request.amount))} />
+              <p style={{ margin: 0 }}>Person<br /><strong>{String(request.full_name)}</strong></p>
+              <p style={{ margin: 0 }}>Approved amount<br /><strong>{rupees(paise(request.amount))}</strong></p>
+            </>
+          ) : (
+            <>
+              <input type="hidden" name="mode" value="PLAIN" />
+              <label>Person
+                <select name="employee_id" required defaultValue={/^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
+                  <option value="" disabled>Choose…</option>
+                  {people.filter((p) => p.status === "ACTIVE").map((p) => <option key={String(p.id)} value={String(p.id)}>{String(p.full_name)}</option>)}
+                </select>
+              </label>
+              <label>Amount (₹)<input name="amount" inputMode="decimal" required defaultValue={/^\d{1,9}(\.\d{1,2})?$/.test(query.amount ?? "") ? String(query.amount) : undefined} style={field} /></label>
+            </>
+          )}
           <label>Date<input type="date" name="given_on" defaultValue={today} max={today} required style={field} /></label>
           <label>Paid from
             <select name="account" required defaultValue="" style={field}>

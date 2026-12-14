@@ -35,6 +35,7 @@ const MESSAGES: Record<string, string> = {
   failed: "The payment could not be saved. Nothing was changed.",
   "cash-notes": "Not saved: the counted notes do not add up to the amount. Check the notes and the change (in notes or by UPI).",
   "sent-for-approval": "This is above your approval limit, so it was not recorded. It has been sent for approval. Follow it on the Approvals page.",
+  "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
 };
 
@@ -69,13 +70,16 @@ async function Content({ searchParams }: Props) {
   const supplierId = /^[1-9]\d*$/.test(query.supplier ?? "") ? Number(query.supplier) : null;
   const supplier = suppliers.find((s) => Number(s.id) === supplierId);
   const message = query.result ? MESSAGES[query.result] : null;
+  // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59): "sent for approval" and "already sent" are not errors, so not red.
+  const calm = query.result === "sent-for-approval" || query.result === "already-sent";
+  const tone = calm ? "#166534" : "#b91c1c";
 
   if (!supplier) {
     return (
       <main style={{ padding: 16, maxWidth: 800 }}>
         <h1>Pay a supplier</h1>
         <p style={{ color: "#64748b" }}>Pick the supplier. You pay one amount and the app spreads it over their oldest bills.</p>
-        {message && <p role="alert" style={{ color: "#b91c1c" }}>{message}</p>}
+        {message && <p role="alert" style={{ color: tone }}>{message}</p>}
         {owing.length === 0 ? <p>No supplier has anything pending.</p> : (
           <div style={{ display: "grid", gap: 10 }}>
             {owing.map((s) => (
@@ -127,7 +131,7 @@ async function Content({ searchParams }: Props) {
       <Link className="btn-link" href="/accounting/pay-supplier">← Other suppliers</Link>
       <h1>Pay {supplier.supplier_name}</h1>
       <p style={{ fontSize: 18 }}>You owe <strong>{rupees(owed)}</strong> on {bills.length} bill{bills.length === 1 ? "" : "s"}.</p>
-      {message && <p role="alert" style={{ color: "#b91c1c", fontSize: 17 }}>{message}</p>}
+      {message && <p role="alert" style={{ color: tone, fontSize: 17 }}>{message}</p>}
 
       <form action={paySupplierAction}>
         {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D2-02): one-time token; a double tap above the limit sends one approval request. */}

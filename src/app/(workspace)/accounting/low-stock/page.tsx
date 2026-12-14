@@ -69,21 +69,24 @@ async function LowStockContent({ searchParams }: Props) {
           <thead><tr><th style={cell}>Item</th><th style={cell}>Place</th><th style={cell}>Left</th><th style={cell}>Minimum</th></tr></thead>
           <tbody>
             {low.map((r) => (
-              <tr key={`${r.id}-${r.location_name}`}>
+              <tr key={`${r.id}-${r.location_id}`}>
                 <td style={cell}>{name(r)} <span style={{ color: "#64748b" }}>({r.sku})</span></td>
                 <td style={cell}>{r.location_name}</td>
                 <td style={{ ...cell, color: Number(r.qty) <= 0 ? "#b91c1c" : "#92400e" }}>{n(r.qty)}</td>
                 <td style={cell}>{n(r.low_stock_level)}</td>
               </tr>
             ))}
-            {low.length === 0 && <tr><td style={cell} colSpan={4}>Nothing is running low. Set minimums below to start.</td></tr>}
+            {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59, review D4 on 11): an empty later page is not "nothing is running low". */}
+            {low.length === 0 && pageNo === 1 && <tr><td style={cell} colSpan={4}>Nothing is running low. Set minimums below to start.</td></tr>}
+            {low.length === 0 && pageNo > 1 && <tr><td style={cell} colSpan={4}>No more items on this page (some were restocked). <a href={pageLink(1)}>Go back to the first page</a>.</td></tr>}
           </tbody>
         </table>
         {shareParts.length > 0 && (
           <p style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
             {shareParts.map((text, i) => (
               <a key={i} className="btn-link" href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">
-                {shareParts.length === 1 ? "Send this list on WhatsApp" : `Send part ${i + 1} of ${shareParts.length} on WhatsApp`}
+                {/* Tracker 1.59: says it is this page's items; the full list is the Excel download. */}
+                {`Send items ${firstNo} to ${firstNo + low.length - 1} on WhatsApp${shareParts.length > 1 ? ` (part ${i + 1} of ${shareParts.length})` : ""}`}
               </a>
             ))}
           </p>

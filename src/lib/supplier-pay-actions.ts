@@ -38,7 +38,8 @@ export async function paySupplierAction(form: FormData): Promise<void> {
       // sendForApproval with the form's one-time token. Before: inserted here, so a double tap made two requests.
       const sent = await sendForApproval(user, { kind: "SUPPLIER_PAYMENT", amountPaise: amount, summary, payload, formToken: form.get("submit_token") });
       if (sent === "not-set-up") redirect(`${BASE}?result=approval-setup`);
-      redirect(`${BASE}?result=sent-for-approval`);
+      // Change (14 Dec 2026, tracker 1.59): a repeat of the same form says so (same words as Shop spending).
+      redirect(`${BASE}?result=${sent === "already" ? "already-sent" : "sent-for-approval"}`);
     }
   }
 

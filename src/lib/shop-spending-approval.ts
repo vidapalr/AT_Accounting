@@ -32,7 +32,7 @@ export async function shopSpendingNeedsApproval(user: Asker, paise: bigint): Pro
   return needsApproval(user.role, limit, paise);
 }
 
-export type ShopSpendingRequest = { kind: string; note: string; payee: string; amount: string; drawer: number; cashNotes?: string; formToken?: unknown };
+export type ShopSpendingRequest = { kind: string; note: string; payee: string; amount: string; drawer: number; cashNotes?: string; formToken?: unknown; opKey?: string | null };
 
 /**
  * Sends shop spending for approval (not posted yet). The cash notes counted go with it.
@@ -45,7 +45,7 @@ export async function sendShopSpendingForApproval(user: Asker, r: ShopSpendingRe
   if (!kind) throw new QuickExpenseError("Choose what the money was spent on.");
   const payload = { kind: r.kind, note: r.note, payee: r.payee, amount: r.amount, drawer: String(r.drawer), cash_notes: r.cashNotes ?? "" };
   const sent = await sendForApproval(user, {
-    kind: "SHOP_SPENDING", amountPaise: paise, summary: `${kind.label}: ${r.note}${r.payee ? ` · ${r.payee}` : ""}`, payload, formToken: r.formToken,
+    kind: "SHOP_SPENDING", amountPaise: paise, summary: `${kind.label}: ${r.note}${r.payee ? ` · ${r.payee}` : ""}`, payload, formToken: r.formToken, opKey: r.opKey,
   });
   if (sent === "not-set-up") throw new QuickExpenseError("Approvals are not set up yet (database step 081 is missing). Nothing was saved.");
   return sent === "sent";

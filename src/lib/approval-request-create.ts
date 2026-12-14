@@ -12,14 +12,20 @@ import type { ResultSetHeader } from "mysql2";
 import { db } from "@/lib/db";
 import { firstStatus, type RequestKind } from "@/lib/approval-rules";
 import { isMissingTable } from "@/lib/db-errors";
-import { claimOperation, formKey, recordOperation } from "@/lib/operation-keys";
+import { claimOperation, formKey, opKeyOf, recordOperation } from "@/lib/operation-keys";
 
-export type NewRequest = { kind: RequestKind; amountPaise: bigint; summary: string; payload: Record<string, string>; formToken: unknown };
+/**
+ * `formToken`: the screen form's one-time submit_token. `opKey`: a reference the app made itself (an assistant
+ * draft's `ai-draft-<id>-request`); it wins over the token.
+ * The protection needs migration 135 (acct_operation_keys) and a valid token or reference. Without the table, or
+ * with no or a broken token (a form opened before this change), a request is made every time, as before.
+ */
+export type NewRequest = { kind: RequestKind; amountPaise: bigint; summary: string; payload: Record<string, string>; formToken?: unknown; opKey?: string | null };
 
 /** "sent" (a new request), "already" (this same form was sent before) or "not-set-up" (approvals table missing, 081). */
 export async function sendForApproval(user: { id: number; legal_business_id: number; role: string }, r: NewRequest): Promise<"sent" | "already" | "not-set-up"> {
   const businessId = user.legal_business_id;
-  const key = formKey(r.formToken);
+  const key = opKeyOf(r.opKey) ?? formKey(r.formToken);
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();

@@ -27,37 +27,50 @@ async function Content({ searchParams }: Props) {
   const user = await requireAccess("customers");
   const q = await searchParams;
   const today = todayIst();
-  let deals: RowDataPacket[] = [];
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.59, review D4-01): open and closed cards are read separately, each with its own
+   * cap, and every "nothing here" message uses the database counts.
+   * Before: one list of 400 cards fed both sections, so with 400 open deals the closed list could say "Nothing
+   * closed yet" beside "Won 1". Now: a section is empty only when its count is 0; cards not shown are said.
+   * "Last 90 days" is exactly 90 dates including today (closed_on > today - 90 days); before, >= gave 91.
+   */
+  const OPEN_CAP = 400, CLOSED_CAP = 200;
+  let openRows: RowDataPacket[] = [];
+  let closedRows: RowDataPacket[] = [];
   let groups: RowDataPacket[] = [];
   let notReady = false;
   const scope = customerScopeSql(user, "customer_id", "created_by");
-  const which = `legal_business_id = ? AND (stage IN ('ENQUIRY','QUOTED','NEGOTIATING') OR closed_on >= (CURDATE() - INTERVAL 90 DAY))${scope.sql}`;
-  try {
-    [deals] = await db.execute<RowDataPacket[]>(
-      `SELECT id, party_name, phone, customer_id, title, stage, note, lost_reason,
+  const openWhere = `legal_business_id = ? AND stage IN ('ENQUIRY','QUOTED','NEGOTIATING')${scope.sql}`;
+  const closedWhere = `legal_business_id = ? AND stage IN ('WON','LOST') AND closed_on > (CURDATE() - INTERVAL 90 DAY)${scope.sql}`;
+  const cols = `id, party_name, phone, customer_id, title, stage, note, lost_reason,
               ROUND(expected_value * 100) AS vp, DATE_FORMAT(expected_close, '%Y-%m-%d') AS close_on, expected_value,
-              DATE_FORMAT(closed_on, '%d %b %Y') AS closed
-         FROM acct_deals
-        WHERE ${which}
-        ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT 401`, [user.legal_business_id, ...scope.params]);
-    // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review 10): totals over every deal, by the database.
+              DATE_FORMAT(closed_on, '%d %b %Y') AS closed`;
+  const params = [user.legal_business_id, ...scope.params];
+  try {
+    [openRows] = await db.execute<RowDataPacket[]>(
+      `SELECT ${cols} FROM acct_deals WHERE ${openWhere} ORDER BY (expected_close IS NULL), expected_close, id DESC LIMIT ${OPEN_CAP + 1}`, params);
+    [closedRows] = await db.execute<RowDataPacket[]>(
+      `SELECT ${cols} FROM acct_deals WHERE ${closedWhere} ORDER BY closed_on DESC, id DESC LIMIT ${CLOSED_CAP + 1}`, params);
+    // Totals over every deal, by the database (tracker 1.55, review 10).
     [groups] = await db.execute<RowDataPacket[]>(
-      `SELECT stage, COUNT(*) AS n, COALESCE(SUM(ROUND(expected_value * 100)), 0) AS vp FROM acct_deals WHERE ${which} GROUP BY stage`,
-      [user.legal_business_id, ...scope.params]);
+      `SELECT stage, COUNT(*) AS n, COALESCE(SUM(ROUND(expected_value * 100)), 0) AS vp FROM acct_deals
+        WHERE (${openWhere}) OR (${closedWhere}) GROUP BY stage`,
+      [...params, ...params]);
   } catch (e) {
     // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55): only "table not there yet" means not set up;
     // any other failure is shown (was: every failure read as "not set up", hiding real problems).
     if (!isMissingTable(e)) throw e;
     notReady = true;
   }
-  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review 10): one row more is read than shown; when it exists the page says the list is cut (was: stopped at 400 with no word).
-  const cut = capRows(deals, 400);
-  deals = cut.rows;
+  const openCut = capRows(openRows, OPEN_CAP);
+  const closedCut = capRows(closedRows, CLOSED_CAP);
+  const open = openCut.rows;
+  const closed = closedCut.rows;
 
   const totals = totalsFromGroups(groups.map((g) => ({ stage: String(g.stage), count: Number(g.n), valuePaise: BigInt(String(g.vp).split(".")[0]) })));
   const openCount = OPEN_STAGES.reduce((s, st) => s + totals[st].count, 0);
-  const open = deals.filter(d => (OPEN_STAGES as readonly string[]).includes(String(d.stage)));
-  const closed = deals.filter(d => !(OPEN_STAGES as readonly string[]).includes(String(d.stage)));
+  const closedCount = totals.WON.count + totals.LOST.count;
   const openValue = OPEN_STAGES.reduce((s, st) => s + totals[st].valuePaise, 0n);
   const rate = winRate(totals.WON.count, totals.LOST.count);
 
@@ -76,7 +89,7 @@ async function Content({ searchParams }: Props) {
             {rate !== null && <> Of deals closed in the last 90 days, <strong>{rate}%</strong> were won.</>}
           </p>
 
-          <details open={deals.length === 0} style={{ margin: "12px 0" }}>
+          <details open={openCount + closedCount === 0} style={{ margin: "12px 0" }}>
             <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 16 }}>+ Add a deal</summary>
             <form action={addDealAction} style={{ display: "grid", gap: 10, maxWidth: 520, marginTop: 10 }}>
               <input name="party_name" required minLength={2} maxLength={160} placeholder="Who is it with? (shop or person)" style={input} />
@@ -89,14 +102,17 @@ async function Content({ searchParams }: Props) {
             </form>
           </details>
 
-          <ListCapNotice more={cut.more} shown={400} how="Closed deals older than 90 days drop off; close or mark lost the deals that are finished." />
+          <ListCapNotice more={openCut.more} shown={OPEN_CAP} how="The deals closing soonest are shown. Mark finished deals won or lost and the board gets shorter." />
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 14, alignItems: "start" }}>
             {OPEN_STAGES.map(stage => (
               <section key={stage} style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: 10 }}>
                 <h2 style={{ margin: "0 0 8px", fontSize: 17 }}>
                   {STAGE_LABEL[stage]} <small style={{ color: "#64748b", fontWeight: 400 }}>({totals[stage].count}) {rupees(totals[stage].valuePaise)}</small>
                 </h2>
-                {open.filter(d => d.stage === stage).length === 0 && <p style={{ color: "#94a3b8", margin: 4 }}>Nothing here.</p>}
+                {totals[stage].count === 0 && <p style={{ color: "#94a3b8", margin: 4 }}>Nothing here.</p>}
+                {totals[stage].count > open.filter(d => d.stage === stage).length && (
+                  <p style={{ color: "#92400e", margin: 4 }}>{totals[stage].count - open.filter(d => d.stage === stage).length} more not shown on this board.</p>
+                )}
                 {open.filter(d => d.stage === stage).map(d => {
                   const late = d.close_on && String(d.close_on) < today;
                   const back = neighbour(stage, -1), next = neighbour(stage, 1);
@@ -144,11 +160,12 @@ async function Content({ searchParams }: Props) {
           </div>
 
           <h2 style={{ marginTop: 28 }}>Closed in the last 90 days</h2>
+          <ListCapNotice more={closedCut.more} shown={CLOSED_CAP} how="The most recently closed are shown first." />
           <p style={{ color: "#64748b", marginTop: 0 }}>Won {totals.WON.count} ({rupees(totals.WON.valuePaise)}) · Lost {totals.LOST.count} ({rupees(totals.LOST.valuePaise)})</p>
           <div style={{ overflowX: "auto", background: "#fff", border: "1px solid #e2e8f0", borderRadius: 10 }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 560 }}>
               <tbody>
-                {closed.length === 0 && <tr><td style={{ padding: 10 }} colSpan={4}>Nothing closed yet.</td></tr>}
+                {closedCount === 0 && <tr><td style={{ padding: 10 }} colSpan={4}>Nothing closed in the last 90 days.</td></tr>}
                 {closed.map(d => (
                   <tr key={String(d.id)}>
                     <td style={{ padding: 10, borderBottom: "1px solid #e2e8f0", fontWeight: 700, color: d.stage === "WON" ? "#166534" : "#b91c1c" }}>{STAGE_LABEL[String(d.stage) as Stage]}</td>

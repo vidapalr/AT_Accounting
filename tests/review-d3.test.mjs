@@ -65,3 +65,35 @@ test("D2-02: every screen sends for approval through the one helper with the for
   }
   assert.match(read("lib/approval-request-create.ts"), /claimOperation\(conn, businessId, key/);
 });
+
+// Author: Ravi Shanker Vidapalapati. Tests for tracker 1.59 (review D4, 14 Dec 2026).
+test("D4/D3-01: an advance opened from a request never falls back to a plain advance", () => {
+  const src = read("lib/staff-advance-actions.ts");
+  assert.match(src, /const fromRequest = text\("mode"\) === "REQUEST"/);
+  assert.match(src, /if \(\(fromRequest \|\| rawRequest !== ""\) && requestId === 0\)/);
+  const page = read("app/(workspace)/accounting/staff-advances/page.tsx");
+  assert.match(page, /FROM acct_staff_requests r JOIN acct_employees e/, "the form reads the request from the database");
+  assert.doesNotMatch(page, /readOnly=\{\/\^\\d\{1,10\}\$\/\.test\(query\.request/, "the amount no longer comes from the web address");
+});
+
+test("D4-01: deals sections use the database counts; last 90 days is 90 dates", () => {
+  const page = read("app/(workspace)/accounting/deals/page.tsx");
+  assert.match(page, /closedCount === 0/);
+  assert.match(page, /totals\[stage\]\.count === 0/);
+  assert.match(page, /closed_on > \(CURDATE\(\) - INTERVAL 90 DAY\)/);
+  assert.doesNotMatch(page, /closed_on >= \(CURDATE\(\) - INTERVAL 90 DAY\)/);
+});
+
+test("D4 on 11: running low keeps a fixed order and says when a later page is empty", () => {
+  assert.match(read("lib/low-stock-data.ts"), /v\.id, w\.id\$\{page\}/);
+  const page = read("app/(workspace)/accounting/low-stock/page.tsx");
+  assert.match(page, /No more items on this page/);
+  assert.match(page, /Send items \$\{firstNo\} to/);
+});
+
+test("D4: Expenses and Pay supplier say 'Already sent for approval' for a repeat", () => {
+  for (const p of ["app/(workspace)/accounting/expenses/page.tsx", "app/(workspace)/accounting/pay-supplier/page.tsx"]) {
+    assert.match(read(p), /"already-sent": "Already sent for approval\. Nothing was sent twice\./, p);
+  }
+  for (const f of ["lib/expense-actions.ts", "lib/supplier-pay-actions.ts"]) assert.match(read(f), /sent === "already" \? "already-sent"/, f);
+});
