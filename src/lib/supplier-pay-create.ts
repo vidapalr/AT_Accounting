@@ -3,6 +3,7 @@ import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
@@ -55,7 +56,7 @@ function validDate(v: string): boolean {
 export async function paySupplierCore(
   user: SupplierPayUser,
   form: FormData,
-  opts: { activeDivisionId?: number } = {}
+  opts: { activeDivisionId?: number; guard?: (conn: PoolConnection) => Promise<void> } = {}
 ): Promise<never> {
   const divisionId = opts.activeDivisionId ?? await getActiveDivisionId(user);
   const businessId = user.legal_business_id;
@@ -126,11 +127,17 @@ export async function paySupplierCore(
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    // Tracker 1.59 part 5 (review 3.2), Ravi Shanker Vidapalapati: an approval's posting proves, inside this same
+    // transaction, that it still owns the request (see approval-requests.ts postingGuard). Refused: nothing is saved.
+    // It runs BEFORE the reference is claimed, so every posting locks the request first, then the reference (the same
+    // order as the final result step): two attempts wait for each other instead of deadlocking.
+    if (opts.guard) await opts.guard(conn);
     const used = await claimOperation(conn, businessId, opKey, user.id);
     if (used) {
       batchNo = used.recordNo ?? "";
       throw ALREADY;
     }
+
 
     const [headers] = await conn.execute<RowDataPacket[]>(
       `SELECT h.id,

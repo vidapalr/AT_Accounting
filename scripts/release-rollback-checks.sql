@@ -5,6 +5,9 @@
 -- close step closed every matching draft. Now: every query works company by company with no setting; counts AND
 -- rupee totals; references with no matching record and repeated references are listed; "being saved" drafts and
 -- "being posted" approvals are listed (wait until none); the close step touches only the draft numbers you type.
+-- Change (14 Dec 2026, part 5, review 4.3): supplier payment batches, purchases and purchase orders are checked in
+-- steps 4 and 5; step 6 itself refuses a draft whose record is missing or that is still being saved; step 8 looks
+-- at decreases as well as increases.
 -- Why: undoing the code does not undo what the newer version saved, and a wrong total is as bad as a wrong count.
 --
 -- How: on the LIVE database, in phpMyAdmin (SQL tab), paste ONE STEP AT A TIME, BEFORE undoing the code. Keep every
@@ -47,6 +50,7 @@ SELECT d.legal_business_id AS company, d.id AS draft, d.kind, d.status AS draft_
     WHEN 'STAFF_ADVANCE' THEN (SELECT COUNT(*) FROM acct_staff_advances r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
     WHEN 'PURCHASE' THEN (SELECT COUNT(*) FROM acct_purchase_headers r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
     WHEN 'PURCHASE_ORDER' THEN (SELECT COUNT(*) FROM acct_purchase_orders r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id)
+    WHEN 'SUPPLIER_PAYMENT' THEN (SELECT COUNT(*) > 0 FROM acct_purchase_payments r WHERE BINARY r.batch_no = BINARY k.record_no AND r.legal_business_id = k.legal_business_id)
     ELSE NULL END AS record_found
   FROM acct_ai_drafts d
   JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id
@@ -65,22 +69,34 @@ SELECT k.legal_business_id, k.op_key, k.record_type, k.record_id, k.record_no, '
     OR (k.record_type = 'APPROVAL_REQUEST' AND NOT EXISTS (SELECT 1 FROM acct_approval_requests r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
     OR (k.record_type = 'STAFF_ADVANCE' AND NOT EXISTS (SELECT 1 FROM acct_staff_advances r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
     OR (k.record_type = 'SUPPLIER_PAYMENT' AND NOT EXISTS (SELECT 1 FROM acct_purchase_payments r WHERE BINARY r.batch_no = BINARY k.record_no AND r.legal_business_id = k.legal_business_id))
+    OR (k.record_type = 'PURCHASE' AND NOT EXISTS (SELECT 1 FROM acct_purchase_headers r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+    OR (k.record_type = 'PURCHASE_ORDER' AND NOT EXISTS (SELECT 1 FROM acct_purchase_orders r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
 UNION ALL
 SELECT legal_business_id, op_key, NULL, COUNT(*), NULL, 'reference used twice'
   FROM acct_operation_keys GROUP BY legal_business_id, op_key HAVING COUNT(*) > 1
 ORDER BY company, op_key;
 
 -- STEP 6 (changes data). Close ONLY the drafts you checked in step 4 whose record_found is 1. Type their draft
--- numbers between the brackets (for example 12, 15) AND the company number, remove the -- at the start of the five
--- lines, and run. Drafts not typed here are not touched. Check the "rows affected" equals the number you typed.
+-- numbers between the brackets (for example 12, 15) AND the company number, remove the -- at the start of the
+-- lines, and run. The statement itself refuses any draft that is still being saved (PROCESSING) or whose record cannot
+-- be found, even if typed by mistake. Check that "rows affected" equals the number you typed; if it is lower, run
+-- step 4 again for the missing ones.
 -- UPDATE acct_ai_drafts d
 --   JOIN acct_operation_keys k ON k.legal_business_id = d.legal_business_id AND k.op_key IN (CONCAT('ai-draft-', d.id), CONCAT('ai-draft-', d.id, '-request'))
 --    SET d.status = 'DONE', d.result_note = CONCAT('Closed before rollback: already ', IF(k.record_type = 'APPROVAL_REQUEST', 'sent for approval', CONCAT('saved ', COALESCE(k.record_no, ''))))
 --  WHERE d.legal_business_id = 1 /* company */ AND d.id IN (0 /* draft numbers from step 4 */)
---    AND d.status IN ('WAITING', 'PROCESSING', 'FAILED');
+--    AND d.status IN ('WAITING', 'FAILED')
+--    AND ((k.record_type = 'APPROVAL_REQUEST' AND EXISTS (SELECT 1 FROM acct_approval_requests r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+--      OR (k.record_type = 'EXPENSE' AND EXISTS (SELECT 1 FROM acct_expenses r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+--      OR (k.record_type = 'STAFF_ADVANCE' AND EXISTS (SELECT 1 FROM acct_staff_advances r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+--      OR (k.record_type = 'PURCHASE' AND EXISTS (SELECT 1 FROM acct_purchase_headers r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+--      OR (k.record_type = 'PURCHASE_ORDER' AND EXISTS (SELECT 1 FROM acct_purchase_orders r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+--      OR (k.record_type = 'SUPPLIER_PAYMENT' AND EXISTS (SELECT 1 FROM acct_purchase_payments r WHERE BINARY r.batch_no = BINARY k.record_no AND r.legal_business_id = k.legal_business_id)));
 
 -- STEP 7. A draft from step 4 with record_found 0: do NOT close it. Tell the developer: the reference exists but the
 -- record does not, so it must be decided by hand (the draft may need to be approved again, or thrown away).
 
--- STEP 8. After the rollback, run steps 1 and 2 again. Counts and rupee totals must not have gone up except for real
--- work done meanwhile, and no approval may be "being posted". Only then give back "Assistant drafts" access.
+-- STEP 8. After the rollback, run steps 1 and 2 again and compare with the before-results, company by company.
+-- Any change in a count OR a rupee total, up or down, must be explained: by real work done meanwhile (list it), or it
+-- is a problem to investigate before going on (a decrease means a record went missing or was changed). No approval
+-- may be "being posted" and no draft "being saved" (step 3). Only then give back "Assistant drafts" access.

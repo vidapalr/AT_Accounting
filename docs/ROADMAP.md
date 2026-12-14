@@ -659,6 +659,19 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Review D4 corrections, part 5 (14 Dec 2026; no new migration; tracker 1.59)
+
+Author: Ravi Shanker Vidapalapati.
+- sanitize-html 2.18.2 (fixes the three alerts of 12 Nov 2026).
+- Approval posting: `postingGuard` (approval-requests.ts) runs inside the money's own transaction, before the reference is claimed (request locked first, then the reference, the same order as the result step); a late attempt is refused and rolled back. Before writing "could not post" the result step looks for an entry saved under the request's reference and, if found, records "Approved and posted" with it.
+- D2-04: `replayRequest` reads the asker's access only in the request's company.
+- `src/lib/approval-request-core.ts`: `move`, `postAgainCore` (owner/manager, not the asker, 5 minutes) and `resultWord`; the action only reads the user and form.
+- Approvals page: open requests 100 per page with Next / Previous (being posted, final approval, check; oldest first); latest 100 finished separately.
+- Register split: `docs/MIGRATIONS.md` = the app's list (matches the code exactly); `docs/LIVE_DATABASE.md` = live record (statuses and live columns, never shortened); `docs/releases/` = archive. Undo restores the records and the live record, never the newer app list.
+- Live check: unique keys checked for uniqueness and exact columns (with prefixes); columns for type, unsigned, NOT NULL and number default; MODIFY checked by resulting type; a column or key a later file changes is checked exactly only for the later file; structure or data changes it cannot see say "check by hand".
+- Rollback SQL: supplier payments, purchases and purchase orders included; step 6 refuses PROCESSING drafts and drafts whose record is missing; step 8 explains increases and decreases.
+- Database tests 20: live check on a fresh database (all present; non-unique, reordered or widened 135 key and loose 136 column caught), both races, the real "Post it now" step with its rules, company separation.
+
 ## Review D4 corrections, part 4 (14 Dec 2026; migration 136; tracker 1.59)
 
 Author: Ravi Shanker Vidapalapati.

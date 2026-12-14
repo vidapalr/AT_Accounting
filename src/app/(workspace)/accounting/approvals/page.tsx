@@ -5,8 +5,6 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
-import { capRows } from "@/lib/list-cap";
-import { ListCapNotice } from "@/components/ui";
 import SubmitButton from "@/components/SubmitButton";
 import {
   KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject,
@@ -16,7 +14,7 @@ import {
   approveRequestAction, cancelRequestAction, checkRequestAction, postAgainRequestAction, rejectRequestAction,
 } from "@/lib/approval-request-actions";
 
-type Props = { searchParams: Promise<{ result?: string }> };
+type Props = { searchParams: Promise<{ result?: string; page?: string }> };
 type Row = RowDataPacket & Record<string, unknown>;
 
 const rupees = (p: bigint) => `₹${(p / 100n).toLocaleString("en-IN")}.${String(p % 100n).padStart(2, "0")}`;
@@ -38,32 +36,49 @@ const big: React.CSSProperties = { fontSize: 16, padding: "12px 22px" };
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("approval_requests");
-  const { result = "" } = await searchParams;
+  const { result = "", page = "1" } = await searchParams;
+  const pageNo = /^[1-9]\d{0,4}$/.test(page) ? Number(page) : 1;
 
   // A branch login sees its own requests and those of people who work at its branches.
   const theirs = requesterScopeSql(user, "r.requested_by");
-  let rows: Row[] = [];
-  try {
-    [rows] = await db.execute<Row[]>(
-      `SELECT r.*, DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at,
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.59 part 5, review 4.2 / D2-06): open requests are their own list, 100 per page with
+   * Next / Previous, "being posted" first, then waiting for final approval, then waiting for a check (oldest first in
+   * each); finished requests are a separate list of the latest 100. Before (part 4): one list of 200 with open ones
+   * first, so beyond 200 open requests some could not be reached.
+   */
+  const OPEN_PAGE = 100;
+  const OPEN = "('WAITING_CHECK', 'WAITING_FINAL', 'POSTING')";
+  const cols = `r.*, DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at,
               TIMESTAMPDIFF(MINUTE, r.final_at, UTC_TIMESTAMP()) AS since_final,
               q.full_name AS requester, c.full_name AS checker, f.full_name AS finaler
          FROM acct_approval_requests r
          LEFT JOIN acct_app_users q ON q.id = r.requested_by
          LEFT JOIN acct_app_users c ON c.id = r.checked_by
-         LEFT JOIN acct_app_users f ON f.id = r.final_by
-        WHERE r.legal_business_id = ?${theirs.sql}
-        ORDER BY (r.status IN ('WAITING_CHECK', 'WAITING_FINAL', 'POSTING')) DESC, r.id DESC LIMIT 201`, [user.legal_business_id, ...theirs.params]);
+         LEFT JOIN acct_app_users f ON f.id = r.final_by`;
+  let openRows: Row[] = [];
+  let doneRows: Row[] = [];
+  let openCount = 0;
+  try {
+    [openRows] = await db.execute<Row[]>(
+      `SELECT ${cols} WHERE r.legal_business_id = ?${theirs.sql} AND r.status IN ${OPEN}
+        ORDER BY FIELD(r.status, 'POSTING', 'WAITING_FINAL', 'WAITING_CHECK'), r.id
+        LIMIT ${OPEN_PAGE} OFFSET ${(pageNo - 1) * OPEN_PAGE}`, [user.legal_business_id, ...theirs.params]);
+    const [[n]] = await db.execute<Row[]>(
+      `SELECT COUNT(*) AS n FROM acct_approval_requests r WHERE r.legal_business_id = ?${theirs.sql} AND r.status IN ${OPEN}`,
+      [user.legal_business_id, ...theirs.params]);
+    openCount = Number(n.n);
+    [doneRows] = await db.execute<Row[]>(
+      `SELECT ${cols} WHERE r.legal_business_id = ?${theirs.sql} AND r.status NOT IN ${OPEN} ORDER BY r.id DESC LIMIT 100`,
+      [user.legal_business_id, ...theirs.params]);
   } catch (e) {
     if (isMissingTable(e)) return <p role="alert" style={{ color: "#b91c1c" }}>Approvals are not set up yet. Run database step 081 (migrations/081_approval_requests.sql).</p>;
     throw e;
   }
+  const pages = Math.max(1, Math.ceil(openCount / OPEN_PAGE));
+  const firstNo = (pageNo - 1) * OPEN_PAGE + 1;
 
-  // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.59 part 4, review 3.4): open requests (waiting,
-  // being posted) come first, so an older unfinished one is never pushed out by newer finished ones; a list cut at
-  // 200 says so. Before: the newest 200 of any status, with no word that older ones existed.
-  const cut = capRows(rows, 200);
-  rows = cut.rows;
   const view = (r: Row) => ({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) });
   /*
    * Author: Ravi Shanker Vidapalapati
@@ -73,8 +88,8 @@ async function Content({ searchParams }: Props) {
    */
   const stuck = (r: Row) => canPostAgain(user.role, user.id, { ...view(r), minutesSinceApproval: Number(r.since_final ?? 0) });
   const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r)) || stuck(r);
-  const toAct = rows.filter(mine);
-  const others = rows.filter((r) => !mine(r));
+  const toAct = openRows.filter(mine);
+  const others = [...openRows.filter((r) => !mine(r)), ...doneRows];
   const msg = MESSAGES[result];
 
   const card = (r: Row) => {
@@ -127,10 +142,19 @@ async function Content({ searchParams }: Props) {
   return (
     <>
       {msg && <p role="status" style={{ color: msg[1] ? "#166534" : "#b91c1c" }}>{msg[0]}</p>}
-      <ListCapNotice more={cut.more} shown={200} how="Waiting and half-posted requests always come first; older finished ones are left out." />
-      <h2>Waiting for you ({toAct.length})</h2>
+      <p style={{ color: "#475569" }}>
+        {openCount === 0 ? "No open requests." : `Open requests: ${openCount}. Showing ${firstNo} to ${firstNo + openRows.length - 1}; being posted first, then waiting for final approval, then waiting for a check.`}
+      </p>
+      {pages > 1 && (
+        <p style={{ display: "flex", gap: 12 }}>
+          {pageNo > 1 && <a className="btn-link" href={`/accounting/approvals?page=${pageNo - 1}`}>← Previous {OPEN_PAGE}</a>}
+          <span>Page {pageNo} of {pages}</span>
+          {pageNo < pages && <a className="btn-link" href={`/accounting/approvals?page=${pageNo + 1}`}>Next {OPEN_PAGE} →</a>}
+        </p>
+      )}
+      <h2>Waiting for you on this page ({toAct.length})</h2>
       {toAct.length === 0 ? <p style={{ color: "#64748b" }}>Nothing is waiting for you.</p> : toAct.map(card)}
-      <h2>Everything else</h2>
+      <h2>Everything else (open ones on this page, then the latest 100 finished)</h2>
       {others.length === 0 ? <p style={{ color: "#64748b" }}>No other requests yet.</p> : others.map(card)}
     </>
   );

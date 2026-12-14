@@ -1,21 +1,15 @@
 "use server";
 
-import { requesterScopeSql } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { postApprovedRequest, type PostingResult } from "@/lib/approval-requests";
-import { isMissingColumn } from "@/lib/db-errors";
-import {
-  APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject, limitKey, rupeesToLimit, STUCK_AFTER_MINUTES,
-  type RequestStatus,
-} from "@/lib/approval-rules";
+import { postApprovedRequest } from "@/lib/approval-requests";
+import { move, postAgainCore, resultWord } from "@/lib/approval-request-core";
+import { APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
 
 const PAGE = "/accounting/approvals";
-type Row = RowDataPacket & Record<string, unknown>;
 
 function idOf(form: FormData): number {
   const id = Number(form.get("id"));
@@ -29,56 +23,6 @@ async function audit(businessId: number, userId: number, action: string, id: num
      VALUES (?, ?, ?, 'APPROVAL_REQUEST', ?, ?)`,
     [businessId, userId, action, id, JSON.stringify(details)]
   ).catch(() => {});
-}
-
-/** Moves one waiting request. The rules are checked again on the locked row, so two people cannot both act. */
-async function move(
-  id: number,
-  businessId: number,
-  who: Parameters<typeof requesterScopeSql>[0],
-  decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
-  apply: string | { withAttempt: string; without: string },
-  values: Array<string | number | null>
-): Promise<{ ok: boolean; row?: Row; changed?: boolean; attempt?: number | null }> {
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    const [rows] = await conn.execute<Row[]>(
-      `SELECT * FROM acct_approval_requests r WHERE r.id = ? AND r.legal_business_id = ?${requesterScopeSql(who, "r.requested_by").sql} FOR UPDATE`,
-      [id, businessId, ...requesterScopeSql(who, "r.requested_by").params]);
-    const r = rows[0];
-    if (!r || !decide({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) })) {
-      await conn.rollback();
-      return { ok: false };
-    }
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (14 Dec 2026, tracker 1.59 part 4, review 4.3): a posting step may give the request a new attempt number
-     * (post_attempt = LAST_INSERT_ID(post_attempt + 1), read back as insertId). Before 136 is run the column is
-     * missing: the same step runs without it and the attempt is null (posting as before).
-     */
-    let attempt: number | null = null;
-    let upd: unknown;
-    if (typeof apply === "string") {
-      [upd] = await conn.execute(apply, [...values, id]);
-    } else {
-      try {
-        [upd] = await conn.execute(apply.withAttempt, [...values, id]);
-        attempt = Number((upd as { insertId?: number }).insertId ?? 0) || null;
-      } catch (e) {
-        if (!isMissingColumn(e)) throw e;
-        [upd] = await conn.execute(apply.without, [...values, id]);
-      }
-    }
-    await conn.commit();
-    return { ok: true, row: r, changed: (upd as { affectedRows?: number }).affectedRows === 1, attempt };
-  } catch (e) {
-    await conn.rollback().catch(() => {});
-    console.error("Approval step failed:", e);
-    return { ok: false };
-  } finally {
-    conn.release();
-  }
 }
 
 /** The accountant checks and passes the request on. */
@@ -119,9 +63,6 @@ export async function approveRequestAction(form: FormData): Promise<void> {
   redirect(`${PAGE}?result=${resultWord(posted)}`);
 }
 
-/** The page message for a posting: a replaced (late) attempt shows the request's latest status, not its own. */
-const resultWord = (p: PostingResult) => p.outcome === "posted" ? "approved" : p.outcome === "failed" ? "failed" : p.status === "APPROVED" ? "already-posted" : "superseded";
-
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (14 Dec 2026, tracker 1.54, review 04): "Post it now" for a request left in POSTING (the app stopped
@@ -131,22 +72,10 @@ const resultWord = (p: PostingResult) => p.outcome === "posted" ? "approved" : p
 export async function postAgainRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
-  const res = await move(id, user.legal_business_id, user,
-    (r) => canPostAgain(user.role, user.id, { ...r, minutesSinceApproval: STUCK_AFTER_MINUTES }),
-    {
-      withAttempt: `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again', post_attempt = LAST_INSERT_ID(post_attempt + 1)
-        WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
-      without: `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again'
-        WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
-    }, []);
-  if (!res.ok || !res.row || !res.changed) {
-    revalidatePath(PAGE);
-    redirect(`${PAGE}?result=not-allowed`);
-  }
-  await audit(user.legal_business_id, user.id, "APPROVAL_POST_AGAIN", id, { kind: res.row.kind, attempt: res.attempt });
-  const posted = await postApprovedRequest(db, id, res.row, user, res.attempt ?? null);
+  // Tracker 1.59 part 5: the rules and the posting live in approval-request-core.ts (tested on a real database).
+  const done = await postAgainCore(user, id);
   revalidatePath(PAGE);
-  redirect(`${PAGE}?result=${resultWord(posted)}`);
+  redirect(`${PAGE}?result=${done}`);
 }
 
 export async function rejectRequestAction(form: FormData): Promise<void> {

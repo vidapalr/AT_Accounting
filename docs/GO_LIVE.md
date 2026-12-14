@@ -13,18 +13,21 @@ every file with a blank "date run". A blank date only means nobody wrote it down
 existing data (097, 105, 108, 120, 124 …), so running them again on live data is not the same as a test run. Now: check
 first, then run only files confirmed missing. -->
 
-The one list of database files is **[docs/MIGRATIONS.md](MIGRATIONS.md)**. Each file has a live status: Included in base,
-Verified, Pending, **Unknown**, Failed or Superseded. A blank date or "Unknown" is **not** a reason to run a file.
+The app's list of database files is **[docs/MIGRATIONS.md](MIGRATIONS.md)**; what has been run on live is
+**[docs/LIVE_DATABASE.md](LIVE_DATABASE.md)** (kept separately since 14 Dec 2026, part 5). Each file has a live status:
+Included in base, Verified, Pending, **Unknown**, Failed or Superseded. A blank date or "Unknown" is **not** a reason to
+run a file.
 
 1. Paste **scripts/verify-migrations.sql** in phpMyAdmin (SQL tab) on the LIVE database. It only reads. It lists each
    file from 041 as Present, Partly present, Missing, or Data only.
-2. In the register: Present → **Verified** (write the date and "live check"). Missing → **Pending**.
-   Partly present or Data only → stop and read the file with the developer; do not run it until decided.
+2. In LIVE_DATABASE.md: Present (with no "check by hand") → **Verified** (write the date and "live check").
+   Missing → **Pending**. "Partly present or different" or "check by hand" → stop and read the file with the developer;
+   do not run it until decided.
 3. Run only **Pending** files, in number order. For a Pending file whose undo note says "Read the file" (it changes
    existing data or structure), take a database backup first. Fill the four live columns.
 4. Run the check again: everything needed must be Present. For **135** the check must find both the table
-   acct_operation_keys and its unique key uq_operation_key (duplicate protection). 136 is needed for the "Post it now"
-   attempt check.
+   acct_operation_keys and a UNIQUE key on exactly (legal_business_id, op_key): it says Present only then. 136 must
+   show post_attempt as INT UNSIGNED NOT NULL DEFAULT 0. Do not mark 135 Verified on anything less.
 5. The release record (`docs/releases/`) names the files the release needs; they must be Verified before merging.
 
 ## 2. Server settings on Hostinger (Node.js app, environment variables)
@@ -68,12 +71,13 @@ git log -3 --format="%h %p  %s"
 ```
 git revert --no-edit -m 1 <newest merge>
 git revert --no-edit -m 1 <older merge, if the release had two>
-git checkout <newest merge> -- docs/releases docs/MIGRATIONS.md
+git checkout <newest merge> -- docs/releases docs/LIVE_DATABASE.md
 git commit -m "Keep release records after undo"
 git push origin main
 git checkout feat/ledger-dry-run
 ```
-4. Check: `git diff --stat <previous verified commit> main -- . ":!docs"` shows nothing (the code is back exactly).
+4. Check: `git diff --stat <previous verified commit> main -- . ":!docs"` shows nothing (the code is back exactly),
+   and the restored version's own checks pass (the GitHub check runs them on the push to main; wait for it to be green).
    Then step 6 of the data checks (compare counts and totals).
 (Database files stay: they only add tables and columns, which the older version ignores.)
 
