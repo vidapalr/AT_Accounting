@@ -1,3 +1,5 @@
+-- Author: Ravi Shanker Vidapalapati
+-- Change (<date>, tracker <item>): <what this changes>. Before: <old>. Now: <new>. Why: <reason>.
 -- NNN: <one line: what this adds and why, in plain words>
 -- <Which screen uses it. What happens before it is run (feature hidden / standard behaviour).>
 -- Idempotent: safe to run more than once. <Say whether any figures or posted entries change.>

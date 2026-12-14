@@ -15,6 +15,22 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
 - **Say what is being built, in plain words (owner, 5 Dec 2026).** Before starting any piece of work, tell him in a few plain lines what will be built or fixed, why, and what he will see on screen. Every delivery starts with "What changed for you": the screens and buttons that are new or different, in plain words, before any detail.
 - Hosting auto-deploys from git. Merging to `main` is going live, and migrations are NOT applied automatically: run them in phpMyAdmin first (see ROADMAP section 7). Keep work on `feat/ledger-dry-run` until he says to go live.
 
+## Code comments: author and change of logic (owner's instruction, 14 Dec 2026)
+
+From 14 Dec 2026 every change or enhancement carries a comment in the code, following the coding procedure:
+- **New file:** a header comment at the top with `Author: Ravi Shanker Vidapalapati`, the date, the tracker item, and what the file does.
+- **Changed function or block:** a comment right above it with `Author: Ravi Shanker Vidapalapati`, the date and tracker item, and the change of logic in plain words: what it did before, what it does now, and why (for example: "Before: a failed read was treated as none. Now: only a missing table counts as none; any other failure stops the run, because a skipped payment is silent").
+- Keep the comments accurate: when the logic changes again, update the comment and add the new date rather than leaving the old description.
+- Format (TypeScript / TSX / SQL use the same words):
+  ```
+  /**
+   * Author: Ravi Shanker Vidapalapati
+   * Change (14 Dec 2026, tracker 1.54): <what changed>.
+   * Before: <old logic>. Now: <new logic>. Why: <reason>.
+   */
+  ```
+  In SQL migrations use `--` lines with the same three parts.
+
 ## Master tracker (owner's instruction, 1 Nov 2026)
 
 - The one list of everything pending, in priority order, is the Claude Docs document "Abhiram - Master Tracker (priority order)": https://claude.ai/artifact/UNZ3PjgrMKnoTE3NmXqpQ9 (doc id dda91bee-63df-4bf0-86bd-65105ba2befa).

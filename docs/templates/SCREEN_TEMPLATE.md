@@ -16,6 +16,10 @@ Every staff screen follows the same shape, so pages look alike and the logic can
 ## Page skeleton
 
 ```tsx
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (<date>, tracker <item>): <what this screen is for, in plain words>.
+ */
 import { Suspense } from "react";
 
 import { requireAccess } from "@/lib/auth";
@@ -62,6 +66,10 @@ export default function Page(props: Props) {
 
 ```ts
 "use server";
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (<date>, tracker <item>): <what this screen is for, in plain words>.
+ */
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";

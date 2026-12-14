@@ -17,6 +17,7 @@ Copy this list into the pull request or delivery note and tick each line. A chan
 - [ ] **No copied code.** Styles from `src/lib/ui/styles.ts`, money and dates from `src/lib/format.ts`, screen parts from `src/components/ui`. If you are about to paste a block from another file, move it to a shared module instead.
 - [ ] Every page and server action starts with `requireAccess()` / `requireGroupOwner()`; every query filters by `legal_business_id`.
 - [ ] Money in paise (`bigint`); posted journals never edited (reverse instead).
+- [ ] **Author and change comments (owner, 14 Dec 2026).** New files start with a header comment `Author: Ravi Shanker Vidapalapati`, date, tracker item and purpose. Every changed function or block has a comment above it with the author, date, tracker item and the change of logic: Before / Now / Why. See CLAUDE.md "Code comments".
 - [ ] **Records (ISO 9001 7.5.3).** Every change to an existing record, every removal and every setting writes to the change log with `audit()` (`src/lib/audit.ts`), with the old and new value, inside the same transaction. New records keep `created_by`. Records are never hard-deleted: mark them REMOVED / CANCELLED / VOID and keep files. Settings go through `saveBusinessSettings()` (logs itself).
 - [ ] Documents people sign or print (letters, terms, agreements) keep their earlier versions (change log or a version table).
 - [ ] Business logic in `src/lib` (pure functions where possible), not inside pages, so the future mobile app can reuse it.
