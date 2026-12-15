@@ -66,7 +66,7 @@ test("identity: shop spending matches its kind's category and its note", () => {
 // Tracker 1.60 (review D10 follow-up), Ravi Shanker Vidapalapati: the whole note, the drawer, dates, method and source.
 test("identity: shop spending compares the WHOLE note (shortened only as the save shortens it) and the cash drawer", () => {
   const label = "Auto, transport or delivery";
-  const base = { type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, category: "TRANSPORT", payee: null, cashAccountIds: [5] };
+  const base = { type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, category: "TRANSPORT", payee: null, payments: [{ id: 1, amountPaise: 1n, void: false, cash: 5, bank: null, party: null, source: "BUSINESS_CASH", method: "CASH" }] };
   const pay = { kind: "TRANSPORT", note: "Auto to the bank and back", payee: "", drawer: "5" };
   const tag = " · Approved by Owner";
   assert.equal(identityProblem("SHOP_SPENDING", pay, { ...base, description: `${label}: Auto to the bank and back${tag}` }), null);
@@ -79,9 +79,9 @@ test("identity: shop spending compares the WHOLE note (shortened only as the sav
   assert.equal(identityProblem("SHOP_SPENDING", { ...pay, note: long }, { ...base, description: `${label}: ${kept}${tag}` }), null, "a long note shortened as the save does");
   assert.match(identityProblem("SHOP_SPENDING", { ...pay, note: long }, { ...base, description: `${label}: ${kept.slice(1)}${tag}` }), /different description/);
   const ok = `${label}: Auto to the bank and back${tag}`;
-  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [6] }), /approved cash drawer/);
-  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [] }), /approved cash drawer/, "no payment at all");
-  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [5, 6] }), /approved cash drawer/);
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, payments: [{ id: 1, amountPaise: 1n, void: false, cash: 6, bank: null, party: null, source: "BUSINESS_CASH", method: "CASH" }] }), /approved cash drawer/);
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, payments: [] }), /approved cash drawer/, "no payment at all");
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, payments: [{ id: 1, amountPaise: 0n, void: false, cash: 5, bank: null, party: null, source: "BUSINESS_CASH", method: "CASH" }, { id: 2, amountPaise: 1n, void: false, cash: 6, bank: null, party: null, source: "BUSINESS_CASH", method: "CASH" }] }), /approved cash drawer/);
 });
 
 test("identity: an expense's date, and a supplier payment's method and source of money, must be the approved ones", () => {
@@ -93,4 +93,52 @@ test("identity: an expense's date, and a supplier payment's method and source of
   assert.equal(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_method: "UPI", payment_source: "BUSINESS_BANK" }, sp), null);
   assert.match(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_method: "CASH" }, sp), /different way/);
   assert.match(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_source: "OWNER_PERSONAL" }, sp), /different source of money/);
+});
+
+// Tracker 1.60 (review D12-01 and D12-02), Ravi Shanker Vidapalapati.
+const P = (id, rupees, extra = {}) => ({ id, amountPaise: BigInt(Math.round(rupees * 100)), void: false, cash: 5, bank: null, party: null, source: "BUSINESS_CASH", method: "CASH", ...extra });
+
+test("D12-01 shop spending: the cash actually paid must add up to the approved amount, all from the approved drawer", () => {
+  const found = (payments) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 25_000n, rows: 1, voidRows: 0, category: "TRANSPORT",
+    payee: null, description: "Auto, transport or delivery: Auto · Approved by Owner", payments });
+  const pay = { kind: "TRANSPORT", note: "Auto", payee: "", drawer: "5" };
+  assert.equal(identityProblem("SHOP_SPENDING", pay, found([P(1, 250)])), null, "₹250 paid: approved");
+  assert.match(identityProblem("SHOP_SPENDING", pay, found([P(1, 100)])), /\(less\) does not match/, "₹100 paid: held");
+  assert.match(identityProblem("SHOP_SPENDING", pay, found([P(1, 500)])), /\(more\) does not match/, "₹500 paid: held");
+  assert.equal(identityProblem("SHOP_SPENDING", pay, found([P(1, 100), P(2, 150)])), null, "₹100 + ₹150: approved");
+  assert.match(identityProblem("SHOP_SPENDING", pay, found([P(1, 100), P(2, 150, { void: true })])), /\(less\)/, "₹150 cancelled: held");
+  assert.match(identityProblem("SHOP_SPENDING", pay, found([P(1, 100), P(2, 150, { cash: 6 })])), /approved cash drawer/, "part from another drawer: held");
+  assert.match(identityProblem("SHOP_SPENDING", pay, found([P(1, 250, { void: true })])), /approved cash drawer/, "all cancelled: held");
+});
+
+test("D12-01 expense approved with a payment made at the time: that payment must be there, right amount and account", () => {
+  const f = (payments) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments });
+  const p = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400", initial_payment_account: "BANK:3" };
+  const bank = (id, r, extra = {}) => P(id, r, { cash: null, bank: 3, source: "BUSINESS_BANK", method: "UPI", ...extra });
+  assert.equal(identityProblem("EXPENSE", p, f([bank(1, 400)])), null);
+  assert.equal(identityProblem("EXPENSE", p, f([bank(1, 400), bank(2, 600)])), null, "the rest paid later is fine");
+  assert.match(identityProblem("EXPENSE", p, f([])), /is missing/);
+  assert.match(identityProblem("EXPENSE", p, f([bank(1, 400, { void: true })])), /was cancelled/);
+  assert.match(identityProblem("EXPENSE", p, f([bank(1, 300)])), /different amount/);
+  assert.match(identityProblem("EXPENSE", p, f([bank(1, 400, { bank: 4 })])), /different bank account/, "HDFC approved, SBI used");
+  assert.match(identityProblem("EXPENSE", p, f([bank(1, 400, { source: "INVESTOR_BANK" })])), /different source of money/);
+  assert.match(identityProblem("EXPENSE", p, f([bank(1, 400), bank(2, 700)])), /More has been paid/);
+  assert.equal(identityProblem("EXPENSE", { ...p, initial_payment_source: "UNPAID" }, f([])), null, "approved as unpaid: no payment compared");
+  assert.match(identityProblem("EXPENSE", { ...p, initial_payment_source: "INVESTOR_CASH", initial_payment_account: "", initial_funding_party_id: "9" }, f([bank(1, 400, { source: "INVESTOR_CASH", bank: null, party: 8 })])), /different funding person/);
+});
+
+test("D12-02 supplier payment: the exact bank account, drawer, funding person, agreement and owner account", () => {
+  const acc = (x = {}) => ({ source_bank_account_id: "3", source_cash_account_id: "", funding_party_id: "", funding_agreement_id: "", owner_account_id: "", ...x });
+  const f = (accounts) => ({ type: "SUPPLIER_PAYMENT", id: null, no: "PB", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, supplierIds: [2], parts: {}, dates: [], methods: ["UPI"], sources: ["BUSINESS_BANK"], accounts });
+  const p = { supplier_id: "2", payment_method: "UPI", payment_source: "BUSINESS_BANK", source_bank_account_id: "3", source_cash_account_id: "", funding_party_id: "", funding_agreement_id: "", owner_account_id: "" };
+  assert.equal(identityProblem("SUPPLIER_PAYMENT", p, f([acc()])), null);
+  assert.match(identityProblem("SUPPLIER_PAYMENT", p, f([acc({ source_bank_account_id: "4" })])), /different bank account/, "HDFC approved, SBI used");
+  assert.match(identityProblem("SUPPLIER_PAYMENT", p, f([acc(), acc({ source_bank_account_id: "4" })])), /different bank account/, "one row of the batch from another bank");
+  assert.match(identityProblem("SUPPLIER_PAYMENT", { ...p, payment_source: undefined, source_bank_account_id: "", source_cash_account_id: "7" }, f([acc({ source_bank_account_id: "", source_cash_account_id: "8" })])), /different cash drawer/);
+  assert.match(identityProblem("SUPPLIER_PAYMENT", { ...p, funding_party_id: "11" }, f([acc({ funding_party_id: "12" })])), /different funding person/);
+  assert.match(identityProblem("SUPPLIER_PAYMENT", { ...p, funding_agreement_id: "21" }, f([acc()])), /different funding agreement/, "agreement approved, none saved");
+  assert.match(identityProblem("SUPPLIER_PAYMENT", p, f([acc({ owner_account_id: "31" })])), /different owner account/, "none approved, one saved");
+  assert.equal(identityProblem("SUPPLIER_PAYMENT", { ...p, owner_account_id: "0", funding_party_id: " " }, f([acc()])), null, "0 or blank is read as empty, as the form does");
+  const older = { supplier_id: "2" };
+  assert.equal(identityProblem("SUPPLIER_PAYMENT", older, f([acc({ source_bank_account_id: "4" })])), null, "an older request without these fields is not compared");
 });
