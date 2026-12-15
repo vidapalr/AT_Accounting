@@ -21,3 +21,9 @@ also takes its records out of the code until they are put back.
 be added on main after a merge (for example live check results). The undo takes `docs/releases`, `docs/LIVE_DATABASE.md`
 and `docs/live-checks` from the commit that was on top before the undo, not from the merge, and must end with nothing
 in conflict. Rehearse it on the real merge after going live, and write the commits made after the merge in section 1.
+
+**Held approvals before an undo** (15 Dec 2026, tracker 1.60, review D10-02, Ravi Shanker Vidapalapati): from release
+2026-12-15 on, every record's rollback includes step 9 of `scripts/release-rollback-checks.sql` (before and after the
+undo). Each request still "Needs checking" goes on the "Unresolved items" list in the master tracker, because versions
+before 1.60 list such requests among finished ones without a status or reason. Undo releases newest first: undo
+2026-12-15 (with step 9) before any older one.

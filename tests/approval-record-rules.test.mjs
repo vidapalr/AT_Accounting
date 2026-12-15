@@ -56,9 +56,41 @@ test("identity: an expense must have the approved kind of cost, payee and descri
   assert.equal(identityProblem("EXPENSE", { category: "RENT", description: "Shop rent Dec", payee_name: "" }, { ...found, payee: null }), null, "no payee on both sides");
 });
 
-test("identity: shop spending matches its kind's category and the start of its note", () => {
+test("identity: shop spending matches its kind's category and its note", () => {
   const found = { type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, category: "TRANSPORT", description: "Auto, transport or delivery: Auto to the bank · Approved by Owner", payee: null };
   assert.equal(identityProblem("SHOP_SPENDING", { kind: "TRANSPORT", note: "Auto to the bank", payee: "" }, found), null);
   assert.match(identityProblem("SHOP_SPENDING", { kind: "TRANSPORT", note: "Courier", payee: "" }, found), /different description/);
   assert.match(identityProblem("SHOP_SPENDING", { kind: "NOT_A_KIND", note: "Auto to the bank" }, found), /different kind of cost/);
+});
+
+// Tracker 1.60 (review D10 follow-up), Ravi Shanker Vidapalapati: the whole note, the drawer, dates, method and source.
+test("identity: shop spending compares the WHOLE note (shortened only as the save shortens it) and the cash drawer", () => {
+  const label = "Auto, transport or delivery";
+  const base = { type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, category: "TRANSPORT", payee: null, cashAccountIds: [5] };
+  const pay = { kind: "TRANSPORT", note: "Auto to the bank and back", payee: "", drawer: "5" };
+  const tag = " · Approved by Owner";
+  assert.equal(identityProblem("SHOP_SPENDING", pay, { ...base, description: `${label}: Auto to the bank and back${tag}` }), null);
+  assert.equal(identityProblem("SHOP_SPENDING", pay, { ...base, description: `${label}: Auto to the bank and back · Approved by Another Owner` }), null, "another owner may post it");
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: `${label}: Auto to the bank${tag}` }), /different description/, "same start, shorter note");
+  assert.match(identityProblem("SHOP_SPENDING", { ...pay, note: "Auto to the bank" }, { ...base, description: `${label}: Auto to the bank and back${tag}` }), /different description/, "same start, longer note");
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: `${label}: Auto to the bank and back` }), /different description/, "no approval tag");
+  const long = "x".repeat(250);
+  const kept = long.slice(0, 200 - tag.length);
+  assert.equal(identityProblem("SHOP_SPENDING", { ...pay, note: long }, { ...base, description: `${label}: ${kept}${tag}` }), null, "a long note shortened as the save does");
+  assert.match(identityProblem("SHOP_SPENDING", { ...pay, note: long }, { ...base, description: `${label}: ${kept.slice(1)}${tag}` }), /different description/);
+  const ok = `${label}: Auto to the bank and back${tag}`;
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [6] }), /approved cash drawer/);
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [] }), /approved cash drawer/, "no payment at all");
+  assert.match(identityProblem("SHOP_SPENDING", pay, { ...base, description: ok, cashAccountIds: [5, 6] }), /approved cash drawer/);
+});
+
+test("identity: an expense's date, and a supplier payment's method and source of money, must be the approved ones", () => {
+  const ex = { type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "Ravi", date: "2026-12-01" };
+  const p = { category: "RENT", description: "Rent", payee_name: "Ravi" };
+  assert.equal(identityProblem("EXPENSE", { ...p, expense_date: "2026-12-01" }, ex), null);
+  assert.match(identityProblem("EXPENSE", { ...p, expense_date: "2026-12-02" }, ex), /different date/);
+  const sp = { type: "SUPPLIER_PAYMENT", id: null, no: "PB", businessId: 7, amountPaise: 1n, rows: 1, voidRows: 0, supplierIds: [2], parts: {}, dates: ["2026-12-15"], methods: ["UPI"], sources: ["BUSINESS_BANK"] };
+  assert.equal(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_method: "UPI", payment_source: "BUSINESS_BANK" }, sp), null);
+  assert.match(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_method: "CASH" }, sp), /different way/);
+  assert.match(identityProblem("SUPPLIER_PAYMENT", { supplier_id: "2", payment_source: "OWNER_PERSONAL" }, sp), /different source of money/);
 });
