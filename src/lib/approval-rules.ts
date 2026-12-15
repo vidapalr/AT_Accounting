@@ -23,7 +23,13 @@ export const LIVE_KINDS: ApprovalKind[] = ["EXPENSE", "SUPPLIER_PAYMENT"];
  * and posted" with nothing posted. Now: POSTING until the entry is made, then APPROVED with the entry's number (or
  * FAILED). A request left in POSTING can be posted again safely (its fixed reference stops a second entry).
  */
-export type RequestStatus = "WAITING_CHECK" | "WAITING_FINAL" | "POSTING" | "APPROVED" | "REJECTED" | "CANCELLED" | "FAILED";
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (15 Dec 2026, tracker 1.60, review 09 D9-01): two new states. NEEDS_CHECK: the saved record did not match
+ * (missing, void, another company or another amount), so the request is held for the owner and never posted again.
+ * CHECKED: the owner looked at the books and closed it with a note. Before: such a request became APPROVED.
+ */
+export type RequestStatus = "WAITING_CHECK" | "WAITING_FINAL" | "POSTING" | "APPROVED" | "REJECTED" | "CANCELLED" | "FAILED" | "NEEDS_CHECK" | "CHECKED";
 
 export const limitKey = (kind: ApprovalKind) => `approval_limit_${kind}`;
 
@@ -102,7 +108,18 @@ export const STATUS_WORDS: Record<RequestStatus, string> = {
   REJECTED: "Rejected",
   CANCELLED: "Withdrawn",
   FAILED: "Approved but could not be posted",
+  NEEDS_CHECK: "Needs checking: the saved record does not match",
+  CHECKED: "Checked by the owner and closed",
 };
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review 09 D9-01): only the owner may close a request held as NEEDS_CHECK,
+ * after checking the books (it is never posted again from here).
+ */
+export function canCloseChecked(role: string, r: RequestView): boolean {
+  return r.status === "NEEDS_CHECK" && role === "GROUP_OWNER";
+}
 
 /**
  * Author: Ravi Shanker Vidapalapati

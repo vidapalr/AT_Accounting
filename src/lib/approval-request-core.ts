@@ -10,7 +10,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requesterScopeSql } from "@/lib/scope";
-import { canPostAgain, STUCK_AFTER_MINUTES, type RequestStatus } from "@/lib/approval-rules";
+import { canCloseChecked, canPostAgain, STUCK_AFTER_MINUTES, type RequestStatus } from "@/lib/approval-rules";
 import { isMissingColumn } from "@/lib/db-errors";
 import { postApprovedRequest, type PostingResult } from "@/lib/approval-requests";
 
@@ -69,7 +69,8 @@ export async function move(
 
 
 /** The page message for a posting: a replaced (late) attempt shows the request's latest status, not its own. */
-export const resultWord = (p: PostingResult) => p.outcome === "posted" ? "approved" : p.outcome === "failed" ? "failed" : p.status === "APPROVED" ? "already-posted" : "superseded";
+// Tracker 1.60 (review 09 D9-01), Ravi Shanker Vidapalapati: "held" = posted record did not match, request needs checking.
+export const resultWord = (p: PostingResult) => p.outcome === "posted" ? "approved" : p.outcome === "failed" ? "failed" : p.outcome === "held" ? "held" : p.status === "APPROVED" ? "already-posted" : "superseded";
 
 /**
  * "Post it now" for a request left in POSTING. Allowed only to the owner or a manager who did not ask, and only when
@@ -93,4 +94,23 @@ export async function postAgainCore(actor: Who, id: number): Promise<string> {
     [actor.legal_business_id, actor.id, id, JSON.stringify({ kind: res.row.kind, attempt: res.attempt })]);
   const posted = await postApprovedRequest(db, id, res.row, actor, res.attempt ?? null);
   return resultWord(posted);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review 09 D9-01): the owner closes a request held as NEEDS_CHECK after checking
+ * the books, with a note of what was found. Nothing is posted; the request becomes CHECKED and the note is kept in its
+ * history. Returns the page result word.
+ */
+export async function closeCheckedCore(actor: Who, id: number, note: string): Promise<string> {
+  const text = note.trim().slice(0, 300);
+  if (!text) return "note-needed";
+  const res = await move(id, actor.legal_business_id, actor, (r) => canCloseChecked(actor.role, r),
+    `UPDATE acct_approval_requests SET status = 'CHECKED', result_note = ? WHERE id = ? AND status = 'NEEDS_CHECK'`, [`Checked: ${text}`.slice(0, 300)]);
+  if (!res.ok || !res.changed) return "not-allowed";
+  await db.execute(
+    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+     VALUES (?, ?, 'APPROVAL_CHECKED_CLOSED', 'APPROVAL_REQUEST', ?, ?)`,
+    [actor.legal_business_id, actor.id, id, JSON.stringify({ note: text, before: res.row?.result_note ?? null })]);
+  return "closed-checked";
 }

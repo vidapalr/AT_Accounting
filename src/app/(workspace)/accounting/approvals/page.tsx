@@ -7,11 +7,11 @@ import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
 import SubmitButton from "@/components/SubmitButton";
 import {
-  KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canFinalApprove, canPostAgain, canReject,
+  KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canCloseChecked, canFinalApprove, canPostAgain, canReject,
   type RequestKind, type RequestStatus,
 } from "@/lib/approval-rules";
 import {
-  approveRequestAction, cancelRequestAction, checkRequestAction, postAgainRequestAction, rejectRequestAction,
+  approveRequestAction, cancelRequestAction, checkRequestAction, closeCheckedRequestAction, postAgainRequestAction, rejectRequestAction,
 } from "@/lib/approval-request-actions";
 
 type Props = { searchParams: Promise<{ result?: string; page?: string }> };
@@ -30,6 +30,10 @@ const MESSAGES: Record<string, [string, boolean]> = {
   // Tracker 1.59 part 4 (review 4.3), Ravi Shanker Vidapalapati: a late posting attempt shows the request's latest state.
   "already-posted": ["This was already posted by a later attempt. Nothing was posted twice.", true],
   superseded: ["This posting was replaced by a later attempt. See the request's latest status below.", false],
+  // Tracker 1.60 (review 09 D9-01), Ravi Shanker Vidapalapati: held requests and the owner's close.
+  held: ["Approved, but the saved record does not match. It is held as \u201cNeeds checking\u201d and will not be posted again.", false],
+  "closed-checked": ["Closed after checking. Nothing was posted.", true],
+  "note-needed": ["Please type what you found before closing.", false],
 };
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 10, padding: 16, margin: "12px 0", background: "#fff" };
 const big: React.CSSProperties = { fontSize: 16, padding: "12px 22px" };
@@ -49,7 +53,8 @@ async function Content({ searchParams }: Props) {
    * first, so beyond 200 open requests some could not be reached.
    */
   const OPEN_PAGE = 100;
-  const OPEN = "('WAITING_CHECK', 'WAITING_FINAL', 'POSTING')";
+  // Tracker 1.60 (review 09 D9-01): "Needs checking" is open (it waits for the owner) and shown first.
+  const OPEN = "('WAITING_CHECK', 'WAITING_FINAL', 'POSTING', 'NEEDS_CHECK')";
   const cols = `r.*, DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at,
               TIMESTAMPDIFF(MINUTE, r.final_at, UTC_TIMESTAMP()) AS since_final,
               q.full_name AS requester, c.full_name AS checker, f.full_name AS finaler
@@ -63,7 +68,7 @@ async function Content({ searchParams }: Props) {
   try {
     [openRows] = await db.execute<Row[]>(
       `SELECT ${cols} WHERE r.legal_business_id = ?${theirs.sql} AND r.status IN ${OPEN}
-        ORDER BY FIELD(r.status, 'POSTING', 'WAITING_FINAL', 'WAITING_CHECK'), r.id
+        ORDER BY FIELD(r.status, 'NEEDS_CHECK', 'POSTING', 'WAITING_FINAL', 'WAITING_CHECK'), r.id
         LIMIT ${OPEN_PAGE} OFFSET ${(pageNo - 1) * OPEN_PAGE}`, [user.legal_business_id, ...theirs.params]);
     const [[n]] = await db.execute<Row[]>(
       `SELECT COUNT(*) AS n FROM acct_approval_requests r WHERE r.legal_business_id = ?${theirs.sql} AND r.status IN ${OPEN}`,
@@ -87,7 +92,7 @@ async function Content({ searchParams }: Props) {
    * state; it looked "Approved and posted" with nothing posted.
    */
   const stuck = (r: Row) => canPostAgain(user.role, user.id, { ...view(r), minutesSinceApproval: Number(r.since_final ?? 0) });
-  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r)) || stuck(r);
+  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r)) || stuck(r) || canCloseChecked(user.role, view(r));
   const toAct = openRows.filter(mine);
   const others = [...openRows.filter((r) => !mine(r)), ...doneRows];
   const msg = MESSAGES[result];
@@ -104,10 +109,10 @@ async function Content({ searchParams }: Props) {
           {r.finaler && v.status !== "WAITING_FINAL" ? ` · ${v.status === "REJECTED" ? "rejected" : v.status === "CANCELLED" ? "withdrawn" : "approved"} by ${String(r.finaler)}` : ""}
           {v.status === "APPROVED" && r.result_note ? ` · ${String(r.result_note)}` : ""}
         </div>
-        <div style={{ margin: "6px 0", color: v.status === "APPROVED" ? "#166534" : v.status === "FAILED" || v.status === "REJECTED" ? "#b91c1c" : "#92400e" }}>
+        <div style={{ margin: "6px 0", color: v.status === "APPROVED" ? "#166534" : v.status === "FAILED" || v.status === "REJECTED" || v.status === "NEEDS_CHECK" ? "#b91c1c" : "#92400e" }}>
           {STATUS_WORDS[v.status]}
           {r.reject_reason ? `: ${String(r.reject_reason)}` : ""}
-          {v.status === "FAILED" && r.result_note ? `: ${String(r.result_note)}` : ""}
+          {(v.status === "FAILED" || v.status === "NEEDS_CHECK" || v.status === "CHECKED") && r.result_note ? `: ${String(r.result_note)}` : ""}
         </div>
         {stuck(r) && (
           <p style={{ color: "#92400e", margin: "4px 0 8px" }}>
@@ -123,6 +128,13 @@ async function Content({ searchParams }: Props) {
           )}
           {stuck(r) && (
             <form action={postAgainRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Post it now" /></form>
+          )}
+          {canCloseChecked(user.role, v) && (
+            <form action={closeCheckedRequestAction} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input type="hidden" name="id" value={String(r.id)} />
+              <input name="note" required placeholder="What you found in the books" maxLength={300} style={{ padding: 12, border: "1px solid #cbd5e1", borderRadius: 8, fontSize: 16, minWidth: 240 }} />
+              <SubmitButton label="Checked, close it" question="Close this request? Nothing will be posted." />
+            </form>
           )}
           {canReject(user.role, user.id, v) && (
             <form action={rejectRequestAction} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -143,7 +155,14 @@ async function Content({ searchParams }: Props) {
     <>
       {msg && <p role="status" style={{ color: msg[1] ? "#166534" : "#b91c1c" }}>{msg[0]}</p>}
       <p style={{ color: "#475569" }}>
-        {openCount === 0 ? "No open requests." : `Open requests: ${openCount}. Showing ${firstNo} to ${firstNo + openRows.length - 1}; being posted first, then waiting for final approval, then waiting for a check.`}
+        {/*
+          * Author: Ravi Shanker Vidapalapati
+          * Change (15 Dec 2026, tracker 1.60, review 09 P2): a page left empty because others finished requests says so
+          * and links to the last page. Before: it read "Showing 101 to 100".
+          */}
+        {openCount === 0 ? "No open requests." : openRows.length === 0
+          ? <>This page is now empty (others may have finished some requests). <a className="btn-link" href={`/accounting/approvals?page=${pages}`}>Go to page {pages}</a></>
+          : `Open requests: ${openCount}. Showing ${firstNo} to ${firstNo + openRows.length - 1}; needing a check of the books first, then being posted, then waiting for final approval, then waiting for a check.`}
       </p>
       {pages > 1 && (
         <p style={{ display: "flex", gap: 12 }}>

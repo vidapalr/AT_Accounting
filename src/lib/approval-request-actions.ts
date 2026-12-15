@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { postApprovedRequest } from "@/lib/approval-requests";
-import { move, postAgainCore, resultWord } from "@/lib/approval-request-core";
+import { closeCheckedCore, move, postAgainCore, resultWord } from "@/lib/approval-request-core";
 import { APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
 
 const PAGE = "/accounting/approvals";
@@ -74,6 +74,17 @@ export async function postAgainRequestAction(form: FormData): Promise<void> {
   const id = idOf(form);
   // Tracker 1.59 part 5: the rules and the posting live in approval-request-core.ts (tested on a real database).
   const done = await postAgainCore(user, id);
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=${done}`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review 09 D9-01): owner closes a "Needs checking" request with a note.
+ */
+export async function closeCheckedRequestAction(form: FormData): Promise<void> {
+  const user = await requireAccess("approval_requests");
+  const done = await closeCheckedCore(user, idOf(form), String(form.get("note") ?? ""));
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=${done}`);
 }
