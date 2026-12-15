@@ -142,3 +142,25 @@ test("D12-02 supplier payment: the exact bank account, drawer, funding person, a
   const older = { supplier_id: "2" };
   assert.equal(identityProblem("SUPPLIER_PAYMENT", older, f([acc({ source_bank_account_id: "4" })])), null, "an older request without these fields is not compared");
 });
+
+// Tracker 1.60 (review "original expense payment identity"), Ravi Shanker Vidapalapati.
+test("original expense payment: the LINKED payment, with method, payment date and reference; later instalments allowed", () => {
+  const pay = (id, r, x = {}) => P(id, r, { cash: null, bank: 3, source: "BUSINESS_BANK", method: "UPI", date: "2026-12-10", reference: "UTR123", savedAt: 1000, ...x });
+  const f = (payments, x = {}) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments, linkedPaymentId: 1, savedAt: 1000, ...x });
+  const p = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400",
+    initial_payment_account: "BANK:3", initial_payment_method: "UPI", initial_payment_date: "2026-12-10", initial_payment_reference: "UTR123" };
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400)])), null);
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400), pay(2, 600, { reference: "UTR999", date: "2026-12-12" })])), null, "a later instalment is fine");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, 400, { method: "CHEQUE" })])), /made a different way/, "UPI approved, cheque recorded");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, 400, { date: "2026-12-11" })])), /different payment date/);
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, 400, { reference: "UTR124" })])), /different payment reference/);
+  assert.equal(identityProblem("EXPENSE", { ...p, initial_payment_reference: "" }, f([pay(1, 400, { reference: null })])), null, "no reference typed: not compared");
+  // The original is gone; a later payment of the same amount remains: held.
+  assert.match(identityProblem("EXPENSE", p, f([pay(2, 400)])), /missing \(a later payment does not count/);
+  // Older saves (no link): the oldest payment counts only if saved with the expense.
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400, { savedAt: 1002 })], { linkedPaymentId: null })), null, "saved together: accepted");
+  assert.match(identityProblem("EXPENSE", p, f([pay(5, 400, { savedAt: 9000 })], { linkedPaymentId: null })), /Cannot tell which payment/, "saved later: held to check by hand");
+  // An older approval without method, payment date or reference fields: not compared (not rejected for that).
+  const older = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400", initial_payment_account: "BANK:3" };
+  assert.equal(identityProblem("EXPENSE", older, f([pay(1, 400, { method: "CHEQUE", date: "2026-12-01", reference: "X" })])), null);
+});

@@ -22,7 +22,11 @@ import { isMissingTable } from "./db-errors.ts";
  */
 // Change (14 Dec 2026, tracker 1.59, review D4 on D2-02): `ai-draft-<id>-request`, the approval request an
 // assistant draft sends (kept apart from `ai-draft-<id>`, the record the same draft saves when within the limit).
+// Change (15 Dec 2026, tracker 1.60, review "original expense payment identity"), Author: Ravi Shanker Vidapalapati:
+// `<key>-payment` (PART_KEY) links a reference to the payment row saved together with its record (an expense paid at
+// the time). It is written only by linkOperationPart, never claimed from a form.
 const OP_KEY = /^((approval|ai-draft)-[1-9]\d{0,11}|ai-draft-[1-9]\d{0,11}-request|form-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+export const PAYMENT_PART = "payment";
 
 export const approvalKey = (requestId: number) => `approval-${requestId}`;
 export const aiDraftKey = (draftId: number) => `ai-draft-${draftId}`;
@@ -116,5 +120,26 @@ export async function recordOperation(conn: Q, businessId: number, key: string |
     );
   } catch (error) {
     if (!isMissingTable(error)) throw error;
+  }
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review "original expense payment identity"): a permanent link from a reference
+ * to a second row it made in the same save, kept as the reference `<key>-<part>` (for example approval-12-payment →
+ * the expense payment saved with the expense). Written in the caller's transaction, so the record, its payment and the
+ * link are saved together or not at all. No key, no part row id, or migration 135 not run: nothing is written (as
+ * before). Before: only the record itself was linked, so a payment saved with an expense could not be told apart
+ * from a later instalment of the same amount.
+ */
+export async function linkOperationPart(conn: Q, businessId: number, key: string | null, part: string, rec: { type: string; id: number | null }, userId: number): Promise<void> {
+  if (!key || !rec.id || !/^[a-z]{1,20}$/.test(part)) return;
+  try {
+    await conn.execute(
+      `INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by, record_type, record_id) VALUES (?, ?, ?, ?, ?)`,
+      [businessId, `${key}-${part}`, userId, rec.type, rec.id]);
+  } catch (error) {
+    if (isMissingTable(error)) return;
+    throw error;
   }
 }
