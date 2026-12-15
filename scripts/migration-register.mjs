@@ -172,13 +172,26 @@ export function markerCheck(m) {
     WHERE k.cols = ${q(expectCols)}${m.unique ? " AND k.nu = 0" : ""})`;
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review 09 P1): whether the object exists in ANY form (table, column or key by
+ * name). Used so that something that is there but not as the file makes it says "Partly present or different", not
+ * "Missing". Before: a column with the wrong type counted 0 found, so a one-object file said Missing, which reads as
+ * "run the file", while running it would fail or do nothing.
+ */
+export function existsCheck(m) {
+  return markerCheck({ ...m, loose: true });
+}
+
 /** Owner columns already in the register (status and the four live columns), by file name. */
 function keptColumns(path) {
+  return existsSync(path) ? keptFromText(readFileSync(path, "utf8")) : new Map();
+}
+export function keptFromText(text) {
   const kept = new Map();
-  if (!existsSync(path)) return kept;
-  const header = readFileSync(path, "utf8").split("\n").find((l) => l.startsWith("| No. |")) ?? "";
+  const header = text.split("\n").find((l) => l.startsWith("| No. |")) ?? "";
   const cols = header.split("|").map((c) => c.trim());
-  for (const line of readFileSync(path, "utf8").split("\n")) {
+  for (const line of text.split("\n")) {
     const m = line.match(/^\| (\d{3}) \| (\d{3}_[^ |]+\.sql) \|/);
     if (!m) continue;
     const cells = line.split("|").map((c) => c.trim());
@@ -209,6 +222,92 @@ export function buildRows() {
   rows.forEach((r, i) => r.markers.forEach((m) => { if (m.type !== "table") last.set(`${m.type}:${m.table}:${m.name}`, i); }));
   rows.forEach((r, i) => r.markers.forEach((m) => { if (m.type !== "table" && last.get(`${m.type}:${m.table}:${m.name}`) !== i) m.loose = true; }));
   return rows;
+}
+
+/** Heading under which text written below the table is kept. */
+export const NOTES_HEADING = "## Notes kept as written";
+
+/** Lines written after the live table (pasted results, notes): kept as they are. */
+export function notesAfterTable(text) {
+  const lines = text.split("\n");
+  const at = lines.indexOf(NOTES_HEADING);
+  if (at >= 0) {
+    // Older runs: the kept notes follow the heading; skip the generator's own one-line explanation under it.
+    const rest = lines.slice(at + 1);
+    while (rest.length && (rest[0].trim() === "" || rest[0].startsWith("_Kept by the generator"))) rest.shift();
+    return rest.join("\n").trimEnd();
+  }
+  let last = -1;
+  lines.forEach((l, i) => { if (/^\| \d{3} \| \d{3}_/.test(l)) last = i; });
+  if (last < 0) return "";
+  return lines.slice(last + 1).join("\n").trim();
+}
+
+/**
+ * The live record's text: header, the table (old rows kept as they are, new files added), the list of evidence
+ * files, then any notes written below the table, unchanged. Pure, so it can be tested.
+ */
+export function liveRecordText(oldText, kept, rows, evidence) {
+  const liveRows = new Map([...kept.entries()]);
+  for (const r of rows) if (!liveRows.has(r.file)) liveRows.set(r.file, { status: defaultStatus(r.n, r.sql), date: "", by: "", result: "", check: "" });
+  const live = [
+    "# Live database record",
+    "",
+    "Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5); 15 Dec 2026 (tracker 1.60): evidence",
+    "files and notes are kept. What has been run on the LIVE database, file by file. Kept by hand;",
+    "`node scripts/migration-register.mjs` only adds rows for new files and never removes a row, a note or an evidence",
+    "link (it stops without writing if it would). A file stays here after a code rollback (its table stays in the",
+    "database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md).",
+    "",
+    "| Status | Meaning |",
+    "|---|---|",
+    "| Included in base | Part of `db/base_schema_2026-10-28.sql` (001 to 040): a new database has it. |",
+    "| Verified | `scripts/verify-migrations.sql` said Present (with no \"check by hand\"), or a person checked the data or structure by hand and wrote what in \"check after\". |",
+    "| Pending | Confirmed missing on live and needed: run it. |",
+    "| Unknown | No evidence yet, or a \"check by hand\" is still open. **Do not run it just because the date is blank.** Run the live check first. |",
+    "| Failed | Run on live and gave an error: see the result column. |",
+    "| Superseded | Not needed any more (the file says so); running it does nothing harmful. |",
+    "",
+    "How: paste `scripts/verify-migrations.sql` on live (it only reads) and tick **Show all** so all rows are shown.",
+    "Save the whole result as a new dated file in [live-checks/](live-checks/) (copy the latest one; leave out the",
+    "database name, server and web addresses). Then update the rows here: Present → Verified; Missing → Pending;",
+    "\"Partly present or different\" or \"check by hand\" → read the file with the developer first. Run only Pending files,",
+    "in number order; take a backup first for a file that changes data. Then run the check again and save that too.",
+    "",
+    "Required now: **135_operation_keys.sql** (the check must say Present: the table and a UNIQUE key on exactly",
+    "legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_attempt INT UNSIGNED NOT NULL DEFAULT 0).",
+    "",
+    "| No. | File | Live status | Live: date run | Live: run by | Live: result | Live: check after |",
+    "|---|---|---|---|---|---|---|",
+  ];
+  for (const [file, k] of [...liveRows.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const status = STATUSES.includes(k.status) ? k.status : defaultStatus(Number(file.slice(0, 3)), "");
+    live.push(`| ${file.slice(0, 3)} | ${file} | ${status} | ${k.date ?? ""} | ${k.by ?? ""} | ${k.result ?? ""} | ${k.check ?? ""} |`);
+  }
+  live.push("", "## Evidence (live checks)", "");
+  if (evidence.length === 0) live.push("None saved yet.");
+  for (const f of evidence) live.push(`- [${f.replace(/\.md$/, "")}](live-checks/${f})`);
+  const notes = notesAfterTable(oldText);
+  live.push("", NOTES_HEADING, "", "_Kept by the generator exactly as written below the table. Move pasted results into a dated live-checks file._", "");
+  live.push(notes || "None.");
+  live.push("");
+  return live.join("\n");
+}
+
+/** Lines of the old record (table rows and notes) that the new text no longer contains. Empty = nothing lost. */
+export function lostFromLive(oldText, newText) {
+  const have = new Set(newText.split("\n").map((l) => l.trimEnd()));
+  const rows = oldText.split("\n").filter((l) => /^\| \d{3} \| \d{3}_/.test(l));
+  const notes = notesAfterTable(oldText).split("\n").filter((l) => l.trim() !== "" && l.trim() !== "None.");
+  // A row may only gain a status the generator recognises; compare the owner's columns cell by cell.
+  const keptNew = keptFromText(newText);
+  const lostRows = rows.filter((l) => {
+    const f = l.split("|")[2].trim();
+    const was = keptFromText(`| No. | File | Live status | Live: date run | Live: run by | Live: result | Live: check after |\n${l}`).get(f);
+    const now = keptNew.get(f);
+    return !now || ["date", "by", "result", "check"].some((k) => (was?.[k] ?? "") !== (now[k] ?? "")) || (STATUSES.includes(was?.status) && was.status !== now.status);
+  });
+  return [...lostRows, ...notes.filter((l) => !have.has(l.trimEnd()))];
 }
 
 function main() {
@@ -253,42 +352,24 @@ function main() {
   out.push("");
   writeFileSync(regPath, out.join("\n"));
 
-  // The live record: every file ever listed (kept) plus any new one; owner columns untouched.
-  const liveRows = new Map([...kept.entries()]);
-  for (const r of rows) if (!liveRows.has(r.file)) liveRows.set(r.file, { status: defaultStatus(r.n, r.sql), date: "", by: "", result: "", check: "" });
-  const live = [
-    "# Live database record",
-    "",
-    "Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5). What has been run on the LIVE",
-    "database, file by file. Kept by hand; `node scripts/migration-register.mjs` only adds rows for new files and never",
-    "removes one. A file stays here after a code rollback (its table stays in the database). The app's own list is",
-    "[MIGRATIONS.md](MIGRATIONS.md).",
-    "",
-    "| Status | Meaning |",
-    "|---|---|",
-    "| Included in base | Part of `db/base_schema_2026-10-28.sql` (001 to 040): a new database has it. |",
-    "| Verified | `scripts/verify-migrations.sql` said Present (with no \"check by hand\"), or a person checked the data or structure by hand and wrote what in \"check after\". |",
-    "| Pending | Confirmed missing on live and needed: run it. |",
-    "| Unknown | No evidence yet. **Do not run it just because the date is blank.** Run the live check first. |",
-    "| Failed | Run on live and gave an error: see the result column. |",
-    "| Superseded | Not needed any more (the file says so); running it does nothing harmful. |",
-    "",
-    "How: paste `scripts/verify-migrations.sql` on live (it only reads). Present → Verified; Missing → Pending; \"Partly",
-    "present or different\" or \"check by hand\" → read the file with the developer first. Run only Pending files, in number",
-    "order; take a backup first for a file that changes data. Then fill the columns and run the check again.",
-    "",
-    "Required now: **135_operation_keys.sql** (the check must say Present: the table and a UNIQUE key on exactly",
-    "legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_attempt INT UNSIGNED NOT NULL DEFAULT 0).",
-    "",
-    "| No. | File | Live status | Live: date run | Live: run by | Live: result | Live: check after |",
-    "|---|---|---|---|---|---|---|",
-  ];
-  for (const [file, k] of [...liveRows.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const status = STATUSES.includes(k.status) ? k.status : defaultStatus(Number(file.slice(0, 3)), "");
-    live.push(`| ${file.slice(0, 3)} | ${file} | ${status} | ${k.date ?? ""} | ${k.by ?? ""} | ${k.result ?? ""} | ${k.check ?? ""} |`);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (15 Dec 2026, tracker 1.60, review 09 D9-02): the live record keeps EVERYTHING the owner wrote. Before: only
+   * the table rows were kept, so results pasted below the table (43 lines on 14 Dec) were silently dropped on the next
+   * run. Now: text after the table is kept, as it is, under "Notes kept as written"; the dated evidence files in
+   * docs/live-checks/ are listed; and the run stops without writing if anything old would be lost (checked line by line).
+   */
+  const oldLive = existsSync(livePath) ? readFileSync(livePath, "utf8") : null;
+  const evidence = existsSync(join(ROOT, "docs", "live-checks"))
+    ? readdirSync(join(ROOT, "docs", "live-checks")).filter((f) => /^\d{4}-\d{2}-\d{2}.*\.md$/.test(f)).sort()
+    : [];
+  const liveText = liveRecordText(oldLive ?? "", kept, rows, evidence);
+  const lost = oldLive === null ? [] : lostFromLive(oldLive, liveText);
+  if (lost.length > 0) {
+    console.error(`Not written: docs/LIVE_DATABASE.md would lose ${lost.length} line(s), for example:\n  ${lost.slice(0, 3).join("\n  ")}`);
+    process.exit(1);
   }
-  live.push("");
-  writeFileSync(livePath, live.join("\n"));
+  writeFileSync(livePath, liveText);
 
   // The live check: one row per file from 041, found / expected, with what still needs a person.
   const q = (v) => `'${v.replace(/'/g, "''")}'`;
@@ -296,20 +377,23 @@ function main() {
     const structureByHand = r.kinds.includes("changes or drops structure") && !r.markers.some((m) => m.modified);
     const dataByHand = r.kinds.includes("changes existing data") || r.kinds.includes("inserts rows (settings, accounts or places)");
     const extra = [structureByHand ? "structure change: check by hand" : "", dataByHand ? "data change: check by hand" : ""].filter(Boolean).join("; ");
-    if (r.markers.length === 0) return `SELECT ${q(r.file)} AS file, 0 AS expected, 0 AS found, ${q(extra || "nothing to check")} AS result`;
+    if (r.markers.length === 0) return `SELECT ${q(r.file)} AS file, 0 AS expected, 0 AS found, 0 AS exists_any, ${q(extra || "nothing to check")} AS result`;
     const found = r.markers.map(markerCheck).join(" + ");
+    const exists = r.markers.map(existsCheck).join(" + ");
     const tail = extra ? ` (${extra})` : "";
-    return `SELECT ${q(r.file)} AS file, ${r.markers.length} AS expected, ${found} AS found, CASE WHEN ${found} = ${r.markers.length} THEN ${q("Present" + tail)} WHEN ${found} = 0 THEN ${q("Missing" + tail)} ELSE ${q("Partly present or different" + tail)} END AS result`;
+    // Tracker 1.60 (review 09 P1): Missing only when nothing exists at all; something there but different is "Partly".
+    return `SELECT ${q(r.file)} AS file, ${r.markers.length} AS expected, ${found} AS found, ${exists} AS exists_any, CASE WHEN ${found} = ${r.markers.length} THEN ${q("Present" + tail)} WHEN ${exists} = 0 THEN ${q("Missing" + tail)} ELSE ${q("Partly present or different" + tail)} END AS result`;
   });
   const verify = [
     "-- Author: Ravi Shanker Vidapalapati",
     "-- Created (14 Dec 2026, tracker 1.59 part 4, review 3.2) by scripts/migration-register.mjs. Do not edit by hand.",
     "-- What it does: READS ONLY. For each database file from 041 it counts how many of the tables, columns and keys the",
     "-- file creates exist on THIS database exactly as the file makes them (a unique key must be unique with exactly its",
-    "-- columns; a column must have its type, unsigned, NOT NULL and number default), and says Present, Missing or",
-    "-- Partly present or different. \"check by hand\" means part of the file (a data change, or a structure change it",
-    "-- cannot look for) needs a person: such a file is not Verified by this script alone. Paste it whole in phpMyAdmin",
-    "-- (SQL tab) on the LIVE database and copy the results into docs/LIVE_DATABASE.md. It changes nothing.",
+    "-- columns; a column must have its type, unsigned, NOT NULL and number default), and says Present, Missing (none of",
+    "-- them exists in any form) or Partly present or different (exists_any counts objects there in any form; 15 Dec",
+    "-- 2026, tracker 1.60). \"check by hand\" means part of the file (a data change, or a structure change it cannot look",
+    "-- for) needs a person: such a file is not Verified by this script alone. Paste it whole in phpMyAdmin (SQL tab) on",
+    "-- the LIVE database, tick Show all, and save every row as a dated file in docs/live-checks/. It changes nothing.",
     "",
     parts.join("\nUNION ALL\n") + "\nORDER BY file;",
     "",

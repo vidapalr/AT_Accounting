@@ -9,8 +9,9 @@
 // - the live check covers every file from 041 and only reads; go-live uses both documents.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { buildRows, changeKinds, defaultStatus, isShallow, markerText, STATUSES, undoNote } from "../scripts/migration-register.mjs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { buildRows, changeKinds, defaultStatus, isShallow, keptFromText, liveRecordText, lostFromLive, markerText, notesAfterTable, STATUSES, undoNote } from "../scripts/migration-register.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const table = (doc) => {
@@ -73,7 +74,7 @@ test("the live check covers every file from 041, only reads, and says 'check by 
   const code = v.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
   assert.doesNotMatch(code, /\b(UPDATE|DELETE|INSERT|ALTER|DROP|CREATE)\b/);
   assert.match(v, /'045_[^']+' AS file, 1 AS expected/, "045's MODIFY is checked, not 'data only'");
-  assert.match(v, /'118_[^']+' AS file, 0 AS expected, 0 AS found, 'structure change: check by hand'/);
+  assert.match(v, /'118_[^']+' AS file, 0 AS expected, 0 AS found, 0 AS exists_any, 'structure change: check by hand'/);
 });
 
 test("go-live uses the app list and the live record", () => {
@@ -83,4 +84,69 @@ test("go-live uses the app list and the live record", () => {
   assert.doesNotMatch(go, /Only files after 090 are pending/);
   assert.doesNotMatch(go, /git checkout <newest merge> -- docs\/releases docs\/MIGRATIONS\.md/, "after an undo keep the live record, not the newer app list");
   assert.match(read("docs/ROADMAP.md"), /docs\/MIGRATIONS\.md/);
+});
+
+// ---- Tracker 1.60 (review 09 D9-02, 15 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+const HOSTING = /u\d{6,}_|hstgr|auth-db\d|127\.0\.0\.1:3306/i;
+
+test("live record: regenerating keeps every row, every note pasted below the table, and lists the evidence files", () => {
+  const now = read("docs/LIVE_DATABASE.md");
+  const pasted = "\nfile\texpected\tfound\tresult\n066_bill_terms.sql\t2\t2\tPresent (data change: check by hand)\nOwner note: checked 087 by hand on 15 Dec";
+  const withNotes = now.replace(/## Notes kept as written[\s\S]*$/, "").trimEnd() + "\n" + pasted + "\n";
+  const once = liveRecordText(withNotes, keptFromText(withNotes), files, ["2026-12-14-partial.md"]);
+  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md"]);
+  for (const text of [once, twice]) {
+    assert.match(text, /066_bill_terms\.sql\t2\t2\tPresent \(data change: check by hand\)/);
+    assert.match(text, /Owner note: checked 087 by hand on 15 Dec/);
+    assert.match(text, /\[2026-12-14-partial\]\(live-checks\/2026-12-14-partial\.md\)/);
+    assert.deepEqual(lostFromLive(withNotes, text), []);
+  }
+  assert.equal(twice, once, "a second run changes nothing");
+});
+
+test("live record: the 14 Dec results pasted below the table (commit 2fae375) all survive a regeneration", { skip: isShallow() ? "shallow copy" : false }, () => {
+  let old;
+  try { old = execFileSync("git", ["show", "2fae375:docs/LIVE_DATABASE.md"], { encoding: "utf8" }); } catch { return; }
+  const kept = notesAfterTable(old).split("\n").filter((l) => l.trim());
+  assert.equal(kept.filter((l) => /^\d{3}_.*\.sql\t/.test(l)).length, 25, "all 25 pasted results are read as notes");
+  const text = liveRecordText(old, keptFromText(old), files, []);
+  assert.deepEqual(lostFromLive(old, text), [], "nothing pasted may be dropped");
+});
+
+test("live record: a lost row, a changed live column or a dropped note is caught before writing", () => {
+  const now = read("docs/LIVE_DATABASE.md");
+  const row = now.split("\n").find((l) => l.startsWith("| 067 |"));
+  assert.deepEqual(lostFromLive(now, now.replace(row + "\n", "")), [row]);
+  assert.equal(lostFromLive(now, now.replace(row, row.replace("Present (live check 15 Dec 2026)", ""))).length, 1);
+  const noted = now.replace(/None\.\s*$/, "Pasted line one\n");
+  assert.deepEqual(lostFromLive(noted, now), ["Pasted line one"]);
+});
+
+test("live evidence: dated files exist for every link, carry no database or hosting names, and match the record", () => {
+  const dir = new URL("../docs/live-checks/", import.meta.url);
+  const saved = readdirSync(dir).filter((f) => f.endsWith(".md"));
+  assert.ok(saved.length >= 1);
+  for (const f of saved) {
+    assert.match(f, /^\d{4}-\d{2}-\d{2}/, "evidence files are dated");
+    assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), HOSTING, `${f} must not name the database or server`);
+  }
+  const doc = read("docs/LIVE_DATABASE.md");
+  assert.doesNotMatch(doc, HOSTING, "the live record must not name the database or server");
+  for (const [, link] of doc.matchAll(/\]\((live-checks\/[^)]+)\)/g)) assert.ok(existsSync(new URL(`../docs/${link}`, import.meta.url)), link);
+  // Every row marked Verified from a live check is Present (with nothing by hand) in the evidence file it links to;
+  // every "check by hand" row stays Unknown. Updated 15 Dec 2026 (tracker 1.60): the full check of 15 Dec.
+  for (const r of live.rows.filter((x) => /live check/.test(x[live.col("Live: result")]))) {
+    const file = r[live.col("File")];
+    const link = r[live.col("Live: check after")].match(/\((live-checks\/[^)]+)\)/)?.[1];
+    assert.ok(link, `${file} links to its evidence`);
+    const ev = readFileSync(new URL(`../docs/${link}`, import.meta.url), "utf8");
+    const line = ev.split("\n").find((l) => l.startsWith(`| ${file} |`));
+    assert.ok(line, `${file} is in ${link}`);
+    if (r[live.col("Live status")] === "Verified") assert.match(line, /\| Present \|$/, `${file} is Present with no hand check`);
+    else assert.match(line, /check by hand/, `${file} is Unknown only because of a hand check`);
+  }
+  for (const n of ["066", "074", "083", "086", "087", "088", "090"]) {
+    assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Unknown", `${n} still needs a hand check`);
+  }
+  for (const n of ["135", "136"]) assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Verified", `${n} was Present on live, 15 Dec 2026`);
 });

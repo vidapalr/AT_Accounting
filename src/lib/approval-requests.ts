@@ -9,6 +9,8 @@ import { QuickExpenseError } from "@/lib/expense-quick";
 import { saveShopSpending } from "@/lib/shop-spending-core";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
 import { approvalKey } from "@/lib/operation-keys";
+import { findPostedRecord } from "@/lib/approval-record-check";
+import { recordProblem } from "@/lib/approval-record-rules";
 
 type Row = RowDataPacket & Record<string, unknown>;
 
@@ -23,7 +25,9 @@ export async function loadLimits(db: Pool, businessId: number): Promise<Record<A
   return out;
 }
 
-export type ReplayResult = { ok: boolean; id: number | null; note: string };
+// Tracker 1.60 (review 09 D9-01), Ravi Shanker Vidapalapati: "no" carries the expense or supplier batch number, so the
+// record can be read back and checked before the request is marked posted (used when migration 135 is not run).
+export type ReplayResult = { ok: boolean; id: number | null; note: string; no?: string | null };
 
 const EXPENSE_PROBLEMS: Record<string, string> = {
   invalid: "Some details are not valid.",
@@ -102,7 +106,7 @@ export async function replayRequest(
         },
         { skipDuplicateCheck: true, opKey, guard }
       );
-      return { ok: true, id: saved.id, note: saved.duplicate ? `Already posted${saved.expenseNo ? ` as ${saved.expenseNo}` : ""}; nothing was added twice.` : `Posted as ${saved.expenseNo}.` };
+      return { ok: true, id: saved.id, no: saved.expenseNo ?? null, note: saved.duplicate ? `Already posted${saved.expenseNo ? ` as ${saved.expenseNo}` : ""}; nothing was added twice.` : `Posted as ${saved.expenseNo}.` };
     } catch (e) {
       if (e instanceof QuickExpenseError) return { ok: false, id: null, note: e.message };
       console.error("Approved shop spending failed:", e);
@@ -134,7 +138,7 @@ export async function replayRequest(
     if (result === "created") {
       const idNum = Number(parsed.searchParams.get("id")) || null;
       const batch = parsed.pathname.split("/").pop() ?? "";
-      return { ok: true, id: idNum, note: kind === "SUPPLIER_PAYMENT" ? `Posted as ${batch}. It still needs the owner to verify it, as usual.` : "Posted." };
+      return { ok: true, id: idNum, no: kind === "SUPPLIER_PAYMENT" ? batch : null, note: kind === "SUPPLIER_PAYMENT" ? `Posted as ${batch}. It still needs the owner to verify it, as usual.` : "Posted." };
     }
     return { ok: false, id: null, note: problems[result] ?? problems.failed };
   }
@@ -172,7 +176,7 @@ export function postingGuard(businessId: number, requestId: number, attempt: num
     if (attempt !== null && Number(r.post_attempt) !== attempt) throw new PostingRefused("A later attempt owns this request.");
   };
 }
-export type PostingResult = { outcome: "posted" | "failed" | "superseded"; status: string; note: string; resultId: number | null };
+export type PostingResult = { outcome: "posted" | "failed" | "superseded" | "held"; status: string; note: string; resultId: number | null };
 
 /** The entry saved under a request's reference, read with a shared lock (sees anything committed before). */
 async function savedUnderReference(conn: PoolConnection, businessId: number, requestId: number): Promise<{ recordId: number | null; recordNo: string | null } | null> {
@@ -206,30 +210,53 @@ export async function postApprovedRequest(db: Pool, id: number, row: RowDataPack
      * with that entry, whichever attempt saved it.
      */
     await conn.execute(`SELECT id FROM acct_approval_requests WHERE id = ? AND legal_business_id = ? FOR UPDATE`, [id, actor.legal_business_id]);
-    let posted = replayed;
+    let posted: ReplayResult = replayed;
     if (!replayed.ok) {
       const saved = await savedUnderReference(conn, actor.legal_business_id, id);
-      if (saved) posted = { ok: true, id: saved.recordId, note: `Already posted${saved.recordNo ? ` as ${saved.recordNo}` : ""} (found under this request); nothing was added twice.` };
+      if (saved) posted = { ok: true, id: saved.recordId, no: saved.recordNo, note: `Already posted${saved.recordNo ? ` as ${saved.recordNo}` : ""} (found under this request); nothing was added twice.` };
     }
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review 09 D9-01): the record is read back and checked before "Approved and
+     * posted" is written. Before: a reference under the request's key was trusted, so a missing, void, other-company
+     * or different-amount record still made the request "Approved and posted". Now: the expense or supplier batch must
+     * exist in this company, not be void, and add up to the approved amount; otherwise the request is held as
+     * NEEDS_CHECK ("Needs checking") with the reason. NEEDS_CHECK has no "Post it now", so nothing is paid twice; only
+     * the owner can close it after checking the books.
+     */
+    let problem: string | null = null;
+    if (posted.ok) {
+      const found = await findPostedRecord(conn, actor.legal_business_id, id, String(row.kind), { id: posted.id, no: posted.no ?? null });
+      problem = recordProblem({ kind: String(row.kind), businessId: actor.legal_business_id, amountPaise: BigInt(String(row.amount)) }, found);
+    }
+    const status = !posted.ok ? "FAILED" : problem ? "NEEDS_CHECK" : "APPROVED";
+    const note = (problem ?? posted.note).slice(0, 300);
     const [upd] = posted.ok
-      ? await conn.execute(`UPDATE acct_approval_requests SET status = 'APPROVED', result_id = ?, result_note = ? WHERE id = ? AND legal_business_id = ? AND status = 'POSTING'${owner}`,
-          [posted.id, posted.note.slice(0, 300), id, actor.legal_business_id, ...ownerArgs])
+      ? await conn.execute(`UPDATE acct_approval_requests SET status = ?, result_id = ?, result_note = ? WHERE id = ? AND legal_business_id = ? AND status = 'POSTING'${owner}`,
+          [status, posted.id, note, id, actor.legal_business_id, ...ownerArgs])
       : await conn.execute(`UPDATE acct_approval_requests SET status = 'FAILED', result_note = ? WHERE id = ? AND legal_business_id = ? AND status = 'POSTING'${owner}`,
-          [posted.note.slice(0, 300), id, actor.legal_business_id, ...ownerArgs]);
+          [note, id, actor.legal_business_id, ...ownerArgs]);
     if ((upd as { affectedRows?: number }).affectedRows !== 1) {
       await conn.rollback();
-      const [latest] = await db.execute<RowDataPacket[]>(`SELECT status, result_id, result_note FROM acct_approval_requests WHERE id = ? AND legal_business_id = ?`, [id, actor.legal_business_id]);
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (15 Dec 2026, tracker 1.60, review 09 P1): the latest status is read on the connection already held.
+       * Before: it asked the pool for a second connection while still holding this one, so many replaced attempts at
+       * once could use up every connection and stop the app. Now: one connection per posting, released in finally.
+       */
+      const [latest] = await conn.execute<RowDataPacket[]>(`SELECT status, result_id, result_note FROM acct_approval_requests WHERE id = ? AND legal_business_id = ?`, [id, actor.legal_business_id]);
       const l = latest[0];
       return { outcome: "superseded", status: String(l?.status ?? ""), note: String(l?.result_note ?? ""), resultId: l?.result_id == null ? null : Number(l.result_id) };
     }
+    const action = status === "APPROVED" ? "APPROVAL_POSTED" : status === "NEEDS_CHECK" ? "APPROVAL_NEEDS_CHECK" : "APPROVAL_POST_FAILED";
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
        VALUES (?, ?, ?, 'APPROVAL_REQUEST', ?, ?)`,
-      [actor.legal_business_id, actor.id, posted.ok ? "APPROVAL_POSTED" : "APPROVAL_POST_FAILED", id,
-        JSON.stringify(posted.ok ? { kind: row.kind, resultId: posted.id, note: posted.note, attempt } : { note: posted.note, attempt })]
+      [actor.legal_business_id, actor.id, action, id,
+        JSON.stringify(posted.ok ? { kind: row.kind, resultId: posted.id, resultNo: posted.no ?? null, note, attempt } : { note, attempt })]
     );
     await conn.commit();
-    return { outcome: posted.ok ? "posted" : "failed", status: posted.ok ? "APPROVED" : "FAILED", note: posted.note, resultId: posted.id };
+    return { outcome: status === "APPROVED" ? "posted" : status === "NEEDS_CHECK" ? "held" : "failed", status, note, resultId: posted.id };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;

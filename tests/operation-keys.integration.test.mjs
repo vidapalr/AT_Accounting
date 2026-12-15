@@ -343,7 +343,7 @@ test("live check: everything present on a database built from the files; a non-u
     await pool.query("ALTER TABLE acct_operation_keys ADD INDEX tmp_test_business (legal_business_id)");
     await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD INDEX uq_operation_key (legal_business_id, op_key)");
     try {
-      assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a non-unique key must not pass");
+      assert.equal((await run())["135_operation_keys.sql"], "Partly present or different", "a non-unique key must not pass");
       await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (op_key, legal_business_id)");
       assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a unique key on the columns in another order must not pass");
       await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (legal_business_id, op_key, created_by)");
@@ -355,8 +355,12 @@ test("live check: everything present on a database built from the files; a non-u
   }
   await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT NULL DEFAULT NULL");
   try {
-    assert.notEqual((await run())["136_approval_post_attempt.sql"], "Present", "a signed, nullable column with no default must not pass");
+    // Tracker 1.60 (review 09 P1): there but different is "Partly present or different", never "Missing".
+    assert.equal((await run())["136_approval_post_attempt.sql"], "Partly present or different", "a signed, nullable column with no default must not pass, and is not Missing");
+    await pool.query("ALTER TABLE acct_approval_requests DROP COLUMN post_attempt");
+    assert.equal((await run())["136_approval_post_attempt.sql"], "Missing", "not there at all is Missing");
   } finally {
+    await pool.query("ALTER TABLE acct_approval_requests ADD COLUMN IF NOT EXISTS post_attempt INT UNSIGNED NOT NULL DEFAULT 0");
     await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT UNSIGNED NOT NULL DEFAULT 0");
   }
   assert.equal((await run())["135_operation_keys.sql"], "Present");
@@ -474,4 +478,143 @@ test("company separation: a request is posted only with the asker's access in th
     assert.match(r.note, /no longer has access/);
     assert.equal((await w.expenses()).length, 0);
   } finally { await w.cleanupWorld(); }
+});
+
+// ---- Tracker 1.60 (review 09, 15 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+
+// D9-01: a request whose saved record is missing, void, of another company or of another amount is held as
+// NEEDS_CHECK, never "Approved and posted", and never posted again. Only the owner closes it, with a note.
+test("D9-01: the saved expense is missing: the request is held for checking, nothing is posted again, only the owner closes it", { skip: !enabled }, async () => {
+  const { replayRequest, postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const { postAgainCore, closeCheckedCore } = await import("../src/lib/approval-request-core.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(5);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    const first = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1 });
+    assert.equal(first.ok, true, first.note);
+    const [made] = await w.expenses();
+    // The record behind the reference is gone (its payment rows too, as a manual database edit might leave it).
+    await pool.query("DELETE FROM acct_expense_payments WHERE expense_id = ?", [made.id]);
+    await pool.query("DELETE FROM acct_expenses WHERE id = ?", [made.id]);
+    await pool.query("UPDATE acct_approval_requests SET post_attempt = 2 WHERE id = ?", [w.requestId]);
+    const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+    assert.equal(again.outcome, "held");
+    assert.equal(again.status, "NEEDS_CHECK");
+    assert.match(again.note, /missing from the books/);
+    assert.equal((await w.expenses()).length, 0, "nothing was posted again");
+    assert.deepEqual(await w.audits(), [["APPROVAL_NEEDS_CHECK", 2]]);
+    // No "Post it now" for a held request, even after the five minutes.
+    const asOwner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    await pool.query("UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP() - INTERVAL 30 MINUTE WHERE id = ?", [w.requestId]);
+    assert.equal(await postAgainCore(asOwner, w.requestId), "not-allowed");
+    // Closing: a manager may not; the owner must type what was found.
+    assert.equal(await closeCheckedCore({ ...asOwner, role: "DIVISION_MANAGER" }, w.requestId, "looked"), "not-allowed");
+    assert.equal(await closeCheckedCore(asOwner, w.requestId, "   "), "note-needed");
+    assert.equal(await closeCheckedCore(asOwner, w.requestId, "Expense was deleted by mistake; re-entered as EXP-9"), "closed-checked");
+    const r = await w.request();
+    assert.equal(r.status, "CHECKED");
+    assert.match(String(r.result_note), /^Checked: Expense was deleted/);
+    assert.equal(await closeCheckedCore(asOwner, w.requestId, "again"), "not-allowed", "closing twice does nothing");
+    assert.equal((await w.expenses()).length, 0);
+  } finally { await w.cleanupWorld(); }
+});
+
+test("D9-01: a saved expense of another amount, void, or of another company is held, with the reason", { skip: !enabled }, async () => {
+  const { replayRequest, postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const cases = [
+    ["UPDATE acct_expenses SET amount = 600 WHERE id = ?", /different amount/],
+    ["UPDATE acct_expenses SET status = 'VOID' WHERE id = ?", /cancelled \(void\)/],
+    [`UPDATE acct_expenses SET legal_business_id = ${BIZ2} WHERE id = ?`, /another company/],
+  ];
+  let tag = 6;
+  for (const [change, reason] of cases) {
+    const w = await approvalWorld(tag++);
+    try {
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      const first = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1 });
+      assert.equal(first.ok, true, first.note);
+      const [made] = await w.expenses();
+      await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+      await pool.query(change, [made.id]);
+      await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+      await pool.query("UPDATE acct_approval_requests SET post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, "NEEDS_CHECK", String(reason));
+      assert.match(again.note, reason);
+      const n = (await pool.query("SELECT COUNT(*) AS n FROM acct_expenses WHERE description LIKE ?", [`%Race ${tag - 1} auto%`]))[0][0].n;
+      assert.equal(Number(n), 1, "no second expense");
+    } finally {
+      await pool.query(`DELETE FROM acct_expenses WHERE legal_business_id = ? AND description LIKE ?`, [BIZ2, `%Race ${tag - 1} auto%`]);
+      await w.cleanupWorld();
+    }
+  }
+});
+
+test("D9-01: a normal approval still checks the fresh record and is approved; a supplier batch is matched by its total", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const { findPostedRecord, recordProblem } = await import("../src/lib/approval-record-check.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(9);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    const done = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1);
+    assert.equal(done.outcome, "posted", done.note);
+    assert.equal((await w.request()).status, "APPROVED");
+  } finally { await w.cleanupWorld(); }
+
+  // Supplier batch: two rows of one batch, recorded under a request's reference.
+  const reqId = 990001;
+  const batch = "PAYB-TEST-60";
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by, record_type, record_no) VALUES (?, ?, 1, 'SUPPLIER_PAYMENT', ?)`, [BIZ, `approval-${reqId}`, batch]);
+  const row = (no, amount, status) => pool.query(
+    `INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, status, created_by, batch_no)
+     VALUES (?, 1, 1, ?, CURDATE(), ?, 'CASH', 'BUSINESS_CASH', ?, 1, ?)`, [BIZ, no, amount, status, batch]);
+  await row("PAY-T-1", "1500.00", "DRAFT");
+  await row("PAY-T-2", "500.50", "DRAFT");
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const c = await pool.getConnection();
+  try {
+    const expect = { kind: "SUPPLIER_PAYMENT", businessId: BIZ, amountPaise: 200050n };
+    const found = await findPostedRecord(c, BIZ, reqId, "SUPPLIER_PAYMENT", { id: null, no: null });
+    assert.equal(recordProblem(expect, found), null);
+    assert.match(recordProblem({ ...expect, amountPaise: 150000n }, found), /different amount/);
+    await pool.query("UPDATE acct_purchase_payments SET status = 'VOID' WHERE payment_no = 'PAY-T-2' AND legal_business_id = ?", [BIZ]);
+    assert.match(recordProblem(expect, await findPostedRecord(c, BIZ, reqId, "SUPPLIER_PAYMENT", { id: null, no: null })), /Part of the saved record/);
+    // Wrong kind: an expense request whose reference points at a supplier batch.
+    assert.match(recordProblem({ ...expect, kind: "EXPENSE" }, found), /supplier payment instead of expense/);
+  } finally {
+    c.release();
+    await pool.query("DELETE FROM acct_purchase_payments WHERE legal_business_id = ? AND batch_no = ?", [BIZ, batch]);
+    await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${reqId}`]);
+  }
+});
+
+// Review 09 (P2): the asker is active in TWO companies at once with different roles; only the request's company counts.
+test("company separation: active in two companies with different roles, only the request's company role is used", { skip: !enabled }, async () => {
+  const { replayRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(10);
+  try {
+    // In the request's company the asker is a manager of ANOTHER division (cannot use this drawer); in company 2, owner.
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("UPDATE acct_user_access SET role = 'DIVISION_MANAGER', scope_division_id = 900999 WHERE user_id = ? AND legal_business_id = ?", [w.ids.asker, BIZ]);
+    await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (?, ?, 'GROUP_OWNER')", [w.ids.asker, BIZ2]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+    const refused = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1, guarded: false });
+    assert.equal(refused.ok, false, "company 2's owner role must not be borrowed");
+    assert.match(refused.note, /drawer is not available/);
+    assert.equal((await w.expenses()).length, 0);
+    // The other way round: owner in the request's company, limited manager in company 2: it posts.
+    await pool.query("UPDATE acct_user_access SET role = 'GROUP_OWNER', scope_division_id = NULL WHERE user_id = ? AND legal_business_id = ?", [w.ids.asker, BIZ]);
+    await pool.query("UPDATE acct_user_access SET role = 'DIVISION_MANAGER', scope_division_id = 900999 WHERE user_id = ? AND legal_business_id = ?", [w.ids.asker, BIZ2]);
+    const posted = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1, guarded: false });
+    assert.equal(posted.ok, true, posted.note);
+    assert.equal((await w.expenses()).length, 1);
+  } finally {
+    await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
+    await w.cleanupWorld();
+  }
 });

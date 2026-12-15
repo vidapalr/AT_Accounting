@@ -166,8 +166,12 @@ test("3.4: assistant attempts: claim gives an attempt number, finish needs it", 
   assert.doesNotMatch(ai, /UPDATE acct_ai_drafts SET status = \?, result_note = \?, result_link = \?, decided_at = UTC_TIMESTAMP\(\) WHERE id = \?`/);
 });
 
-test("3.2: the rollback data checks exist and only step 5 changes data, commented out", () => {
+// Tracker 1.60 (review 09 P2), Ravi Shanker Vidapalapati: the data-changing step is step 6 (it was step 5 before
+// part 5 added a step); the test now checks that number in the script too.
+test("3.2: the rollback data checks exist and only step 6 changes data, commented out", () => {
   const sql = readFileSync(new URL("../scripts/release-rollback-checks.sql", import.meta.url), "utf8");
+  assert.match(sql, /-- STEP 6 \(changes data\)/);
+  assert.match(sql, /Steps 1 to 5 only read\. Step 6 changes drafts\./);
   const live = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
   assert.doesNotMatch(live, /\bUPDATE\b|\bDELETE\b|\bINSERT\b/i, "only reads run as pasted");
   assert.match(sql, /-- UPDATE acct_ai_drafts d/);
