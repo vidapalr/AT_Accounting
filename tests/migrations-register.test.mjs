@@ -117,7 +117,7 @@ test("live record: a lost row, a changed live column or a dropped note is caught
   const now = read("docs/LIVE_DATABASE.md");
   const row = now.split("\n").find((l) => l.startsWith("| 067 |"));
   assert.deepEqual(lostFromLive(now, now.replace(row + "\n", "")), [row]);
-  assert.equal(lostFromLive(now, now.replace(row, row.replace("Present (live check 14 Dec 2026)", ""))).length, 1);
+  assert.equal(lostFromLive(now, now.replace(row, row.replace("Present (live check 15 Dec 2026)", ""))).length, 1);
   const noted = now.replace(/None\.\s*$/, "Pasted line one\n");
   assert.deepEqual(lostFromLive(noted, now), ["Pasted line one"]);
 });
@@ -133,14 +133,20 @@ test("live evidence: dated files exist for every link, carry no database or host
   const doc = read("docs/LIVE_DATABASE.md");
   assert.doesNotMatch(doc, HOSTING, "the live record must not name the database or server");
   for (const [, link] of doc.matchAll(/\]\((live-checks\/[^)]+)\)/g)) assert.ok(existsSync(new URL(`../docs/${link}`, import.meta.url)), link);
-  // Every row marked Verified from a live check is Present in that check, and nothing "check by hand" is Verified.
-  const partial = readFileSync(new URL("2026-12-14-partial.md", dir), "utf8");
-  for (const r of live.rows.filter((x) => x[live.col("Live status")] === "Verified" && /live check/.test(x[live.col("Live: result")]))) {
+  // Every row marked Verified from a live check is Present (with nothing by hand) in the evidence file it links to;
+  // every "check by hand" row stays Unknown. Updated 15 Dec 2026 (tracker 1.60): the full check of 15 Dec.
+  for (const r of live.rows.filter((x) => /live check/.test(x[live.col("Live: result")]))) {
     const file = r[live.col("File")];
-    assert.match(partial, new RegExp(`\\| ${file.replace(/\./g, "\\.")} \\| \\d+ \\| \\d+ \\| Present \\|`), `${file} is Present with no hand check`);
+    const link = r[live.col("Live: check after")].match(/\((live-checks\/[^)]+)\)/)?.[1];
+    assert.ok(link, `${file} links to its evidence`);
+    const ev = readFileSync(new URL(`../docs/${link}`, import.meta.url), "utf8");
+    const line = ev.split("\n").find((l) => l.startsWith(`| ${file} |`));
+    assert.ok(line, `${file} is in ${link}`);
+    if (r[live.col("Live status")] === "Verified") assert.match(line, /\| Present \|$/, `${file} is Present with no hand check`);
+    else assert.match(line, /check by hand/, `${file} is Unknown only because of a hand check`);
   }
   for (const n of ["066", "074", "083", "086", "087", "088", "090"]) {
     assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Unknown", `${n} still needs a hand check`);
   }
-  for (const n of ["135", "136"]) assert.notEqual(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Verified", `${n} has no live evidence yet`);
+  for (const n of ["135", "136"]) assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Verified", `${n} was Present on live, 15 Dec 2026`);
 });
