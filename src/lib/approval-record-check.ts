@@ -3,8 +3,11 @@
  * Created (15 Dec 2026, tracker 1.60, review 09 D9-01): before an approval request is marked "Approved and posted",
  * the record it points to is read back and checked: it exists, it is the right kind, it belongs to the request's
  * company, it is not void, and its amount is the approved amount. Before: a reference found under the request's
- * operation key was trusted as it was, so a missing or different expense could still show "Approved and posted".
+ * operation key was trusted as it was, so a missing or different record could still show "Approved and posted".
  * Now: any mismatch holds the request as NEEDS_CHECK ("Needs checking") with the reason; it is never posted again.
+ *
+ * Change (15 Dec 2026, tracker 1.60, review D10-03): reads are limited to the request's company and also read the
+ * details that identify the record (see findPostedRecord).
  *
  * The rule itself (recordProblem) is pure, in approval-record-rules.ts; findPostedRecord() reads the record inside
  * the posting transaction.
@@ -50,34 +53,53 @@ export async function findPostedRecord(
   }
   if (!type) return null;
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (15 Dec 2026, tracker 1.60, review D10-03): every read is limited to the request's company, and the details
+   * that identify the record are read too (expense: category, description, payee; supplier payment: the supplier of
+   * each bill paid, the bills and parts, the dates). Before: the expense was read by id alone and the supplier batch by
+   * its number alone (any company), and only the total was compared. Now: a record outside the company is "not in this
+   * company's books", and the same amount for a different supplier, bills or expense is refused (identityProblem).
+   */
   if (type === "EXPENSE") {
     if (!id || id <= 0) return null;
-    // Read by id alone, so an expense of another company is reported as such rather than as "missing".
     const [rows] = await conn.execute<Row[]>(
-      `SELECT legal_business_id, expense_no, amount, status FROM acct_expenses WHERE id = ? LOCK IN SHARE MODE`, [id]);
+      `SELECT expense_no, amount, status, category, description, payee_name FROM acct_expenses
+        WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
     const r = rows[0];
     if (!r) return { type, id, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
     return {
-      type, id, no: r.expense_no === null ? no : String(r.expense_no), businessId: Number(r.legal_business_id),
+      type, id, no: r.expense_no === null ? no : String(r.expense_no), businessId,
       amountPaise: decimalToPaise(String(r.amount)) ?? -1n, rows: 1, voidRows: String(r.status) === "VOID" ? 1 : 0,
+      category: r.category === null ? null : String(r.category),
+      description: r.description === null ? null : String(r.description),
+      payee: r.payee_name === null ? null : String(r.payee_name),
     };
   }
 
   if (type === "SUPPLIER_PAYMENT") {
     if (!no) return null;
     const [rows] = await conn.execute<Row[]>(
-      `SELECT legal_business_id, amount, status FROM acct_purchase_payments WHERE BINARY batch_no = BINARY ? LOCK IN SHARE MODE`, [no]);
+      `SELECT p.purchase_id, p.amount, p.status, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.supplier_id
+         FROM acct_purchase_payments p
+         LEFT JOIN acct_purchase_headers h ON h.id = p.purchase_id AND h.legal_business_id = p.legal_business_id
+        WHERE p.legal_business_id = ? AND BINARY p.batch_no = BINARY ? LOCK IN SHARE MODE`, [businessId, no]);
     if (rows.length === 0) return { type, id: null, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
-    const companies = new Set(rows.map((r) => Number(r.legal_business_id)));
     let sum = 0n;
     let voids = 0;
+    const parts: Record<string, bigint> = {};
     for (const r of rows) {
-      if (String(r.status) === "VOID") voids++;
-      else sum += decimalToPaise(String(r.amount)) ?? 0n;
+      if (String(r.status) === "VOID") { voids++; continue; }
+      const p = decimalToPaise(String(r.amount)) ?? 0n;
+      sum += p;
+      const k = String(r.purchase_id);
+      parts[k] = (parts[k] ?? 0n) + p;
     }
     return {
-      type, id: null, no, businessId: companies.size === 1 ? [...companies][0] : -1,
-      amountPaise: sum, rows: rows.length, voidRows: voids,
+      type, id: null, no, businessId, amountPaise: sum, rows: rows.length, voidRows: voids, parts,
+      // A bill with no supplier (missing header) counts as a different supplier (-1), never as a match.
+      supplierIds: [...new Set(rows.map((r) => (r.supplier_id === null ? -1 : Number(r.supplier_id))))],
+      dates: [...new Set(rows.map((r) => String(r.d)))],
     };
   }
   // Any other type (for example an APPROVAL_REQUEST or PURCHASE reference) is reported as the wrong kind.

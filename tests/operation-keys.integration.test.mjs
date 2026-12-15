@@ -501,7 +501,7 @@ test("D9-01: the saved expense is missing: the request is held for checking, not
     const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
     assert.equal(again.outcome, "held");
     assert.equal(again.status, "NEEDS_CHECK");
-    assert.match(again.note, /missing from the books/);
+    assert.match(again.note, /not in this company's books/);
     assert.equal((await w.expenses()).length, 0, "nothing was posted again");
     assert.deepEqual(await w.audits(), [["APPROVAL_NEEDS_CHECK", 2]]);
     // No "Post it now" for a held request, even after the five minutes.
@@ -514,7 +514,8 @@ test("D9-01: the saved expense is missing: the request is held for checking, not
     assert.equal(await closeCheckedCore(asOwner, w.requestId, "Expense was deleted by mistake; re-entered as EXP-9"), "closed-checked");
     const r = await w.request();
     assert.equal(r.status, "CHECKED");
-    assert.match(String(r.result_note), /^Checked: Expense was deleted/);
+    // D10-01: the original reason stays on the request; the owner's note is in the history, in the same save.
+    assert.match(String(r.result_note), /not in this company's books/);
     assert.equal(await closeCheckedCore(asOwner, w.requestId, "again"), "not-allowed", "closing twice does nothing");
     assert.equal((await w.expenses()).length, 0);
   } finally { await w.cleanupWorld(); }
@@ -526,9 +527,12 @@ test("D9-01: a saved expense of another amount, void, or of another company is h
   const cases = [
     ["UPDATE acct_expenses SET amount = 600 WHERE id = ?", /different amount/],
     ["UPDATE acct_expenses SET status = 'VOID' WHERE id = ?", /cancelled \(void\)/],
-    [`UPDATE acct_expenses SET legal_business_id = ${BIZ2} WHERE id = ?`, /another company/],
+    [`UPDATE acct_expenses SET legal_business_id = ${BIZ2} WHERE id = ?`, /not in this company's books/],
+    // D10-03: same amount, but a different expense (another kind of cost, or another payee).
+    ["UPDATE acct_expenses SET category = 'RENT' WHERE id = ?", /different kind of cost/],
+    ["UPDATE acct_expenses SET payee_name = 'Someone else' WHERE id = ?", /different payee/],
   ];
-  let tag = 6;
+  let tag = 11;
   for (const [change, reason] of cases) {
     const w = await approvalWorld(tag++);
     try {
@@ -616,5 +620,78 @@ test("company separation: active in two companies with different roles, only the
   } finally {
     await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
     await w.cleanupWorld();
+  }
+});
+
+// D10-01: the owner's close is one save: status, original reason, owner and the whole note, or nothing.
+test("D10-01: closing a held request saves the status and its history together; a failure changes nothing; two owners at once close it once", { skip: !enabled }, async () => {
+  const { closeCheckedCore, CLOSE_NOTE_MAX } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(20);
+  const reason = "The saved record EXP-77 is not in this company's books. Nothing was posted again.";
+  await pool.query("UPDATE acct_approval_requests SET status = 'NEEDS_CHECK', result_note = ? WHERE id = ?", [reason, w.requestId]);
+  const asOwner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+  const closes = async () => (await pool.query(
+    "SELECT actor_user_id, details_json FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ? AND action = 'APPROVAL_CHECKED_CLOSED'", [w.requestId]))[0];
+  try {
+    // 1. The history line cannot be written (simulated with a trigger): nothing changes, the request stays held.
+    await pool.query("DROP TRIGGER IF EXISTS tmp_fail_close");
+    await pool.query(`CREATE TRIGGER tmp_fail_close BEFORE INSERT ON acct_audit_events FOR EACH ROW
+      BEGIN IF NEW.action = 'APPROVAL_CHECKED_CLOSED' AND NEW.subject_id = ${w.requestId} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'history down'; END IF; END`);
+    try {
+      assert.equal(await closeCheckedCore(asOwner, w.requestId, "first try"), "close-failed");
+    } finally { await pool.query("DROP TRIGGER IF EXISTS tmp_fail_close"); }
+    let r = await w.request();
+    assert.deepEqual([r.status, r.result_note], ["NEEDS_CHECK", reason], "rolled back: still held, reason kept");
+    assert.equal((await closes()).length, 0);
+    // 2. Two owners press at the same moment, with a full 300-letter note: closed once, one history line.
+    const note = ("Checked the cash book and the bank: the first entry was voided on 12 Dec and re-entered. ".repeat(5)).slice(0, CLOSE_NOTE_MAX);
+    assert.equal(note.length, 300);
+    const both = await Promise.all([closeCheckedCore(asOwner, w.requestId, note), closeCheckedCore({ ...asOwner, full_name: "Owner 2" }, w.requestId, note + " extra")]);
+    assert.deepEqual(both.sort(), ["closed-checked", "not-allowed"]);
+    r = await w.request();
+    assert.deepEqual([r.status, r.result_note], ["CHECKED", reason], "the original reason is not overwritten");
+    const h = await closes();
+    assert.equal(h.length, 1, "one history line");
+    const d = typeof h[0].details_json === "string" ? JSON.parse(h[0].details_json) : h[0].details_json;
+    assert.equal(d.note, note, "the whole 300-letter note");
+    assert.equal(d.reason, reason, "the original discrepancy");
+    assert.equal(Number(h[0].actor_user_id), w.ids.owner);
+    assert.equal(d.amountPaise, "70000");
+  } finally { await w.cleanupWorld(); }
+});
+
+// D10-03: a supplier batch for the same amount and company, but to another supplier or over other bills, is refused.
+// D10-03: a supplier batch for the same amount and company, but to another supplier or over other bills, is refused.
+test("D10-03: a supplier payment is matched to the approved supplier, date and bills, only within the request's company", { skip: !enabled }, async () => {
+  const { findPostedRecord, recordProblem } = await import("../src/lib/approval-record-check.ts");
+  const reqId = 990002;
+  const batch = "PAYB-TEST-D10";
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("DELETE FROM acct_purchase_headers WHERE id IN (990101, 990102)");
+  await pool.query(`INSERT INTO acct_purchase_headers (id, legal_business_id, division_id, supplier_id, receiving_location_id, purchase_no, invoice_date, status, created_by)
+     VALUES (990101, ?, 1, 501, 1, 'PT-D10-1', CURDATE(), 'POSTED', 1), (990102, ?, 1, 502, 1, 'PT-D10-2', CURDATE(), 'POSTED', 1)`, [BIZ, BIZ]);
+  await pool.query(`INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by, record_type, record_no) VALUES (?, ?, 1, 'SUPPLIER_PAYMENT', ?)`, [BIZ, `approval-${reqId}`, batch]);
+  await pool.query(
+    `INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, status, created_by, batch_no)
+     VALUES (?, 1, 990102, 'PAY-D10-1', '2026-12-15', '50000.00', 'CASH', 'BUSINESS_CASH', 'DRAFT', 1, ?)`, [BIZ, batch]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const c = await pool.getConnection();
+  try {
+    const expect = { kind: "SUPPLIER_PAYMENT", businessId: BIZ, amountPaise: 5_000_000n, payload: { supplier_id: "501", payment_date: "2026-12-15" } };
+    const found = await findPostedRecord(c, BIZ, reqId, "SUPPLIER_PAYMENT", { id: null, no: null });
+    assert.match(recordProblem(expect, found), /different supplier/, "Supplier B's ₹50,000 is not Supplier A's");
+    assert.equal(recordProblem({ ...expect, payload: { supplier_id: "502", payment_date: "2026-12-15" } }, found), null);
+    assert.match(recordProblem({ ...expect, payload: { supplier_id: "502", payment_date: "2026-12-14" } }, found), /different date/);
+    assert.match(recordProblem({ ...expect, payload: { supplier_id: "502", part_990101: "50000" } }, found), /different bills/);
+    assert.equal(recordProblem({ ...expect, payload: { supplier_id: "502", part_990102: "50000.00" } }, found), null);
+    // The same batch number looked up for another company finds nothing there.
+    assert.match(recordProblem({ ...expect, businessId: BIZ2 }, await findPostedRecord(c, BIZ2, reqId, "SUPPLIER_PAYMENT", { id: null, no: batch })), /not in this company's books/);
+  } finally {
+    c.release();
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_purchase_payments WHERE legal_business_id = ? AND batch_no = ?", [BIZ, batch]);
+    await pool.query("DELETE FROM acct_purchase_headers WHERE id IN (990101, 990102)");
+    await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${reqId}`]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   }
 });

@@ -224,28 +224,77 @@ export function buildRows() {
   return rows;
 }
 
-/** Heading under which text written below the table is kept. */
+/** Heading under which text written by people is kept. */
 export const NOTES_HEADING = "## Notes kept as written";
+const NOTES_EXPLAINED = "_Kept by the generator exactly as written, wherever it was in this file. Move pasted results into a dated live-checks file._";
+// Header lines written by earlier versions of this generator (14 and 15 Dec 2026): generated text, not notes.
+const LEGACY_LIVE_LINES = [
+  "# Live database record",
+  "Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5). What has been run on the LIVE",
+  "database, file by file. Kept by hand; `node scripts/migration-register.mjs` only adds rows for new files and never",
+  "removes one. A file stays here after a code rollback (its table stays in the database). The app's own list is",
+  "[MIGRATIONS.md](MIGRATIONS.md).",
+  "| Status | Meaning |",
+  "|---|---|",
+  "| Included in base | Part of `db/base_schema_2026-10-28.sql` (001 to 040): a new database has it. |",
+  "| Verified | `scripts/verify-migrations.sql` said Present (with no \"check by hand\"), or a person checked the data or structure by hand and wrote what in \"check after\". |",
+  "| Pending | Confirmed missing on live and needed: run it. |",
+  "| Unknown | No evidence yet. **Do not run it just because the date is blank.** Run the live check first. |",
+  "| Failed | Run on live and gave an error: see the result column. |",
+  "| Superseded | Not needed any more (the file says so); running it does nothing harmful. |",
+  "How: paste `scripts/verify-migrations.sql` on live (it only reads). Present → Verified; Missing → Pending; \"Partly",
+  "present or different\" or \"check by hand\" → read the file with the developer first. Run only Pending files, in number",
+  "order; take a backup first for a file that changes data. Then fill the columns and run the check again.",
+  "Required now: **135_operation_keys.sql** (the check must say Present: the table and a UNIQUE key on exactly",
+  "legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_attempt INT UNSIGNED NOT NULL DEFAULT 0).",
+  "Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5); 15 Dec 2026 (tracker 1.60): evidence",
+  "files and notes are kept. What has been run on the LIVE database, file by file. Kept by hand;",
+  "`node scripts/migration-register.mjs` only adds rows for new files and never removes a row, a note or an evidence",
+  "link (it stops without writing if it would). A file stays here after a code rollback (its table stays in the",
+  "database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md).",
+  "| Unknown | No evidence yet, or a \"check by hand\" is still open. **Do not run it just because the date is blank.** Run the live check first. |",
+  "How: paste `scripts/verify-migrations.sql` on live (it only reads) and tick **Show all** so all rows are shown.",
+  "Save the whole result as a new dated file in [live-checks/](live-checks/) (copy the latest one; leave out the",
+  "database name, server and web addresses). Then update the rows here: Present → Verified; Missing → Pending;",
+  "\"Partly present or different\" or \"check by hand\" → read the file with the developer first. Run only Pending files,",
+  "in number order; take a backup first for a file that changes data. Then run the check again and save that too."
+];
 
-/** Lines written after the live table (pasted results, notes): kept as they are. */
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (15 Dec 2026, tracker 1.60, review D9-02 follow-up): a person's text is found ANYWHERE in the live record,
+ * not only after the table. Before: only text after the table (or after the notes heading) was kept, so a note written
+ * just below the table and before "Evidence", or above the table, was dropped and the loss check did not see it. Now:
+ * every line that is not generated (header, legend, table, evidence links, older generator headers) is a person's
+ * line; all of them are kept, in their order, under "Notes kept as written", and the loss check compares them all.
+ */
+function generatedLiveLines() {
+  return new Set([...liveRecordText("", new Map(), [], []).split("\n"), ...LEGACY_LIVE_LINES, NOTES_EXPLAINED,
+    "_Kept by the generator exactly as written below the table. Move pasted results into a dated live-checks file._", "None.", "None saved yet."]
+    .map((l) => l.trimEnd()));
+}
+const isLiveRow = (l) => /^\| \d{3} \| \d{3}_/.test(l);
+const isEvidenceLink = (l) => /^- \[[^\]]+\]\(live-checks\/[^)]+\)$/.test(l.trim());
+
+/** A person's lines in the live record, in order, as blocks separated by one blank line. Pure. */
 export function notesAfterTable(text) {
-  const lines = text.split("\n");
-  const at = lines.indexOf(NOTES_HEADING);
-  if (at >= 0) {
-    // Older runs: the kept notes follow the heading; skip the generator's own one-line explanation under it.
-    const rest = lines.slice(at + 1);
-    while (rest.length && (rest[0].trim() === "" || rest[0].startsWith("_Kept by the generator"))) rest.shift();
-    return rest.join("\n").trimEnd();
+  if (!text) return "";
+  const generated = generatedLiveLines();
+  const isPersons = (l) => l.trim() !== "" && !isLiveRow(l) && !isEvidenceLink(l) && !generated.has(l.trimEnd());
+  const blocks = [];
+  let cur = [];
+  for (const l of text.split("\n")) {
+    if (isPersons(l)) { cur.push(l.trimEnd()); continue; }
+    if (l.trim() === "" && cur.length) { cur.push(""); continue; }
+    if (cur.length) { blocks.push(cur); cur = []; }
   }
-  let last = -1;
-  lines.forEach((l, i) => { if (/^\| \d{3} \| \d{3}_/.test(l)) last = i; });
-  if (last < 0) return "";
-  return lines.slice(last + 1).join("\n").trim();
+  if (cur.length) blocks.push(cur);
+  return blocks.map((b) => { while (b.length && b[b.length - 1] === "") b.pop(); return b.join("\n"); }).filter(Boolean).join("\n\n");
 }
 
 /**
  * The live record's text: header, the table (old rows kept as they are, new files added), the list of evidence
- * files, then any notes written below the table, unchanged. Pure, so it can be tested.
+ * files, then every line a person wrote anywhere in the old record, unchanged. Pure, so it can be tested.
  */
 export function liveRecordText(oldText, kept, rows, evidence) {
   const liveRows = new Map([...kept.entries()]);
@@ -257,7 +306,8 @@ export function liveRecordText(oldText, kept, rows, evidence) {
     "files and notes are kept. What has been run on the LIVE database, file by file. Kept by hand;",
     "`node scripts/migration-register.mjs` only adds rows for new files and never removes a row, a note or an evidence",
     "link (it stops without writing if it would). A file stays here after a code rollback (its table stays in the",
-    "database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md).",
+    "database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md). Write your own notes under \"Notes kept as",
+    "written\" at the end; a note written anywhere else is moved there, never deleted.",
     "",
     "| Status | Meaning |",
     "|---|---|",
@@ -287,19 +337,20 @@ export function liveRecordText(oldText, kept, rows, evidence) {
   live.push("", "## Evidence (live checks)", "");
   if (evidence.length === 0) live.push("None saved yet.");
   for (const f of evidence) live.push(`- [${f.replace(/\.md$/, "")}](live-checks/${f})`);
-  const notes = notesAfterTable(oldText);
-  live.push("", NOTES_HEADING, "", "_Kept by the generator exactly as written below the table. Move pasted results into a dated live-checks file._", "");
+  const notes = oldText ? notesAfterTable(oldText) : "";
+  live.push("", NOTES_HEADING, "", NOTES_EXPLAINED, "");
   live.push(notes || "None.");
   live.push("");
   return live.join("\n");
 }
 
-/** Lines of the old record (table rows and notes) that the new text no longer contains. Empty = nothing lost. */
+/**
+ * Lines of the old record that the new text no longer has: table rows whose live columns changed or vanished, every
+ * line a person wrote (anywhere), and evidence links. Empty = nothing lost.
+ */
 export function lostFromLive(oldText, newText) {
   const have = new Set(newText.split("\n").map((l) => l.trimEnd()));
-  const rows = oldText.split("\n").filter((l) => /^\| \d{3} \| \d{3}_/.test(l));
-  const notes = notesAfterTable(oldText).split("\n").filter((l) => l.trim() !== "" && l.trim() !== "None.");
-  // A row may only gain a status the generator recognises; compare the owner's columns cell by cell.
+  const rows = oldText.split("\n").filter(isLiveRow);
   const keptNew = keptFromText(newText);
   const lostRows = rows.filter((l) => {
     const f = l.split("|")[2].trim();
@@ -307,7 +358,21 @@ export function lostFromLive(oldText, newText) {
     const now = keptNew.get(f);
     return !now || ["date", "by", "result", "check"].some((k) => (was?.[k] ?? "") !== (now[k] ?? "")) || (STATUSES.includes(was?.status) && was.status !== now.status);
   });
-  return [...lostRows, ...notes.filter((l) => !have.has(l.trimEnd()))];
+  const persons = notesAfterTable(oldText).split("\n").filter((l) => l.trim() !== "");
+  const links = oldText.split("\n").filter(isEvidenceLink);
+  return [...lostRows, ...[...persons, ...links].filter((l) => !have.has(l.trimEnd()))];
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review D9-02 "validate all user-written content before writing any generated
+ * file"): lines of a fully generated file (the app list, the live check script) that a new run would drop, other than
+ * the rows the generator rebuilds from the files. A hand edit there would be lost, so the run stops unless the
+ * developer says the header change is intended (ACCEPT_GENERATED_HEADER_CHANGE=1). Pure.
+ */
+export function droppedHandLines(oldText, newText, isRebuiltRow) {
+  const have = new Set(newText.split("\n").map((l) => l.trimEnd()));
+  return oldText.split("\n").filter((l) => l.trim() !== "" && !isRebuiltRow(l) && !have.has(l.trimEnd()));
 }
 
 function main() {
@@ -350,7 +415,7 @@ function main() {
     out.push(`| ${String(r.n).padStart(3, "0")} | ${r.file} | ${`${r.commit} ${r.date}`.trim()} | ${r.desc} | ${needs} | ${r.kinds.join("; ")} | ${markerText(r.markers)} | ${test} | ${r.undo} |`);
   }
   out.push("");
-  writeFileSync(regPath, out.join("\n"));
+  const regText = out.join("\n");
 
   /*
    * Author: Ravi Shanker Vidapalapati
@@ -360,6 +425,7 @@ function main() {
    * docs/live-checks/ are listed; and the run stops without writing if anything old would be lost (checked line by line).
    */
   const oldLive = existsSync(livePath) ? readFileSync(livePath, "utf8") : null;
+  const oldReg = existsSync(regPath) ? readFileSync(regPath, "utf8") : "";
   const evidence = existsSync(join(ROOT, "docs", "live-checks"))
     ? readdirSync(join(ROOT, "docs", "live-checks")).filter((f) => /^\d{4}-\d{2}-\d{2}.*\.md$/.test(f)).sort()
     : [];
@@ -369,7 +435,6 @@ function main() {
     console.error(`Not written: docs/LIVE_DATABASE.md would lose ${lost.length} line(s), for example:\n  ${lost.slice(0, 3).join("\n  ")}`);
     process.exit(1);
   }
-  writeFileSync(livePath, liveText);
 
   // The live check: one row per file from 041, found / expected, with what still needs a person.
   const q = (v) => `'${v.replace(/'/g, "''")}'`;
@@ -398,7 +463,20 @@ function main() {
     parts.join("\nUNION ALL\n") + "\nORDER BY file;",
     "",
   ].join("\n");
-  writeFileSync(join(ROOT, "scripts", "verify-migrations.sql"), verify);
+  // Tracker 1.60 (review D9-02): every file is checked BEFORE any is written; one problem writes nothing.
+  const verifyPath = join(ROOT, "scripts", "verify-migrations.sql");
+  const oldVerify = existsSync(verifyPath) ? readFileSync(verifyPath, "utf8") : "";
+  const accept = process.env.ACCEPT_GENERATED_HEADER_CHANGE === "1";
+  const regDropped = droppedHandLines(oldReg, regText, (l) => /^\| \d{3} \| \d{3}_/.test(l));
+  const sqlDropped = droppedHandLines(oldVerify, verify, (l) => /^(SELECT '\d{3}_|UNION ALL$|ORDER BY file;$)/.test(l.trim()));
+  if (!accept && (regDropped.length || sqlDropped.length)) {
+    console.error(`Not written: a line written by hand (not a file row) would be lost:\n  ${[...regDropped, ...sqlDropped].slice(0, 5).join("\n  ")}`);
+    console.error("If this is an intended change to the generator's own header, run again with ACCEPT_GENERATED_HEADER_CHANGE=1.");
+    process.exit(1);
+  }
+  writeFileSync(regPath, regText);
+  writeFileSync(livePath, liveText);
+  writeFileSync(verifyPath, verify);
   console.log(`Register: ${rows.length} files. Live check: ${parts.length} files.`);
 }
 

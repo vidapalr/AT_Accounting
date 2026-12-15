@@ -17,21 +17,16 @@ function idOf(form: FormData): number {
   return id;
 }
 
-async function audit(businessId: number, userId: number, action: string, id: number, details: object) {
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, ?, 'APPROVAL_REQUEST', ?, ?)`,
-    [businessId, userId, action, id, JSON.stringify(details)]
-  ).catch(() => {});
-}
+// Tracker 1.60 (review D10), Ravi Shanker Vidapalapati: the history line of each step is written by move() inside the
+// step's own transaction (before: here, after the commit, with failures ignored).
 
 /** The accountant checks and passes the request on. */
 export async function checkRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
   const res = await move(id, user.legal_business_id, user, (r) => canCheck(user.role, user.id, r),
-    `UPDATE acct_approval_requests SET status = 'WAITING_FINAL', checked_by = ?, checked_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id]);
-  if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_CHECKED", id, {});
+    `UPDATE acct_approval_requests SET status = 'WAITING_FINAL', checked_by = ?, checked_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id],
+    { userId: user.id, action: "APPROVAL_CHECKED", details: () => ({}) });
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "checked" : "not-allowed"}`);
 }
@@ -52,12 +47,11 @@ export async function approveRequestAction(form: FormData): Promise<void> {
   const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r), {
     withAttempt: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted', post_attempt = LAST_INSERT_ID(post_attempt + 1) WHERE id = ?`,
     without: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`,
-  }, [user.id]);
+  }, [user.id], { userId: user.id, action: "APPROVAL_APPROVED", details: (r, attempt) => ({ kind: r.kind, attempt }) });
   if (!res.ok || !res.row) {
     revalidatePath(PAGE);
     redirect(`${PAGE}?result=not-allowed`);
   }
-  await audit(user.legal_business_id, user.id, "APPROVAL_APPROVED", id, { kind: res.row.kind, attempt: res.attempt });
   const posted = await postApprovedRequest(db, id, res.row, user, res.attempt ?? null);
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=${resultWord(posted)}`);
@@ -95,8 +89,8 @@ export async function rejectRequestAction(form: FormData): Promise<void> {
   const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
   if (!reason) redirect(`${PAGE}?result=reason-needed`);
   const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r),
-    `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason]);
-  if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_REJECTED", id, { reason });
+    `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason],
+    { userId: user.id, action: "APPROVAL_REJECTED", details: () => ({ reason }) });
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "rejected" : "not-allowed"}`);
 }
@@ -105,8 +99,8 @@ export async function cancelRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const id = idOf(form);
   const res = await move(id, user.legal_business_id, user, (r) => canCancel(user.id, r),
-    `UPDATE acct_approval_requests SET status = 'CANCELLED', final_at = UTC_TIMESTAMP() WHERE id = ?`, []);
-  if (res.ok) await audit(user.legal_business_id, user.id, "APPROVAL_CANCELLED", id, {});
+    `UPDATE acct_approval_requests SET status = 'CANCELLED', final_at = UTC_TIMESTAMP() WHERE id = ?`, [],
+    { userId: user.id, action: "APPROVAL_CANCELLED", details: () => ({}) });
   revalidatePath(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "cancelled" : "not-allowed"}`);
 }

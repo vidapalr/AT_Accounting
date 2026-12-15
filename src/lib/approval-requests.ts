@@ -154,6 +154,16 @@ export async function replayRequest(
  * one transaction, only by the attempt that still owns the request (post_attempt, migration 136). A replaced attempt
  * writes nothing and answers "superseded" with the request's latest status. Before 136 (attempt null): as before,
  * but result and history still saved together.
+ *
+ * Every outcome, as of 15 Dec 2026 (tracker 1.60, reviews 09 and D10):
+ * - posted: the record was read back (same company, kind, amount, supplier and bills or expense details) → APPROVED
+ *   with APPROVAL_POSTED, in one transaction;
+ * - held: something was saved but it does not match → NEEDS_CHECK with the reason and APPROVAL_NEEDS_CHECK (no "Post
+ *   it now"; only the owner closes it, see closeCheckedCore);
+ * - failed: nothing was saved and nothing is found under the request's reference → FAILED with APPROVAL_POST_FAILED;
+ * - superseded: a newer attempt owns the request → nothing written; the latest status is read on the same connection;
+ * - an error inside the transaction (for example the history cannot be written) → rolled back, the request stays
+ *   POSTING (so "Post it now" can finish it after five minutes), and the error goes to the caller.
  */
 export type PostingActor = { id: number; legal_business_id: number; full_name: string };
 
@@ -227,7 +237,8 @@ export async function postApprovedRequest(db: Pool, id: number, row: RowDataPack
     let problem: string | null = null;
     if (posted.ok) {
       const found = await findPostedRecord(conn, actor.legal_business_id, id, String(row.kind), { id: posted.id, no: posted.no ?? null });
-      problem = recordProblem({ kind: String(row.kind), businessId: actor.legal_business_id, amountPaise: BigInt(String(row.amount)) }, found);
+      // Tracker 1.60 (review D10-03): the approved details (payload) are compared too, not only the amount.
+      problem = recordProblem({ kind: String(row.kind), businessId: actor.legal_business_id, amountPaise: BigInt(String(row.amount)), payload }, found);
     }
     const status = !posted.ok ? "FAILED" : problem ? "NEEDS_CHECK" : "APPROVED";
     const note = (problem ?? posted.note).slice(0, 300);

@@ -171,6 +171,8 @@ test("3.4: assistant attempts: claim gives an attempt number, finish needs it", 
 test("3.2: the rollback data checks exist and only step 6 changes data, commented out", () => {
   const sql = readFileSync(new URL("../scripts/release-rollback-checks.sql", import.meta.url), "utf8");
   assert.match(sql, /-- STEP 6 \(changes data\)/);
+  // Tracker 1.60 (review D10-02): held and checked approvals are listed before and after an undo (reads only).
+  assert.match(sql, /-- STEP 9 \(reads only[^\n]*\n[\s\S]*WHERE r\.status IN \('NEEDS_CHECK', 'CHECKED'\)/);
   assert.match(sql, /Steps 1 to 5 only read\. Step 6 changes drafts\./);
   const live = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
   assert.doesNotMatch(live, /\bUPDATE\b|\bDELETE\b|\bINSERT\b/i, "only reads run as pasted");

@@ -668,6 +668,10 @@ Author: Ravi Shanker Vidapalapati.
 - P1: the live check says Missing only when nothing exists in any form; something there but different is "Partly present or different" (new column exists_any).
 - D9-03: release record (d) corrected (merge d072618 with parents 4206eeb and f56c955; 2fae375 after it). Undo takes the records from the commit on top before the undo, not from the merge, and must end with nothing in conflict; rehearsed on the real merge (code back to 4206eeb, evidence kept, restored tests 622 passing).
 - P2: an approvals page emptied by others links to the last page; the rollback test names step 6; a two-company test with active access in both.
+- D10-01: the owner's close is one transaction (status, original reason kept, owner, whole 300-letter note in the history); a failure changes nothing; two owners at once close it once. Every approval step (check, approve, post again, reject, withdraw) now writes its history inside `move()`'s transaction (before: after the commit, failures ignored).
+- D10-03: the record read is limited to the request's company and must be the approved one: supplier, date and hand-chosen bills for a supplier payment; category, payee and description for an expense (`identityProblem`).
+- D9-02 follow-up: a person's line anywhere in LIVE_DATABASE.md is kept (moved under "Notes kept as written"); the loss check covers every section and the evidence links; the app list and the live check script are checked for hand lines before ANY file is written (`ACCEPT_GENERATED_HEADER_CHANGE=1` for an intended header change).
+- D10-02: `release-rollback-checks.sql` step 9 lists held and checked approvals (company, amount, record, reason, history) before and after an undo; NEEDS_CHECK rows go on the tracker's "Unresolved items" list, because older versions do not show these states.
 
 ## Review D4 corrections, part 5 (14 Dec 2026; no new migration; tracker 1.59)
 
