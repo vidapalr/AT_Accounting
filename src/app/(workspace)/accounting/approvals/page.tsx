@@ -34,6 +34,7 @@ const MESSAGES: Record<string, [string, boolean]> = {
   held: ["Approved, but the saved record does not match. It is held as \u201cNeeds checking\u201d and will not be posted again.", false],
   "closed-checked": ["Closed after checking. Nothing was posted.", true],
   "note-needed": ["Please type what you found before closing.", false],
+  "close-failed": ["It could not be closed (nothing was changed). Please try again.", false],
 };
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 10, padding: 16, margin: "12px 0", background: "#fff" };
 const big: React.CSSProperties = { fontSize: 16, padding: "12px 22px" };
@@ -57,7 +58,13 @@ async function Content({ searchParams }: Props) {
   const OPEN = "('WAITING_CHECK', 'WAITING_FINAL', 'POSTING', 'NEEDS_CHECK')";
   const cols = `r.*, DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at,
               TIMESTAMPDIFF(MINUTE, r.final_at, UTC_TIMESTAMP()) AS since_final,
-              q.full_name AS requester, c.full_name AS checker, f.full_name AS finaler
+              q.full_name AS requester, c.full_name AS checker, f.full_name AS finaler,
+              (SELECT JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.note')) FROM acct_audit_events e
+                WHERE e.legal_business_id = r.legal_business_id AND e.subject_type = 'APPROVAL_REQUEST' AND e.subject_id = r.id
+                  AND e.action = 'APPROVAL_CHECKED_CLOSED' ORDER BY e.id DESC LIMIT 1) AS closed_note,
+              (SELECT u.full_name FROM acct_audit_events e JOIN acct_app_users u ON u.id = e.actor_user_id
+                WHERE e.legal_business_id = r.legal_business_id AND e.subject_type = 'APPROVAL_REQUEST' AND e.subject_id = r.id
+                  AND e.action = 'APPROVAL_CHECKED_CLOSED' ORDER BY e.id DESC LIMIT 1) AS closed_by
          FROM acct_approval_requests r
          LEFT JOIN acct_app_users q ON q.id = r.requested_by
          LEFT JOIN acct_app_users c ON c.id = r.checked_by
@@ -114,6 +121,10 @@ async function Content({ searchParams }: Props) {
           {r.reject_reason ? `: ${String(r.reject_reason)}` : ""}
           {(v.status === "FAILED" || v.status === "NEEDS_CHECK" || v.status === "CHECKED") && r.result_note ? `: ${String(r.result_note)}` : ""}
         </div>
+        {/* Tracker 1.60 (review D10-01), Ravi Shanker Vidapalapati: the reason stays; the owner's note is shown under it. */}
+        {v.status === "CHECKED" && r.closed_note && (
+          <div style={{ color: "#334155", margin: "0 0 6px" }}>Owner&rsquo;s note{r.closed_by ? ` (${String(r.closed_by)})` : ""}: {String(r.closed_note)}</div>
+        )}
         {stuck(r) && (
           <p style={{ color: "#92400e", margin: "4px 0 8px" }}>
             The app stopped while posting this. Press &ldquo;Post it now&rdquo;: if the entry was already made, it is found and linked, never made twice.

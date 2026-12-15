@@ -11,7 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { buildRows, changeKinds, defaultStatus, isShallow, keptFromText, liveRecordText, lostFromLive, markerText, notesAfterTable, STATUSES, undoNote } from "../scripts/migration-register.mjs";
+import { buildRows, changeKinds, defaultStatus, droppedHandLines, isShallow, keptFromText, liveRecordText, lostFromLive, markerText, notesAfterTable, STATUSES, undoNote } from "../scripts/migration-register.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const table = (doc) => {
@@ -93,8 +93,8 @@ test("live record: regenerating keeps every row, every note pasted below the tab
   const now = read("docs/LIVE_DATABASE.md");
   const pasted = "\nfile\texpected\tfound\tresult\n066_bill_terms.sql\t2\t2\tPresent (data change: check by hand)\nOwner note: checked 087 by hand on 15 Dec";
   const withNotes = now.replace(/## Notes kept as written[\s\S]*$/, "").trimEnd() + "\n" + pasted + "\n";
-  const once = liveRecordText(withNotes, keptFromText(withNotes), files, ["2026-12-14-partial.md"]);
-  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md"]);
+  const once = liveRecordText(withNotes, keptFromText(withNotes), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
   for (const text of [once, twice]) {
     assert.match(text, /066_bill_terms\.sql\t2\t2\tPresent \(data change: check by hand\)/);
     assert.match(text, /Owner note: checked 087 by hand on 15 Dec/);
@@ -149,4 +149,36 @@ test("live evidence: dated files exist for every link, carry no database or host
     assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Unknown", `${n} still needs a hand check`);
   }
   for (const n of ["135", "136"]) assert.equal(live.rows.find((x) => x[live.col("No.")] === n)[live.col("Live status")], "Verified", `${n} was Present on live, 15 Dec 2026`);
+});
+
+// Tracker 1.60 (review D9-02 follow-up), Ravi Shanker Vidapalapati: a note written in ANY section is kept and checked.
+test("live record: a note written in every section (top, legend, just below the table, among the evidence, in notes) is kept", () => {
+  const now = read("docs/LIVE_DATABASE.md");
+  const lines = now.split("\n");
+  const put = (afterPrefix, note) => { const i = lines.findIndex((l) => l.startsWith(afterPrefix)); assert.ok(i >= 0, afterPrefix); lines.splice(i + 1, 0, note); };
+  put("# Live database record", "Note A: written under the title");
+  put("| Superseded |", "Note B: written between the legend and the table");
+  put("| 136 |", "Note C: written just below the table, before Evidence");
+  put("- [2026-12-14-partial]", "Note D: written among the evidence links");
+  put("## Notes kept as written", "Note E: written in the notes");
+  const edited = lines.join("\n");
+  const once = liveRecordText(edited, keptFromText(edited), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  for (const n of ["A", "B", "C", "D", "E"]) assert.match(once, new RegExp(`Note ${n}:`), `note ${n} kept`);
+  assert.deepEqual(lostFromLive(edited, once), []);
+  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  assert.equal(twice, once, "stable on a second run");
+  // The loss check sees a note dropped from any section, e.g. the one just below the table.
+  assert.deepEqual(lostFromLive(edited, once.replace("Note C: written just below the table, before Evidence\n", "")), ["Note C: written just below the table, before Evidence"]);
+  // And an evidence link that disappears.
+  assert.deepEqual(lostFromLive(once, once.replace("- [2026-12-15-full](live-checks/2026-12-15-full.md)\n", "")), ["- [2026-12-15-full](live-checks/2026-12-15-full.md)"]);
+  // The generator's own text (this and earlier versions) is never mistaken for a note.
+  assert.match(liveRecordText(now, keptFromText(now), files, []), /## Notes kept as written\n\n_Kept by the generator[^\n]*\n\nNone\./);
+});
+
+test("app list and live check script: a hand-written line would be lost, so the generator stops", () => {
+  const reg = read("docs/MIGRATIONS.md");
+  const row = (l) => /^\| \d{3} \| \d{3}_/.test(l);
+  assert.deepEqual(droppedHandLines(reg, reg, row), []);
+  assert.deepEqual(droppedHandLines(`${reg}\nMy own note`, reg, row), ["My own note"]);
+  assert.deepEqual(droppedHandLines(reg, reg.replace(/^\| 041 .*$/m, "| 041 | changed row |"), row), [], "file rows are rebuilt, not hand lines");
 });

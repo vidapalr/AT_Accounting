@@ -4,7 +4,8 @@ Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5); 15
 files and notes are kept. What has been run on the LIVE database, file by file. Kept by hand;
 `node scripts/migration-register.mjs` only adds rows for new files and never removes a row, a note or an evidence
 link (it stops without writing if it would). A file stays here after a code rollback (its table stays in the
-database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md).
+database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md). Write your own notes under "Notes kept as
+written" at the end; a note written anywhere else is moved there, never deleted.
 
 | Status | Meaning |
 |---|---|
@@ -170,6 +171,6 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 
 ## Notes kept as written
 
-_Kept by the generator exactly as written below the table. Move pasted results into a dated live-checks file._
+_Kept by the generator exactly as written, wherever it was in this file. Move pasted results into a dated live-checks file._
 
 None.

@@ -24,7 +24,8 @@ export async function move(
   who: Parameters<typeof requesterScopeSql>[0],
   decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
   apply: string | { withAttempt: string; without: string },
-  values: Array<string | number | null>
+  values: Array<string | number | null>,
+  history?: { userId: number; action: string; details: (r: Row, attempt: number | null) => object }
 ): Promise<{ ok: boolean; row?: Row; changed?: boolean; attempt?: number | null }> {
   const conn = await db.getConnection();
   try {
@@ -56,8 +57,21 @@ export async function move(
         [upd] = await conn.execute(apply.without, [...values, id]);
       }
     }
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review D10 "transaction consistency"): the history line is written in the
+     * same transaction as the step. Before: each action wrote it after the commit and ignored a failure (.catch), so a
+     * step could happen with no history. Now: no history, no step (both roll back; the page says it was not possible).
+     */
+    const changed = (upd as { affectedRows?: number }).affectedRows === 1;
+    if (changed && history) {
+      await conn.execute(
+        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+         VALUES (?, ?, ?, 'APPROVAL_REQUEST', ?, ?)`,
+        [businessId, history.userId, history.action, id, JSON.stringify(history.details(r, attempt))]);
+    }
     await conn.commit();
-    return { ok: true, row: r, changed: (upd as { affectedRows?: number }).affectedRows === 1, attempt };
+    return { ok: true, row: r, changed, attempt };
   } catch (e) {
     await conn.rollback().catch(() => {});
     console.error("Approval step failed:", e);
@@ -86,12 +100,8 @@ export async function postAgainCore(actor: Who, id: number): Promise<string> {
         WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
       without: `UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP(), result_note = 'Being posted again'
         WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
-    }, []);
+    }, [], { userId: actor.id, action: "APPROVAL_POST_AGAIN", details: (r, attempt) => ({ kind: r.kind, attempt }) });
   if (!res.ok || !res.row || !res.changed) return "not-allowed";
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'APPROVAL_POST_AGAIN', 'APPROVAL_REQUEST', ?, ?)`,
-    [actor.legal_business_id, actor.id, id, JSON.stringify({ kind: res.row.kind, attempt: res.attempt })]);
   const posted = await postApprovedRequest(db, id, res.row, actor, res.attempt ?? null);
   return resultWord(posted);
 }
@@ -99,18 +109,53 @@ export async function postAgainCore(actor: Who, id: number): Promise<string> {
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (15 Dec 2026, tracker 1.60, review 09 D9-01): the owner closes a request held as NEEDS_CHECK after checking
- * the books, with a note of what was found. Nothing is posted; the request becomes CHECKED and the note is kept in its
- * history. Returns the page result word.
+ * the books, with a note of what was found. Nothing is posted. Returns the page result word.
+ *
+ * Change (15 Dec 2026, tracker 1.60, review D10-01): one transaction. Before: the status was changed and committed
+ * first, the history line written afterwards, and the request's reason was replaced by "Checked: <note>" cut to 300
+ * letters; a failure in between left a closed request with no history, and a retry was refused. Now: the request is
+ * held (FOR UPDATE), checked (owner, still NEEDS_CHECK), set to CHECKED and its history line written (owner, the
+ * original reason, the whole note up to 300 letters) in the SAME transaction; any failure rolls all of it back, so
+ * the request stays held and can be closed again. The original reason stays in result_note. Two owners at once: the
+ * second waits for the lock, then sees CHECKED and is refused.
  */
+export const CLOSE_NOTE_MAX = 300;
 export async function closeCheckedCore(actor: Who, id: number, note: string): Promise<string> {
-  const text = note.trim().slice(0, 300);
+  const text = note.trim().slice(0, CLOSE_NOTE_MAX);
   if (!text) return "note-needed";
-  const res = await move(id, actor.legal_business_id, actor, (r) => canCloseChecked(actor.role, r),
-    `UPDATE acct_approval_requests SET status = 'CHECKED', result_note = ? WHERE id = ? AND status = 'NEEDS_CHECK'`, [`Checked: ${text}`.slice(0, 300)]);
-  if (!res.ok || !res.changed) return "not-allowed";
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'APPROVAL_CHECKED_CLOSED', 'APPROVAL_REQUEST', ?, ?)`,
-    [actor.legal_business_id, actor.id, id, JSON.stringify({ note: text, before: res.row?.result_note ?? null })]);
-  return "closed-checked";
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const scope = requesterScopeSql(actor, "r.requested_by");
+    const [rows] = await conn.execute<Row[]>(
+      `SELECT r.id, r.status, r.kind, r.amount, r.result_id, r.result_note FROM acct_approval_requests r
+        WHERE r.id = ? AND r.legal_business_id = ?${scope.sql} FOR UPDATE`, [id, actor.legal_business_id, ...scope.params]);
+    const r = rows[0];
+    if (!r || !canCloseChecked(actor.role, { status: String(r.status) as RequestStatus, requestedBy: 0 })) {
+      await conn.rollback();
+      return "not-allowed";
+    }
+    const [upd] = await conn.execute(
+      `UPDATE acct_approval_requests SET status = 'CHECKED' WHERE id = ? AND legal_business_id = ? AND status = 'NEEDS_CHECK'`,
+      [id, actor.legal_business_id]);
+    if ((upd as { affectedRows?: number }).affectedRows !== 1) {
+      await conn.rollback();
+      return "not-allowed";
+    }
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+       VALUES (?, ?, 'APPROVAL_CHECKED_CLOSED', 'APPROVAL_REQUEST', ?, ?)`,
+      [actor.legal_business_id, actor.id, id, JSON.stringify({
+        note: text, reason: r.result_note ?? null, kind: r.kind, amountPaise: String(r.amount),
+        resultId: r.result_id ?? null, ownerId: actor.id, ownerName: actor.full_name,
+      })]);
+    await conn.commit();
+    return "closed-checked";
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    console.error("Closing a held approval failed:", e);
+    return "close-failed";
+  } finally {
+    conn.release();
+  }
 }

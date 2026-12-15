@@ -61,7 +61,9 @@ main (the steps above end on the working branch, so switch back first), checks t
 checks BEFORE the code, keeps the release records, and handles a release that came in more than one merge. Before:
 "git revert -m 1 HEAD" from wherever you were, which undid only the last merge (14 Dec: part 3 only, not part 2). -->
 1. Data first: section "Data checks for a rollback" in the release record (stop assistant work, finish half-posted
-   approvals, run scripts/release-rollback-checks.sql, close the drafts it lists).
+   approvals, run scripts/release-rollback-checks.sql, close the drafts it lists; step 9 lists approvals held as
+   "Needs checking": export it and put each one on the tracker's "Unresolved items" list, because an older version does
+   not show them clearly; run step 9 again after the undo).
 2. PowerShell:
 ```
 git checkout main

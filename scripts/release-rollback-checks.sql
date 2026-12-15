@@ -13,6 +13,10 @@
 -- How: on the LIVE database, in phpMyAdmin (SQL tab), paste ONE STEP AT A TIME, BEFORE undoing the code. Keep every
 -- result (Export > CSV, or a screenshot) with the release record, OUTSIDE the code (for example in the master
 -- tracker or a dated folder), so the evidence survives the undo. Steps 1 to 5 only read. Step 6 changes drafts.
+-- Step 9 only reads (held approvals; run it before AND after the undo).
+-- Change (15 Dec 2026, tracker 1.60, review D10-02): step 9 added. Why: versions before 1.60 do not know the states
+-- NEEDS_CHECK ("Needs checking") and CHECKED; after an undo they list such requests among the latest 100 finished ones
+-- with no status words, so an unresolved difference in the books could drop out of sight.
 
 -- STEP 1. Counts and rupee totals, company by company. Write them down (again after the rollback, step 8).
 SELECT b.id AS company, b.legal_name,
@@ -100,3 +104,28 @@ ORDER BY company, op_key;
 -- Any change in a count OR a rupee total, up or down, must be explained: by real work done meanwhile (list it), or it
 -- is a problem to investigate before going on (a decrease means a record went missing or was changed). No approval
 -- may be "being posted" and no draft "being saved" (step 3). Only then give back "Assistant drafts" access.
+
+-- STEP 9 (reads only; tracker 1.60, review D10-02). Approval requests held because their saved record did not match
+-- (NEEDS_CHECK) or closed by the owner after checking (CHECKED), with company, amount, record, reason and history.
+-- Run it BEFORE the undo and export it (CSV) OUTSIDE the code; every row with status NEEDS_CHECK also goes on the
+-- "Unresolved items" list in the master tracker (company, request number, amount, reason), because the older
+-- version will not show it clearly. Run it again AFTER the undo: the same rows must still be there with the same
+-- status, amount and reason (the undo does not change data). A row missing or changed is a problem to investigate.
+-- Settle each NEEDS_CHECK row in the books by hand (the older version has no "Checked, close it" button); after the
+-- release is put back, close it with a note on the Approvals page and take it off the unresolved list.
+SELECT r.legal_business_id AS company, b.legal_name, r.id AS request_no, r.kind, r.status, r.amount / 100 AS rupees,
+       r.result_id AS saved_record_id,
+       (SELECT k.record_no FROM acct_operation_keys k WHERE k.legal_business_id = r.legal_business_id
+         AND k.op_key = CONCAT('approval-', r.id)) AS saved_record_no,
+       r.result_note AS reason, r.summary, q.full_name AS asked_by,
+       DATE_FORMAT(CONVERT_TZ(r.created_at, '+00:00', '+05:30'), '%d %b %Y %H:%i') AS asked_at,
+       (SELECT GROUP_CONCAT(CONCAT(DATE_FORMAT(CONVERT_TZ(e.occurred_at, '+00:00', '+05:30'), '%d %b %H:%i'), ' ', e.action, ' by ',
+                COALESCE(u.full_name, e.actor_user_id), ': ', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.details_json, '$.note')), ''))
+                ORDER BY e.id SEPARATOR ' | ')
+          FROM acct_audit_events e LEFT JOIN acct_app_users u ON u.id = e.actor_user_id
+         WHERE e.legal_business_id = r.legal_business_id AND e.subject_type = 'APPROVAL_REQUEST' AND e.subject_id = r.id) AS history
+  FROM acct_approval_requests r
+  JOIN acct_legal_businesses b ON b.id = r.legal_business_id
+  LEFT JOIN acct_app_users q ON q.id = r.requested_by
+ WHERE r.status IN ('NEEDS_CHECK', 'CHECKED')
+ ORDER BY r.legal_business_id, FIELD(r.status, 'NEEDS_CHECK', 'CHECKED'), r.id;
