@@ -16,7 +16,7 @@ import "server-only";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { isMissingTable } from "@/lib/db-errors";
-import { approvalKey } from "@/lib/operation-keys";
+import { approvalKey, PAYMENT_PART } from "@/lib/operation-keys";
 import { decimalToPaise, RECORD_TYPE, SUPPLIER_ACCOUNT_FIELDS, type FoundRecord } from "@/lib/approval-record-rules";
 
 export { recordProblem } from "@/lib/approval-record-rules";
@@ -64,7 +64,8 @@ export async function findPostedRecord(
   if (type === "EXPENSE") {
     if (!id || id <= 0) return null;
     const [rows] = await conn.execute<Row[]>(
-      `SELECT expense_no, amount, status, category, description, payee_name, DATE_FORMAT(expense_date, '%Y-%m-%d') AS d
+      `SELECT expense_no, amount, status, category, description, payee_name, DATE_FORMAT(expense_date, '%Y-%m-%d') AS d,
+              UNIX_TIMESTAMP(created_at) AS saved_at
          FROM acct_expenses WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
     const r = rows[0];
     if (!r) return { type, id, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
@@ -75,10 +76,22 @@ export async function findPostedRecord(
      * and the accounts compared (expensePaymentProblem, and the shop spending rule).
      */
     const [pays] = await conn.execute<Row[]>(
-      `SELECT id, amount, status, cash_account_id, bank_account_id, funding_party_id, payment_source, payment_method
+      `SELECT id, amount, status, cash_account_id, bank_account_id, funding_party_id, payment_source, payment_method,
+              DATE_FORMAT(payment_date, '%Y-%m-%d') AS d, payment_reference, UNIX_TIMESTAMP(created_at) AS saved_at
          FROM acct_expense_payments WHERE expense_id = ? AND legal_business_id = ? ORDER BY id LOCK IN SHARE MODE`,
       [id, businessId]);
     const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    // Tracker 1.60 (review "original expense payment identity"): the payment linked as saved with the expense.
+    // undefined = 135 not run (cannot be known); null = no link (saved before the link existed, or unpaid).
+    let linkedPaymentId: number | null | undefined = undefined;
+    try {
+      const [ln] = await conn.execute<Row[]>(
+        `SELECT record_id FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ? AND record_type = 'EXPENSE_PAYMENT' LOCK IN SHARE MODE`,
+        [businessId, `${approvalKey(requestId)}-${PAYMENT_PART}`]);
+      linkedPaymentId = ln[0] ? Number(ln[0].record_id) : null;
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
+    }
     return {
       type, id, no: r.expense_no === null ? no : String(r.expense_no), businessId,
       amountPaise: decimalToPaise(String(r.amount)) ?? -1n, rows: 1, voidRows: String(r.status) === "VOID" ? 1 : 0,
@@ -90,7 +103,10 @@ export async function findPostedRecord(
         id: Number(x.id), amountPaise: decimalToPaise(String(x.amount)) ?? -1n, void: String(x.status) === "VOID",
         cash: num(x.cash_account_id), bank: num(x.bank_account_id), party: num(x.funding_party_id),
         source: String(x.payment_source ?? ""), method: String(x.payment_method ?? ""),
+        date: x.d === null ? null : String(x.d), reference: x.payment_reference === null ? null : String(x.payment_reference),
+        savedAt: num(x.saved_at),
       })),
+      linkedPaymentId, savedAt: num(r.saved_at),
     };
   }
 

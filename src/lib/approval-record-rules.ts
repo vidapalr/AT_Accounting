@@ -42,8 +42,19 @@ export type FoundRecord = {
   // columns of each non-void row.
   payments?: Payment[];
   accounts?: Array<Record<string, string>>;
+  // Added 15 Dec 2026 (tracker 1.60, review "original expense payment identity"): the payment row linked to the
+  // reference as the one saved with the expense (null: no link, an older save; undefined: not read), and when the
+  // expense was saved (seconds), to tell an older save's own payment from a later one.
+  linkedPaymentId?: number | null;
+  savedAt?: number | null;
 };
-export type Payment = { id: number; amountPaise: bigint; void: boolean; cash: number | null; bank: number | null; party: number | null; source: string; method: string };
+export type Payment = {
+  id: number; amountPaise: bigint; void: boolean; cash: number | null; bank: number | null; party: number | null;
+  source: string; method: string; date?: string | null; reference?: string | null; savedAt?: number | null;
+};
+
+/** An older save's payment counts as saved with the expense when made within this many seconds of it. */
+export const SAME_SAVE_SECONDS = 5;
 
 /** The supplier payment fields that name an exact account (form field → payment row column). Review D12-02. */
 export const SUPPLIER_ACCOUNT_FIELDS: Record<string, string> = {
@@ -174,21 +185,45 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (15 Dec 2026, tracker 1.60, review D12-01): an expense approved together with a payment made at the time
- * ("paid now"): that first payment must be there, not cancelled, for the approved amount, from the approved kind of
- * source and the exact account (BANK:<id> or CASH:<id>) and funding person. Payments recorded later (paying off the
- * rest) are allowed, but all payments together may not exceed the expense. An expense approved as unpaid is not
- * compared here. Pure.
+ * ("paid now"): that payment must be there, not cancelled, and match. Payments recorded later (paying off the rest)
+ * are allowed, but all payments together may not exceed the expense. An expense approved as unpaid is not compared.
+ *
+ * Change (15 Dec 2026, tracker 1.60, review "original expense payment identity"): which payment, and all of it.
+ * Before: the OLDEST payment was taken as the original, so if the original was gone a later instalment of the same
+ * amount stood in for it; and its method, payment date and reference were not compared (UPI approved, cheque saved
+ * passed). Now: the payment linked to the reference (<reference>-payment, saved in the same transaction) is the
+ * original; if it is gone the request is held, whatever else remains. For an older save with no link, the oldest
+ * payment counts only if it was saved together with the expense (within SAME_SAVE_SECONDS); if that cannot be told,
+ * the request is held to check by hand (never re-posted). The original must have the approved amount, method, payment
+ * date (separate from the expense date), reference (when one was typed), source, bank account or drawer and funding
+ * person. A detail an older approval does not carry is not compared. Pure.
  */
 export function expensePaymentProblem(payload: Record<string, string>, found: FoundRecord, ref: string): string | null {
   const pays = found.payments;
   const source = String(payload.initial_payment_source ?? "UNPAID");
   if (pays === undefined || source === "UNPAID" || source === "") return null;
-  const first = [...pays].sort((a, b) => a.id - b.id)[0];
-  if (!first) return `The payment approved with the expense${ref} is missing.`;
+  let first: Payment | undefined;
+  if (typeof found.linkedPaymentId === "number") {
+    first = pays.find((x) => x.id === found.linkedPaymentId);
+    if (!first) return `The payment saved with the expense${ref} is missing (a later payment does not count for it).`;
+  } else {
+    first = [...pays].sort((a, b) => a.id - b.id)[0];
+    if (!first) return `The payment approved with the expense${ref} is missing.`;
+    const t = first.savedAt, e = found.savedAt;
+    if (found.linkedPaymentId === null && (typeof t !== "number" || typeof e !== "number" || Math.abs(t - e) > SAME_SAVE_SECONDS)) {
+      return `Cannot tell which payment was saved with the expense${ref}; please check it by hand.`;
+    }
+  }
   if (first.void) return `The payment approved with the expense${ref} was cancelled.`;
   const want = decimalToPaise(String(payload.initial_paid_amount ?? "")) ?? -1n;
   if (first.amountPaise !== want) return `The payment saved with the expense${ref} is for a different amount than was approved.`;
   if (first.source !== source) return `The payment saved with the expense${ref} came from a different source of money than was approved.`;
+  const method = String(payload.initial_payment_method ?? "").trim();
+  if (method && first.method !== method) return `The payment saved with the expense${ref} was made a different way than was approved.`;
+  const date = String(payload.initial_payment_date ?? "").trim();
+  if (date && first.date !== undefined && first.date !== date) return `The payment saved with the expense${ref} has a different payment date than was approved.`;
+  const reference = String(payload.initial_payment_reference ?? "").trim();
+  if (reference && first.reference !== undefined && String(first.reference ?? "").trim() !== reference) return `The payment saved with the expense${ref} has a different payment reference than was approved.`;
   const acct = /^(BANK|CASH):([1-9]\d*)$/.exec(String(payload.initial_payment_account ?? ""));
   if (acct && (acct[1] === "BANK" ? first.bank : first.cash) !== Number(acct[2])) return `The payment saved with the expense${ref} used a different ${acct[1] === "BANK" ? "bank account" : "cash drawer"} than was approved.`;
   if (/^[1-9]\d*$/.test(String(payload.initial_funding_party_id ?? "").trim()) && first.party !== Number(payload.initial_funding_party_id)) return `The payment saved with the expense${ref} names a different funding person than was approved.`;

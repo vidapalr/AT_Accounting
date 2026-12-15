@@ -75,6 +75,8 @@ SELECT k.legal_business_id, k.op_key, k.record_type, k.record_id, k.record_no, '
     OR (k.record_type = 'SUPPLIER_PAYMENT' AND NOT EXISTS (SELECT 1 FROM acct_purchase_payments r WHERE BINARY r.batch_no = BINARY k.record_no AND r.legal_business_id = k.legal_business_id))
     OR (k.record_type = 'PURCHASE' AND NOT EXISTS (SELECT 1 FROM acct_purchase_headers r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
     OR (k.record_type = 'PURCHASE_ORDER' AND NOT EXISTS (SELECT 1 FROM acct_purchase_orders r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
+    -- Tracker 1.60 (15 Dec 2026): <reference>-payment links the payment saved with an approved expense.
+    OR (k.record_type = 'EXPENSE_PAYMENT' AND NOT EXISTS (SELECT 1 FROM acct_expense_payments r WHERE r.id = k.record_id AND r.legal_business_id = k.legal_business_id))
 UNION ALL
 SELECT legal_business_id, op_key, NULL, COUNT(*), NULL, 'reference used twice'
   FROM acct_operation_keys GROUP BY legal_business_id, op_key HAVING COUNT(*) > 1

@@ -4,7 +4,7 @@ import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 import { db } from "@/lib/db";
-import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
+import { claimOperation, linkOperationPart, opKeyOf, PAYMENT_PART, recordOperation } from "@/lib/operation-keys";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { businessDocCode, divisionDocCode } from "@/lib/doc-numbers";
 import { EXPENSE_CATEGORY_KEYS } from "@/lib/expense-categories";
@@ -179,6 +179,8 @@ export async function createExpenseCore(
   const conn = await db.getConnection();
   let outcome = "failed";
   let createdId = 0;
+  // Tracker 1.60: the payment row saved with the expense (linked to the reference below), or null when unpaid.
+  let initialPaymentId: number | null = null;
 
   try {
     await conn.beginTransaction();
@@ -461,6 +463,7 @@ export async function createExpenseCore(
             user.id,
           ]
         );
+        initialPaymentId = (paymentMade as { insertId: number }).insertId;
         // Notes counted when paid in cash (change in notes or sent back by UPI).
         if (cashId && cashNotes) {
           await saveCashHandover(conn, {
@@ -471,6 +474,14 @@ export async function createExpenseCore(
       }
 
       await recordOperation(conn, businessId, opKey, { type: "EXPENSE", id: createdId, link: `${PAGE}?result=created&id=${createdId}` });
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (15 Dec 2026, tracker 1.60, review "original expense payment identity"): the payment saved with the
+       * expense is linked to the same reference, in the same transaction. Before: nothing named it, so a check could
+       * only take the oldest payment, and a later instalment of the same amount could stand in for a missing one.
+       * Now: <reference>-payment names that payment row for good.
+       */
+      await linkOperationPart(conn, businessId, opKey, PAYMENT_PART, { type: "EXPENSE_PAYMENT", id: initialPaymentId }, user.id);
       await conn.commit();
       outcome = "created";
     } else {
@@ -488,10 +499,18 @@ export async function createExpenseCore(
     conn.release();
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (15 Dec 2026, tracker 1.60): refreshing the screens may fail without changing the outcome. Before: a
+   * failure there reported "could not save" for an expense that WAS saved and committed, inviting a second entry.
+   * Now: it is reported as saved; the screens refresh on the next visit.
+   */
   if (outcome === "created") {
-    revalidatePath(PAGE);
-    revalidatePath("/accounting/account-balances");
-    revalidatePath("/accounting/sales-purchase-report");
+    try {
+      revalidatePath(PAGE);
+      revalidatePath("/accounting/account-balances");
+      revalidatePath("/accounting/sales-purchase-report");
+    } catch (e) { console.warn("Expense screens not refreshed:", (e as Error).message); }
   }
 
   redirect(

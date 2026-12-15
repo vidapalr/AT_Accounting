@@ -172,6 +172,7 @@ test("3.2: the rollback data checks exist and only step 6 changes data, commente
   const sql = readFileSync(new URL("../scripts/release-rollback-checks.sql", import.meta.url), "utf8");
   assert.match(sql, /-- STEP 6 \(changes data\)/);
   // Tracker 1.60 (review D10-02): held and checked approvals are listed before and after an undo (reads only).
+  assert.match(sql, /k\.record_type = 'EXPENSE_PAYMENT' AND NOT EXISTS \(SELECT 1 FROM acct_expense_payments/, "a linked payment that is gone is listed");
   assert.match(sql, /-- STEP 9 \(reads only[^\n]*\n[\s\S]*WHERE r\.status IN \('NEEDS_CHECK', 'CHECKED'\)/);
   assert.match(sql, /Steps 1 to 5 only read\. Step 6 changes drafts\./);
   const live = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");

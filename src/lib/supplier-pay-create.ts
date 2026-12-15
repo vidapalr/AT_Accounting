@@ -309,7 +309,14 @@ export async function paySupplierCore(
   }
 
   if (outcome === "created") {
-    revalidatePath("/accounting/purchases");
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review "end-to-end supplier approval testing"): refreshing the purchases
+     * screen may fail without changing the outcome. Before: a failure there (for example when an approval is posted
+     * outside a page request) reported "could not save" for a payment that WAS saved and committed, inviting a second
+     * entry. Now: the payment is reported as saved; the screen refreshes on the next visit.
+     */
+    try { revalidatePath("/accounting/purchases"); } catch (e) { console.warn("Purchases screen not refreshed:", (e as Error).message); }
     redirect(`${BASE}/${batchNo}?result=created`);
   }
   back(outcome);

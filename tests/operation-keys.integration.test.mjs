@@ -829,3 +829,160 @@ test("D12-01: the cash actually paid is added up: full, less, more, split, split
     }
   }
 });
+
+// ---- Tracker 1.60 (review "original expense payment identity"), Author: Ravi Shanker Vidapalapati ----
+// A real expense approved as "paid now" (₹400 of ₹1,000 from the drawer), posted through the real expense step.
+async function paidExpenseWorld(tag) {
+  const w = await approvalWorld(tag);
+  const today = (await pool.query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS d"))[0][0].d;
+  const payload = {
+    __activeDivision: String(w.ids.division), allocation_level: "DIVISION", division_id: String(w.ids.division), branch_id: "",
+    expense_date: today, category: "RENT", description: `Paid rent ${tag}`, payee_name: "Landlord", amount: "1000", remarks: "",
+    mode: "CONFIRMED", initial_payment_source: "BUSINESS_CASH", initial_payment_date: today, initial_payment_method: "CASH",
+    initial_payment_account: `CASH:${w.ids.drawer}`, initial_paid_amount: "400", initial_payment_reference: "SLIP-7", cash_notes: "",
+  };
+  await pool.query("UPDATE acct_approval_requests SET kind = 'EXPENSE', amount = 100000, payload_json = ?, requested_role = 'ACCOUNTANT' WHERE id = ?", [JSON.stringify(payload), w.requestId]);
+  const expense = async () => (await pool.query("SELECT id, amount FROM acct_expenses WHERE legal_business_id = ? AND description = ?", [BIZ, `Paid rent ${tag}`]))[0];
+  const cleanup = async () => {
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    for (const e of await expense()) {
+      await pool.query("DELETE FROM acct_expense_payments WHERE expense_id = ?", [e.id]);
+      await pool.query("DELETE FROM acct_expenses WHERE id = ?", [e.id]);
+    }
+    await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key LIKE ?", [BIZ, `approval-${w.requestId}%`]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+    await w.cleanupWorld();
+  };
+  return { ...w, payload, expense, cleanup };
+}
+
+test("original payment: an expense approved as paid now is posted with a permanent link to its payment, and checked in full", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const cases = [
+    ["as approved", [], "APPROVED"],
+    ["later instalment of ₹600 added", ["COPY 600 RECORDED"], "APPROVED"],
+    ["cash approved, recorded as UPI", ["UPDATE acct_expense_payments SET payment_method = 'UPI' WHERE id = ?"], "NEEDS_CHECK", /made a different way/],
+    ["payment date changed", ["UPDATE acct_expense_payments SET payment_date = payment_date - INTERVAL 1 DAY WHERE id = ?"], "NEEDS_CHECK", /different payment date/],
+    ["reference changed", ["UPDATE acct_expense_payments SET payment_reference = 'SLIP-8' WHERE id = ?"], "NEEDS_CHECK", /different payment reference/],
+    ["original gone, a later ₹400 remains", ["COPY 400 RECORDED", "DELETE FROM acct_expense_payments WHERE id = ?"], "NEEDS_CHECK", /missing \(a later payment/],
+  ];
+  let tag = 50;
+  for (const [name, changes, want, reason] of cases) {
+    const w = await paidExpenseWorld(tag++);
+    try {
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      const first = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1);
+      assert.equal(first.status, "APPROVED", `${name}: first post: ${first.note}`);
+      const [e] = await w.expense();
+      const [[link]] = await pool.query("SELECT record_type, record_id FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]);
+      const [[orig]] = await pool.query("SELECT id FROM acct_expense_payments WHERE expense_id = ? ORDER BY id LIMIT 1", [e.id]);
+      assert.deepEqual([link.record_type, Number(link.record_id)], ["EXPENSE_PAYMENT", Number(orig.id)], `${name}: the payment is linked`);
+      for (const c of changes) {
+        if (c.startsWith("COPY")) {
+          const [, amount, status] = c.split(" ");
+          await pool.query(
+            `INSERT INTO acct_expense_payments (legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,
+               bank_account_id, cash_account_id, funding_party_id, amount, payment_reference, remarks, status, created_by)
+             SELECT legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,
+               bank_account_id, cash_account_id, funding_party_id, ?, payment_reference, 'later part', ?, created_by
+               FROM acct_expense_payments WHERE id = ?`, [amount, status, orig.id]);
+        } else await pool.query(c, [orig.id]);
+      }
+      const count = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_expense_payments WHERE expense_id = ?", [e.id]))[0][0].n);
+      const before = await count();
+      await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, want, `${name}: ${again.note}`);
+      if (reason) assert.match(again.note, reason, name);
+      assert.equal((await w.expense()).length, 1, `${name}: no second expense`);
+      assert.equal(await count(), before, `${name}: no payment added`);
+    } finally { await w.cleanup(); }
+  }
+});
+
+test("original payment: an older save with no link counts only if its payment was saved with it; otherwise held", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  for (const [later, want] of [[false, "APPROVED"], [true, "NEEDS_CHECK"]]) {
+    const w = await paidExpenseWorld(later ? 61 : 60);
+    try {
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      assert.equal((await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1)).status, "APPROVED");
+      await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]); // as saved before the link
+      const [e] = await w.expense();
+      if (later) await pool.query("UPDATE acct_expense_payments SET created_at = created_at + INTERVAL 1 HOUR WHERE expense_id = ?", [e.id]);
+      await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, want, again.note);
+      if (later) assert.match(again.note, /Cannot tell which payment/);
+    } finally { await w.cleanup(); }
+  }
+});
+
+// ---- Tracker 1.60 (review "end-to-end supplier approval testing"), Author: Ravi Shanker Vidapalapati ----
+// A real supplier with a ₹500 bill; an approved ₹300 payment from the drawer, posted through the real payment step.
+test("supplier approval end to end: posted through the real step and approved; a changed drawer, supplier, bill or second batch is held", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const cases = [
+    ["as approved", null, "APPROVED"],
+    ["drawer changed on the rows", "UPDATE acct_purchase_payments SET source_cash_account_id = 4242 WHERE batch_no = ?", "NEEDS_CHECK", /different cash drawer/],
+    ["bill moved to another supplier", "UPDATE acct_purchase_headers h JOIN acct_purchase_payments p ON p.purchase_id = h.id SET h.supplier_id = 4243 WHERE p.batch_no = ?", "NEEDS_CHECK", /different supplier/],
+    ["one row cancelled", "UPDATE acct_purchase_payments SET status = 'VOID' WHERE batch_no = ?", "NEEDS_CHECK", /cancelled \(void\)/],
+    ["method changed", "UPDATE acct_purchase_payments SET payment_method = 'UPI' WHERE batch_no = ?", "NEEDS_CHECK", /different way/],
+  ];
+  let tag = 70;
+  for (const [name, change, want, reason] of cases) {
+    const w = await approvalWorld(tag);
+    const supplier = 914000 + tag;
+    const bill = 915000 + tag;
+    tag++;
+    try {
+      const today = (await pool.query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS d"))[0][0].d;
+      await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+      await pool.query("INSERT INTO acct_suppliers (id, legal_business_id, supplier_code, supplier_name, created_by) VALUES (?, ?, ?, 'Supplier A', 1)", [supplier, BIZ, `SA${supplier}`]);
+      await pool.query(`INSERT INTO acct_purchase_headers (id, legal_business_id, division_id, purchase_no, supplier_id, invoice_date, receiving_location_id, status, created_by)
+        VALUES (?, ?, ?, ?, ?, CURDATE(), 1, 'POSTED', 1)`, [bill, BIZ, w.ids.division, `PB${bill}`, supplier]);
+      await pool.query(`INSERT INTO acct_purchase_lines (legal_business_id, division_id, purchase_id, line_no, variant_id, quantity, unit_cost, line_amount)
+        VALUES (?, ?, ?, 1, 1, 1, 500, 500)`, [BIZ, w.ids.division, bill]);
+      await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+      const payload = {
+        __activeDivision: String(w.ids.division), supplier_id: String(supplier), payment_date: today, amount: "300",
+        payment_method: "CASH", payment_source: "BUSINESS_CASH", source_bank_account_id: "", source_cash_account_id: String(w.ids.drawer),
+        funding_party_id: "", funding_agreement_id: "", payer_name: "", owner_account_id: "", payment_reference: "", evidence_reference: "", remarks: "",
+      };
+      await pool.query("UPDATE acct_approval_requests SET kind = 'SUPPLIER_PAYMENT', amount = 30000, payload_json = ?, requested_role = 'ACCOUNTANT' WHERE id = ?", [JSON.stringify(payload), w.requestId]);
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      const first = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1);
+      assert.equal(first.status, "APPROVED", `${name}: first post: ${first.note}`);
+      const [[k]] = await pool.query("SELECT record_no FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
+      const batch = k.record_no;
+      const rows = async () => (await pool.query("SELECT amount, status FROM acct_purchase_payments WHERE legal_business_id = ? AND batch_no = ?", [BIZ, batch]))[0];
+      assert.deepEqual((await rows()).map((r) => Number(r.amount)), [300], `${name}: one ₹300 payment against the bill`);
+      if (change) {
+        await pool.query("SET FOREIGN_KEY_CHECKS = 0"); // a data correction made by hand, as review D12 describes
+        await pool.query(change, [batch]);
+        await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+      }
+      await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, want, `${name}: ${again.note}`);
+      if (reason) assert.match(again.note, reason, name);
+      assert.equal((await rows()).length, 1, `${name}: no second payment`);
+      const batches = (await pool.query("SELECT COUNT(DISTINCT batch_no) AS n FROM acct_purchase_payments WHERE legal_business_id = ? AND purchase_id = ?", [BIZ, bill]))[0][0].n;
+      assert.equal(Number(batches), 1, `${name}: no second batch`);
+    } finally {
+      await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+      await pool.query("DELETE FROM acct_cash_handovers WHERE legal_business_id = ? AND source = 'SUPPLIER_PAYMENT' AND cash_account_id = ?", [BIZ, w.ids.drawer]).catch(() => {});
+      await pool.query("DELETE FROM acct_purchase_payments WHERE legal_business_id = ? AND purchase_id = ?", [BIZ, bill]);
+      await pool.query("DELETE FROM acct_purchase_lines WHERE purchase_id = ?", [bill]);
+      await pool.query("DELETE FROM acct_purchase_headers WHERE id = ?", [bill]);
+      await pool.query("DELETE FROM acct_suppliers WHERE id = ?", [supplier]);
+      await pool.query("DELETE FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'SUPPLIER' AND subject_id = ?", [BIZ, supplier]);
+      await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
+      await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+      await w.cleanupWorld();
+    }
+  }
+});
