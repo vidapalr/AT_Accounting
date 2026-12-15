@@ -20,7 +20,10 @@ run a file.
 
 1. Paste **scripts/verify-migrations.sql** in phpMyAdmin (SQL tab) on the LIVE database. It only reads. It lists each
    file from 041 as Present, Partly present, Missing, or Data only.
-2. In LIVE_DATABASE.md: Present (with no "check by hand") → **Verified** (write the date and "live check").
+   Tick **Show all** above the results first (phpMyAdmin shows 25 rows at a time), then copy every row.
+2. Save the whole result as a new dated file in `docs/live-checks/` (copy the latest one; leave out the database name,
+   server and web addresses). In LIVE_DATABASE.md: Present (with no "check by hand") → **Verified** (result "Present
+   (live check <date>)", check after = the link to that file).
    Missing → **Pending**. "Partly present or different" or "check by hand" → stop and read the file with the developer;
    do not run it until decided.
 3. Run only **Pending** files, in number order. For a Pending file whose undo note says "Read the file" (it changes
@@ -67,15 +70,26 @@ git log -3 --format="%h %p  %s"
 ```
    The release record names its merge commit(s) and the previous verified commit. Each merge to undo must show two
    parents. If what you see does not match the record, stop and ask.
-3. Undo each merge of the release, newest first, then put the records back:
+3. Write down the commit at the top of `git log` now (call it BEFORE: it holds the newest records, including anything
+   written after the merge). Undo each merge of the release, newest first, without committing, then take the records
+   from BEFORE:
 ```
-git revert --no-edit -m 1 <newest merge>
-git revert --no-edit -m 1 <older merge, if the release had two>
-git checkout <newest merge> -- docs/releases docs/LIVE_DATABASE.md
-git commit -m "Keep release records after undo"
+git revert --no-commit -m 1 <newest merge>
+git revert --no-commit -m 1 <older merge, if the release had two>
+git checkout BEFORE -- docs/releases docs/LIVE_DATABASE.md docs/live-checks
+git diff --name-only --diff-filter=U
+```
+   The last command must print nothing. A clash in docs/LIVE_DATABASE.md is normal (records were added after the
+   merge) and the checkout above settles it with the newest copy. Any other file listed: `git revert --abort` and stop.
+```
+git commit -m "Undo release <date>, keep the latest records"
 git push origin main
 git checkout feat/ledger-dry-run
 ```
+<!-- Author: Ravi Shanker Vidapalapati. Change (15 Dec 2026, tracker 1.60, review 09 D9-03): records are taken from the
+commit before the undo, not from the merge. Before: "git checkout <newest merge> -- ..." threw away evidence written
+after the merge (2fae375's live results) and the revert stopped on the clash in LIVE_DATABASE.md. Not
+docs/MIGRATIONS.md: it must match the restored code. -->
 4. Check: `git diff --stat <previous verified commit> main -- . ":!docs"` shows nothing (the code is back exactly),
    and the restored version's own checks pass (the GitHub check runs them on the push to main; wait for it to be green).
    Then step 6 of the data checks (compare counts and totals).

@@ -343,7 +343,7 @@ test("live check: everything present on a database built from the files; a non-u
     await pool.query("ALTER TABLE acct_operation_keys ADD INDEX tmp_test_business (legal_business_id)");
     await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD INDEX uq_operation_key (legal_business_id, op_key)");
     try {
-      assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a non-unique key must not pass");
+      assert.equal((await run())["135_operation_keys.sql"], "Partly present or different", "a non-unique key must not pass");
       await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (op_key, legal_business_id)");
       assert.notEqual((await run())["135_operation_keys.sql"], "Present", "a unique key on the columns in another order must not pass");
       await pool.query("ALTER TABLE acct_operation_keys DROP INDEX uq_operation_key, ADD UNIQUE KEY uq_operation_key (legal_business_id, op_key, created_by)");
@@ -355,8 +355,12 @@ test("live check: everything present on a database built from the files; a non-u
   }
   await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT NULL DEFAULT NULL");
   try {
-    assert.notEqual((await run())["136_approval_post_attempt.sql"], "Present", "a signed, nullable column with no default must not pass");
+    // Tracker 1.60 (review 09 P1): there but different is "Partly present or different", never "Missing".
+    assert.equal((await run())["136_approval_post_attempt.sql"], "Partly present or different", "a signed, nullable column with no default must not pass, and is not Missing");
+    await pool.query("ALTER TABLE acct_approval_requests DROP COLUMN post_attempt");
+    assert.equal((await run())["136_approval_post_attempt.sql"], "Missing", "not there at all is Missing");
   } finally {
+    await pool.query("ALTER TABLE acct_approval_requests ADD COLUMN IF NOT EXISTS post_attempt INT UNSIGNED NOT NULL DEFAULT 0");
     await pool.query("ALTER TABLE acct_approval_requests MODIFY post_attempt INT UNSIGNED NOT NULL DEFAULT 0");
   }
   assert.equal((await run())["135_operation_keys.sql"], "Present");

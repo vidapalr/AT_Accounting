@@ -659,6 +659,16 @@ Owner asked to make the public front (accounting.abhiraminc.com home, and the sh
 - Bank reconciliation (01): only a missing table means "not set up"; `finishProblem()` in `src/lib/bank-reconcile.ts` refuses "Save as matched" when the entries could not be read, or when nothing is ticked while the books hold money (typing 0 for a blank statement no longer matches). The screen shows "Nothing ticked" and keeps the button off.
 - Tests: `db-errors.test.mjs` (fallback only for migration errors, and a guard that the money readers have no blanket `catch`), `bank-reconcile.test.mjs` (finishProblem).
 
+## Review 09 corrections (15 Dec 2026; no new migration; tracker 1.60)
+
+Author: Ravi Shanker Vidapalapati.
+- D9-01: before "Approved and posted", the record is read back (`src/lib/approval-record-check.ts`, rule in `approval-record-rules.ts`): it must exist, be the right kind, be in the request's company, not be void and add up to the approved amount. Otherwise the request is NEEDS_CHECK ("Needs checking", with the reason): no "Post it now", nothing paid twice; only the owner closes it with a note (CHECKED). Statuses are VARCHAR(20), so no migration.
+- P1: a replaced posting reads the latest status on the connection it holds (one connection per posting).
+- D9-02: live check results are saved as dated files in `docs/live-checks/` (no database or server names); `LIVE_DATABASE.md` rows link to them. The generator keeps notes written below the table, lists the evidence files, and stops without writing if any row or note would be lost (tests, including the 14 Dec paste from 2fae375).
+- P1: the live check says Missing only when nothing exists in any form; something there but different is "Partly present or different" (new column exists_any).
+- D9-03: release record (d) corrected (merge d072618 with parents 4206eeb and f56c955; 2fae375 after it). Undo takes the records from the commit on top before the undo, not from the merge, and must end with nothing in conflict; rehearsed on the real merge (code back to 4206eeb, evidence kept, restored tests 622 passing).
+- P2: an approvals page emptied by others links to the last page; the rollback test names step 6; a two-company test with active access in both.
+
 ## Review D4 corrections, part 5 (14 Dec 2026; no new migration; tracker 1.59)
 
 Author: Ravi Shanker Vidapalapati.

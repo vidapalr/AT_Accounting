@@ -16,3 +16,8 @@ fill "Previous verified application", "Release merge on main" with its two paren
 reviewed revision" from `git log -3 --format="%h %p  %s"` on main, and say how to undo that merge alone and together
 with the merges before it. Keep the evidence (exports, screenshots) outside the code as well, because undoing a release
 also takes its records out of the code until they are put back.
+
+**Undo keeps the newest records** (15 Dec 2026, tracker 1.60, review 09 D9-03, Ravi Shanker Vidapalapati): records can
+be added on main after a merge (for example live check results). The undo takes `docs/releases`, `docs/LIVE_DATABASE.md`
+and `docs/live-checks` from the commit that was on top before the undo, not from the merge, and must end with nothing
+in conflict. Rehearse it on the real merge after going live, and write the commits made after the merge in section 1.

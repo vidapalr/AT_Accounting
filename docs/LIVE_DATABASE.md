@@ -1,22 +1,25 @@
 # Live database record
 
-Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5). What has been run on the LIVE
-database, file by file. Kept by hand; `node scripts/migration-register.mjs` only adds rows for new files and never
-removes one. A file stays here after a code rollback (its table stays in the database). The app's own list is
-[MIGRATIONS.md](MIGRATIONS.md).
+Author: Ravi Shanker Vidapalapati. Created 14 Dec 2026 (tracker 1.59 part 5); 15 Dec 2026 (tracker 1.60): evidence
+files and notes are kept. What has been run on the LIVE database, file by file. Kept by hand;
+`node scripts/migration-register.mjs` only adds rows for new files and never removes a row, a note or an evidence
+link (it stops without writing if it would). A file stays here after a code rollback (its table stays in the
+database). The app's own list is [MIGRATIONS.md](MIGRATIONS.md).
 
 | Status | Meaning |
 |---|---|
 | Included in base | Part of `db/base_schema_2026-10-28.sql` (001 to 040): a new database has it. |
 | Verified | `scripts/verify-migrations.sql` said Present (with no "check by hand"), or a person checked the data or structure by hand and wrote what in "check after". |
 | Pending | Confirmed missing on live and needed: run it. |
-| Unknown | No evidence yet. **Do not run it just because the date is blank.** Run the live check first. |
+| Unknown | No evidence yet, or a "check by hand" is still open. **Do not run it just because the date is blank.** Run the live check first. |
 | Failed | Run on live and gave an error: see the result column. |
 | Superseded | Not needed any more (the file says so); running it does nothing harmful. |
 
-How: paste `scripts/verify-migrations.sql` on live (it only reads). Present → Verified; Missing → Pending; "Partly
-present or different" or "check by hand" → read the file with the developer first. Run only Pending files, in number
-order; take a backup first for a file that changes data. Then fill the columns and run the check again.
+How: paste `scripts/verify-migrations.sql` on live (it only reads) and tick **Show all** so all rows are shown.
+Save the whole result as a new dated file in [live-checks/](live-checks/) (copy the latest one; leave out the
+database name, server and web addresses). Then update the rows here: Present → Verified; Missing → Pending;
+"Partly present or different" or "check by hand" → read the file with the developer first. Run only Pending files,
+in number order; take a backup first for a file that changes data. Then run the check again and save that too.
 
 Required now: **135_operation_keys.sql** (the check must say Present: the table and a UNIQUE key on exactly
 legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_attempt INT UNSIGNED NOT NULL DEFAULT 0).
@@ -88,31 +91,31 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 063 | 063_rewards.sql | Unknown |  |  |  |  |
 | 064 | 064_offer_branches.sql | Unknown |  |  |  |  |
 | 065 | 065_two_step_login.sql | Unknown |  |  |  |  |
-| 066 | 066_bill_terms.sql | Unknown |  |  |  |  |
-| 067 | 067_customer_notes.sql | Unknown |  |  |  |  |
-| 068 | 068_leads.sql | Unknown |  |  |  |  |
-| 069 | 069_deals.sql | Unknown |  |  |  |  |
-| 070 | 070_lots.sql | Unknown |  |  |  |  |
-| 071 | 071_serials.sql | Unknown |  |  |  |  |
-| 072 | 072_cash_note_log.sql | Unknown |  |  |  |  |
-| 073 | 073_reel_tracks.sql | Unknown |  |  |  |  |
-| 074 | 074_wa_broadcasts.sql | Unknown |  |  |  |  |
-| 075 | 075_supplier_payment_batches.sql | Unknown |  |  |  |  |
-| 076 | 076_owner_accounts_cash_destinations.sql | Unknown |  |  |  |  |
-| 077 | 077_wa_status_log.sql | Unknown |  |  |  |  |
-| 078 | 078_follow_ups.sql | Unknown |  |  |  |  |
-| 079 | 079_service_tickets.sql | Unknown |  |  |  |  |
-| 080 | 080_budgets.sql | Unknown |  |  |  |  |
-| 081 | 081_approval_requests.sql | Unknown |  |  |  |  |
-| 082 | 082_customer_credit.sql | Unknown |  |  |  |  |
-| 083 | 083_business_hosts_and_brand.sql | Unknown |  |  |  |  |
-| 084 | 084_letter_templates.sql | Unknown |  |  |  |  |
-| 085 | 085_account_map.sql | Unknown |  |  |  |  |
-| 086 | 086_business_payment_account.sql | Unknown |  |  |  |  |
-| 087 | 087_document_number_codes.sql | Unknown |  |  |  |  |
-| 088 | 088_payroll.sql | Unknown |  |  |  |  |
-| 089 | 089_tax_and_year_end.sql | Unknown |  |  |  |  |
-| 090 | 090_gst.sql | Unknown |  |  |  |  |
+| 066 | 066_bill_terms.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 067 | 067_customer_notes.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 068 | 068_leads.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 069 | 069_deals.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 070 | 070_lots.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 071 | 071_serials.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 072 | 072_cash_note_log.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 073 | 073_reel_tracks.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 074 | 074_wa_broadcasts.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 075 | 075_supplier_payment_batches.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 076 | 076_owner_accounts_cash_destinations.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 077 | 077_wa_status_log.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 078 | 078_follow_ups.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 079 | 079_service_tickets.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 080 | 080_budgets.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 081 | 081_approval_requests.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 082 | 082_customer_credit.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 083 | 083_business_hosts_and_brand.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 084 | 084_letter_templates.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 085 | 085_account_map.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 086 | 086_business_payment_account.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 087 | 087_document_number_codes.sql | Unknown |  |  | data change: check by hand (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 088 | 088_payroll.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 089 | 089_tax_and_year_end.sql | Verified |  |  | Present (live check 14 Dec 2026) | [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
+| 090 | 090_gst.sql | Unknown |  |  | Present (data change: check by hand) (live check 14 Dec 2026) | Data change still to check by hand; see [live-checks/2026-12-14-partial.md](live-checks/2026-12-14-partial.md) |
 | 091 | 091_staff_attendance_statutory.sql | Unknown |  |  |  |  |
 | 092 | 092_hourly_workers.sql | Unknown |  |  |  |  |
 | 093 | 093_staff_folder_and_papers.sql | Unknown |  |  |  |  |
@@ -160,45 +163,12 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 135 | 135_operation_keys.sql | Unknown |  |  |  |  |
 | 136 | 136_approval_post_attempt.sql | Unknown |  |  |  |  |
 
-127.0.0.1:3306/u629163322_abhiram_cms/		https://auth-db1555.hstgr.io/index.php?route=/database/sql&db=u629163322_abhiram_cms
+## Evidence (live checks)
 
-   Showing rows 25 - 49 (96 total, Query took 0.2367 seconds.) [file: 066_BILL_TERMS.SQL... - 090_GST.SQL...]
+- [2026-12-14-partial](live-checks/2026-12-14-partial.md)
 
+## Notes kept as written
 
--- Author: Ravi Shanker Vidapalapati
--- Created (14 Dec 2026, tracker 1.59 part 4, review 3.2) by scripts/migration-register.mjs. Do not edit by hand.
--- What it does: READS ONLY. For each database file from 041 it counts how many of the tables, columns and keys the
--- file creates exist on THIS database exactly as the file makes them (a unique key must be unique with exactly its
--- columns; a column must have its type, unsigned, NOT NULL and number default), and says Present, Missing or
--- Partly present or different. "check by hand" means part of the file (a data change, or a structure change it
--- cannot look for) needs a person: such a file is not Verified by this script alone. Paste it whole in phpMyAdmin
--- (SQL tab) on the LIVE database and copy the results into docs/LIVE_DATABASE.md. It changes nothing.
+_Kept by the generator exactly as written below the table. Move pasted results into a dated live-checks file._
 
-SELECT '041_shop_email_verification.sql' AS file, 3 AS expected, (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acc[...]
-
-file   	expected	found	result	
-066_bill_terms.sql	2	2	Present (data change: check by hand)	
-067_customer_notes.sql	1	1	Present	
-068_leads.sql	1	1	Present	
-069_deals.sql	1	1	Present	
-070_lots.sql	4	4	Present	
-071_serials.sql	3	3	Present	
-072_cash_note_log.sql	1	1	Present	
-073_reel_tracks.sql	1	1	Present	
-074_wa_broadcasts.sql	5	5	Present (data change: check by hand)	
-075_supplier_payment_batches.sql	2	2	Present	
-076_owner_accounts_cash_destinations.sql	8	8	Present	
-077_wa_status_log.sql	1	1	Present	
-078_follow_ups.sql	4	4	Present	
-079_service_tickets.sql	3	3	Present	
-080_budgets.sql	2	2	Present	
-081_approval_requests.sql	1	1	Present	
-082_customer_credit.sql	2	2	Present	
-083_business_hosts_and_brand.sql	1	1	Present (data change: check by hand)	
-084_letter_templates.sql	1	1	Present	
-085_account_map.sql	1	1	Present	
-086_business_payment_account.sql	1	1	Present (data change: check by hand)	
-087_document_number_codes.sql	0	0	data change: check by hand	
-088_payroll.sql	16	16	Present (data change: check by hand)	
-089_tax_and_year_end.sql	8	8	Present	
-090_gst.sql	27	27	Present (data change: check by hand)	
+None.
