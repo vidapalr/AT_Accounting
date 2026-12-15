@@ -17,7 +17,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { isMissingTable } from "@/lib/db-errors";
 import { approvalKey } from "@/lib/operation-keys";
-import { decimalToPaise, RECORD_TYPE, type FoundRecord } from "@/lib/approval-record-rules";
+import { decimalToPaise, RECORD_TYPE, SUPPLIER_ACCOUNT_FIELDS, type FoundRecord } from "@/lib/approval-record-rules";
 
 export { recordProblem } from "@/lib/approval-record-rules";
 
@@ -68,10 +68,17 @@ export async function findPostedRecord(
          FROM acct_expenses WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
     const r = rows[0];
     if (!r) return { type, id, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
-    // Tracker 1.60 (review D10 follow-up): the cash drawers the expense was paid from (payments not voided).
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review D12-01): every payment row of the expense is read, with its amount,
+     * status and accounts. Before: only the cash drawer of the payments not cancelled. Now: the amounts are added up
+     * and the accounts compared (expensePaymentProblem, and the shop spending rule).
+     */
     const [pays] = await conn.execute<Row[]>(
-      `SELECT cash_account_id FROM acct_expense_payments WHERE expense_id = ? AND legal_business_id = ? AND status <> 'VOID' LOCK IN SHARE MODE`,
+      `SELECT id, amount, status, cash_account_id, bank_account_id, funding_party_id, payment_source, payment_method
+         FROM acct_expense_payments WHERE expense_id = ? AND legal_business_id = ? ORDER BY id LOCK IN SHARE MODE`,
       [id, businessId]);
+    const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
     return {
       type, id, no: r.expense_no === null ? no : String(r.expense_no), businessId,
       amountPaise: decimalToPaise(String(r.amount)) ?? -1n, rows: 1, voidRows: String(r.status) === "VOID" ? 1 : 0,
@@ -79,14 +86,19 @@ export async function findPostedRecord(
       description: r.description === null ? null : String(r.description),
       payee: r.payee_name === null ? null : String(r.payee_name),
       date: r.d === null ? null : String(r.d),
-      cashAccountIds: pays.map((x) => (x.cash_account_id === null ? -1 : Number(x.cash_account_id))),
+      payments: pays.map((x) => ({
+        id: Number(x.id), amountPaise: decimalToPaise(String(x.amount)) ?? -1n, void: String(x.status) === "VOID",
+        cash: num(x.cash_account_id), bank: num(x.bank_account_id), party: num(x.funding_party_id),
+        source: String(x.payment_source ?? ""), method: String(x.payment_method ?? ""),
+      })),
     };
   }
 
   if (type === "SUPPLIER_PAYMENT") {
     if (!no) return null;
     const [rows] = await conn.execute<Row[]>(
-      `SELECT p.purchase_id, p.amount, p.status, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.supplier_id, p.payment_method, p.payment_source
+      `SELECT p.purchase_id, p.amount, p.status, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.supplier_id, p.payment_method, p.payment_source,
+              p.source_bank_account_id, p.source_cash_account_id, p.funding_party_id, p.funding_agreement_id, p.owner_account_id
          FROM acct_purchase_payments p
          LEFT JOIN acct_purchase_headers h ON h.id = p.purchase_id AND h.legal_business_id = p.legal_business_id
         WHERE p.legal_business_id = ? AND BINARY p.batch_no = BINARY ? LOCK IN SHARE MODE`, [businessId, no]);
@@ -108,6 +120,9 @@ export async function findPostedRecord(
       dates: [...new Set(rows.map((r) => String(r.d)))],
       methods: [...new Set(rows.map((r) => String(r.payment_method)))],
       sources: [...new Set(rows.map((r) => String(r.payment_source)))],
+      // Tracker 1.60 (review D12-02): the exact accounts of every row not cancelled, as text ("" when empty).
+      accounts: rows.filter((r) => String(r.status) !== "VOID").map((r) => Object.fromEntries(
+        Object.keys(SUPPLIER_ACCOUNT_FIELDS).map((f) => [f, r[f] === null || r[f] === undefined ? "" : String(r[f])]))),
     };
   }
   // Any other type (for example an APPROVAL_REQUEST or PURCHASE reference) is reported as the wrong kind.

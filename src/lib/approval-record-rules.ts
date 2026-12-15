@@ -32,12 +32,26 @@ export type FoundRecord = {
   supplierIds?: number[];
   parts?: Record<string, bigint>;
   dates?: string[];
-  // Added 15 Dec 2026 (tracker 1.60, review D10 follow-up): expense date and the cash drawers its payments came from;
-  // supplier payment methods and sources of money.
+  // Added 15 Dec 2026 (tracker 1.60, review D10 follow-up): expense date; supplier payment methods and sources of
+  // money. (The cash drawers of an expense's payments are in payments, since review D12.)
   date?: string | null;
-  cashAccountIds?: number[];
   methods?: string[];
   sources?: string[];
+  // Added 15 Dec 2026 (tracker 1.60, review D12): every payment row of the record, so amounts and the exact accounts
+  // can be compared. Expense: its payment rows (oldest first, void included, marked). Supplier payment: the account
+  // columns of each non-void row.
+  payments?: Payment[];
+  accounts?: Array<Record<string, string>>;
+};
+export type Payment = { id: number; amountPaise: bigint; void: boolean; cash: number | null; bank: number | null; party: number | null; source: string; method: string };
+
+/** The supplier payment fields that name an exact account (form field → payment row column). Review D12-02. */
+export const SUPPLIER_ACCOUNT_FIELDS: Record<string, string> = {
+  source_bank_account_id: "bank account",
+  source_cash_account_id: "cash drawer",
+  funding_party_id: "funding person",
+  funding_agreement_id: "funding agreement",
+  owner_account_id: "owner account",
 };
 
 export const RECORD_TYPE: Record<string, string> = { EXPENSE: "EXPENSE", SHOP_SPENDING: "EXPENSE", SUPPLIER_PAYMENT: "SUPPLIER_PAYMENT" };
@@ -85,6 +99,21 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     if (payload.payment_date && (found.dates ?? []).some((d) => d !== payload.payment_date)) return `The saved payment${ref} has a different date than was approved.`;
     if (payload.payment_method && (found.methods ?? []).some((m) => m !== payload.payment_method)) return `The saved payment${ref} was made a different way than was approved.`;
     if (payload.payment_source && (found.sources ?? []).some((m) => m !== payload.payment_source)) return `The saved payment${ref} came from a different source of money than was approved.`;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review D12-02): the exact accounts are compared. Before: only the kind of
+     * source (business bank, cash, investor, owner) and the method, so HDFC approved but SBI used was accepted. Now:
+     * every account the approval names (bank account, cash drawer, funding person, agreement, owner account) must be
+     * the one on every saved row; one the approval left empty must be empty on the rows too. A field the approval
+     * does not carry at all (older requests) is not compared.
+     */
+    for (const [field, word] of Object.entries(SUPPLIER_ACCOUNT_FIELDS)) {
+      if (!(field in payload) || found.accounts === undefined) continue;
+      // Read the way the payment form reads it (id()): a positive whole number, anything else counts as empty.
+      const raw = String(payload[field] ?? "").trim();
+      const want = /^[1-9]\d*$/.test(raw) ? String(Number(raw)) : "";
+      if (found.accounts.some((a) => (a[field] ?? "") !== want)) return `The saved payment${ref} used a different ${word} than was approved.`;
+    }
     const typed = Object.entries(payload).filter(([k, v]) => k.startsWith("part_") && String(v).trim() !== "");
     if (typed.length > 0) {
       const want: Record<string, bigint> = {};
@@ -100,7 +129,7 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     if (!same(found.payee, payload.payee_name)) return `The saved expense${ref} is to a different payee than was approved.`;
     if (!same(found.description, String(payload.description ?? "").slice(0, 500))) return `The saved expense${ref} has a different description than was approved.`;
     if (payload.expense_date && found.date !== undefined && found.date !== payload.expense_date) return `The saved expense${ref} has a different date than was approved.`;
-    return null;
+    return expensePaymentProblem(payload, found, ref);
   }
   if (kind === "SHOP_SPENDING") {
     const k = SPENDING_KINDS[String(payload.kind ?? "")];
@@ -122,10 +151,48 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     const tagLength = desc.length - at;
     const approved = String(payload.note ?? "");
     if (savedNote !== approved.slice(0, Math.max(0, 200 - tagLength))) return `The saved expense${ref} has a different description than was approved.`;
-    const drawer = Number(payload.drawer);
-    const cash = found.cashAccountIds;
-    if (cash !== undefined && (cash.length === 0 || cash.some((c) => c !== drawer))) return `The saved expense${ref} was not paid from the approved cash drawer.`;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review D12-01): the money actually paid is added up. Before: only the drawer
+     * of each payment was compared, so ₹100 (or ₹500) paid against an approved ₹250 passed when the expense header
+     * said ₹250. Now: the payments not cancelled must add up to exactly the approved amount (paise), and every one of
+     * them must come from the approved drawer. Shop spending is always paid in full at once, so any other total is held.
+     */
+    const pays = found.payments;
+    if (pays !== undefined) {
+      const live = pays.filter((x) => !x.void);
+      const drawer = Number(payload.drawer);
+      if (live.length === 0 || live.some((x) => x.cash !== drawer)) return `The saved expense${ref} was not paid from the approved cash drawer.`;
+      const paid = live.reduce((t, x) => t + x.amountPaise, 0n);
+      if (paid !== found.amountPaise) return `The cash paid for the saved expense${ref} (${paid < found.amountPaise ? "less" : "more"}) does not match the approved amount.`;
+    }
     return null;
   }
+  return null;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review D12-01): an expense approved together with a payment made at the time
+ * ("paid now"): that first payment must be there, not cancelled, for the approved amount, from the approved kind of
+ * source and the exact account (BANK:<id> or CASH:<id>) and funding person. Payments recorded later (paying off the
+ * rest) are allowed, but all payments together may not exceed the expense. An expense approved as unpaid is not
+ * compared here. Pure.
+ */
+export function expensePaymentProblem(payload: Record<string, string>, found: FoundRecord, ref: string): string | null {
+  const pays = found.payments;
+  const source = String(payload.initial_payment_source ?? "UNPAID");
+  if (pays === undefined || source === "UNPAID" || source === "") return null;
+  const first = [...pays].sort((a, b) => a.id - b.id)[0];
+  if (!first) return `The payment approved with the expense${ref} is missing.`;
+  if (first.void) return `The payment approved with the expense${ref} was cancelled.`;
+  const want = decimalToPaise(String(payload.initial_paid_amount ?? "")) ?? -1n;
+  if (first.amountPaise !== want) return `The payment saved with the expense${ref} is for a different amount than was approved.`;
+  if (first.source !== source) return `The payment saved with the expense${ref} came from a different source of money than was approved.`;
+  const acct = /^(BANK|CASH):([1-9]\d*)$/.exec(String(payload.initial_payment_account ?? ""));
+  if (acct && (acct[1] === "BANK" ? first.bank : first.cash) !== Number(acct[2])) return `The payment saved with the expense${ref} used a different ${acct[1] === "BANK" ? "bank account" : "cash drawer"} than was approved.`;
+  if (/^[1-9]\d*$/.test(String(payload.initial_funding_party_id ?? "").trim()) && first.party !== Number(payload.initial_funding_party_id)) return `The payment saved with the expense${ref} names a different funding person than was approved.`;
+  const paid = pays.filter((x) => !x.void).reduce((t, x) => t + x.amountPaise, 0n);
+  if (paid > found.amountPaise) return `More has been paid for the saved expense${ref} than the expense itself.`;
   return null;
 }

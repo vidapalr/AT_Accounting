@@ -685,6 +685,18 @@ test("D10-03: a supplier payment is matched to the approved supplier, date and b
     assert.match(recordProblem({ ...expect, payload: { supplier_id: "502", payment_date: "2026-12-14" } }, found), /different date/);
     assert.match(recordProblem({ ...expect, payload: { supplier_id: "502", part_990101: "50000" } }, found), /different bills/);
     assert.equal(recordProblem({ ...expect, payload: { supplier_id: "502", part_990102: "50000.00" } }, found), null);
+    // D12-02: the exact accounts. The rows were saved with no bank account, drawer, funding person or owner account.
+    const exact = { supplier_id: "502", source_bank_account_id: "", source_cash_account_id: "", funding_party_id: "", funding_agreement_id: "", owner_account_id: "" };
+    assert.equal(recordProblem({ ...expect, payload: exact }, found), null);
+    assert.match(recordProblem({ ...expect, payload: { ...exact, source_bank_account_id: "3" } }, found), /different bank account/);
+    await pool.query("UPDATE acct_purchase_payments SET source_bank_account_id = 4 WHERE legal_business_id = ? AND batch_no = ?", [BIZ, batch]).catch(async () => {
+      await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+      await pool.query("UPDATE acct_purchase_payments SET source_bank_account_id = 4 WHERE legal_business_id = ? AND batch_no = ?", [BIZ, batch]);
+      await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+    });
+    const again = await findPostedRecord(c, BIZ, reqId, "SUPPLIER_PAYMENT", { id: null, no: null });
+    assert.match(recordProblem({ ...expect, payload: { ...exact, source_bank_account_id: "3" } }, again), /different bank account/, "HDFC (3) approved, SBI (4) used");
+    assert.equal(recordProblem({ ...expect, payload: { ...exact, source_bank_account_id: "4" } }, again), null);
     // The same batch number looked up for another company finds nothing there.
     assert.match(recordProblem({ ...expect, businessId: BIZ2 }, await findPostedRecord(c, BIZ2, reqId, "SUPPLIER_PAYMENT", { id: null, no: batch })), /not in this company's books/);
   } finally {
@@ -770,4 +782,50 @@ test("at once: 'Checked, close it' pressed three times together: closed once, on
     assert.equal(Number(rows[0].n), 1);
     assert.equal((await w.request()).result_note, "Held for the test");
   } finally { await w.cleanupWorld(); }
+});
+
+// ---- Tracker 1.60 (review D12-01), Author: Ravi Shanker Vidapalapati ----
+// The five cases of the review, on a real ₹700 shop spending (approvalWorld): the cash actually paid from the drawer.
+test("D12-01: the cash actually paid is added up: full, less, more, split, split with a part cancelled", { skip: !enabled }, async () => {
+  const { replayRequest, postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const cases = [
+    ["paid ₹700 (as approved)", [], "APPROVED"],
+    ["paid ₹300", ["UPDATE acct_expense_payments SET amount = 300 WHERE expense_id = ?"], "NEEDS_CHECK"],
+    ["paid ₹1,400", ["UPDATE acct_expense_payments SET amount = 1400 WHERE expense_id = ?"], "NEEDS_CHECK"],
+    ["paid ₹300 + ₹400", ["UPDATE acct_expense_payments SET amount = 300 WHERE expense_id = ?", "COPY 400 RECORDED"], "APPROVED"],
+    ["paid ₹300 + ₹400 cancelled", ["UPDATE acct_expense_payments SET amount = 300 WHERE expense_id = ?", "COPY 400 VOID"], "NEEDS_CHECK"],
+  ];
+  let tag = 40;
+  for (const [name, changes, want] of cases) {
+    const w = await approvalWorld(tag++);
+    try {
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      const first = await replayRequest(appDb, "SHOP_SPENDING", w.payload, w.ids.asker, "Owner", w.requestId, { businessId: BIZ, attempt: 1 });
+      assert.equal(first.ok, true, first.note);
+      const [made] = await w.expenses();
+      for (const c of changes) {
+        if (c.startsWith("COPY")) {
+          const [, amount, status] = c.split(" ");
+          await pool.query(
+            `INSERT INTO acct_expense_payments (legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,
+               bank_account_id, cash_account_id, funding_party_id, amount, payment_reference, remarks, status, created_by)
+             SELECT legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,
+               bank_account_id, cash_account_id, funding_party_id, ?, payment_reference, 'second part', ?, created_by
+               FROM acct_expense_payments WHERE expense_id = ? ORDER BY id LIMIT 1`, [amount, status, made.id]);
+        } else await pool.query(c, [made.id]);
+      }
+      const before = (await pool.query("SELECT COUNT(*) AS n FROM acct_expense_payments WHERE expense_id = ?", [made.id]))[0][0].n;
+      await pool.query("UPDATE acct_approval_requests SET post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, want, `${name}: ${again.note}`);
+      if (want === "NEEDS_CHECK") assert.match(again.note, /cash paid|cash drawer/, name);
+      assert.equal((await w.expenses()).length, 1, `${name}: no second expense`);
+      const after = (await pool.query("SELECT COUNT(*) AS n FROM acct_expense_payments WHERE expense_id = ?", [made.id]))[0][0].n;
+      assert.equal(Number(after), Number(before), `${name}: no payment added`);
+    } finally {
+      await pool.query("DELETE p FROM acct_expense_payments p JOIN acct_expenses e ON e.id = p.expense_id WHERE e.legal_business_id = ? AND e.description LIKE ?", [BIZ, `%Race ${tag - 1} auto%`]);
+      await w.cleanupWorld();
+    }
+  }
 });
