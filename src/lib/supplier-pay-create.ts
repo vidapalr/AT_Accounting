@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import type { WorkScope } from "@/lib/scope";
-import { revalidatePath } from "next/cache";
+import { refreshScreens } from "@/lib/refresh";
 import type { RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
@@ -316,7 +316,7 @@ export async function paySupplierCore(
      * outside a page request) reported "could not save" for a payment that WAS saved and committed, inviting a second
      * entry. Now: the payment is reported as saved; the screen refreshes on the next visit.
      */
-    try { revalidatePath("/accounting/purchases"); } catch (e) { console.warn("Purchases screen not refreshed:", (e as Error).message); }
+    refreshScreens("/accounting/purchases"); // shared helper since the review of 15 Dec 20:45
     redirect(`${BASE}/${batchNo}?result=created`);
   }
   back(outcome);

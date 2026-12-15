@@ -13,6 +13,7 @@ import { requesterScopeSql } from "@/lib/scope";
 import { canCloseChecked, canPostAgain, STUCK_AFTER_MINUTES, type RequestStatus } from "@/lib/approval-rules";
 import { isMissingColumn } from "@/lib/db-errors";
 import { postApprovedRequest, type PostingResult } from "@/lib/approval-requests";
+import { canFinalApprove } from "@/lib/approval-rules";
 
 type Row = RowDataPacket & Record<string, unknown>;
 type Who = Parameters<typeof requesterScopeSql>[0] & { role: string; legal_business_id: number; full_name: string };
@@ -102,8 +103,33 @@ export async function postAgainCore(actor: Who, id: number): Promise<string> {
         WHERE id = ? AND status = 'POSTING' AND final_at < UTC_TIMESTAMP() - INTERVAL ${STUCK_AFTER_MINUTES} MINUTE`,
     }, [], { userId: actor.id, action: "APPROVAL_POST_AGAIN", details: (r, attempt) => ({ kind: r.kind, attempt }) });
   if (!res.ok || !res.row || !res.changed) return "not-allowed";
-  const posted = await postApprovedRequest(db, id, res.row, actor, res.attempt ?? null);
-  return resultWord(posted);
+  return postSafely(db, id, res.row, actor, res.attempt ?? null);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review D11-01, earlier observations on lost connections): posts an approved
+ * request and ALWAYS answers with a result word, never an error page. Before: if the database could not be reached,
+ * or the connection was lost while the save was being confirmed, the error went to the screen and the person could
+ * not tell whether the money was booked. Now: on any error the request's status is read again: APPROVED → "approved"
+ * (the save went through; only its confirmation was lost), NEEDS_CHECK → "held", anything else →
+ * "posting-interrupted" (it stays "being posted"; "Post it now" after five minutes finishes it with the same
+ * reference, so nothing is booked twice). If even that read fails: "posting-interrupted".
+ */
+type DbLike = Parameters<typeof postApprovedRequest>[0];
+export async function postSafely(conn: DbLike, id: number, row: Row, actor: Who, attempt: number | null): Promise<string> {
+  try {
+    return resultWord(await postApprovedRequest(conn, id, row, actor, attempt));
+  } catch (e) {
+    console.error("Posting an approved request was interrupted:", e);
+    try {
+      const [rows] = await db.execute<Row[]>(`SELECT status FROM acct_approval_requests WHERE id = ? AND legal_business_id = ?`, [id, actor.legal_business_id]);
+      const st = String(rows[0]?.status ?? "");
+      return st === "APPROVED" ? "approved" : st === "NEEDS_CHECK" ? "held" : "posting-interrupted";
+    } catch {
+      return "posting-interrupted";
+    }
+  }
 }
 
 /**
@@ -158,4 +184,19 @@ export async function closeCheckedCore(actor: Who, id: number, note: string): Pr
   } finally {
     conn.release();
   }
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (15 Dec 2026, tracker 1.60, review D11-01): the final approval, moved out of the button's action so it can
+ * be tested on a real database. Marks the request POSTING (with its history line, in one save), then posts it through
+ * postSafely. Returns the page result word; the action only refreshes quietly and shows it.
+ */
+export async function approveCore(actor: Who, id: number, conn: DbLike = db): Promise<string> {
+  const res = await move(id, actor.legal_business_id, actor, (r) => canFinalApprove(actor.role, actor.id, r), {
+    withAttempt: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted', post_attempt = LAST_INSERT_ID(post_attempt + 1) WHERE id = ?`,
+    without: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`,
+  }, [actor.id], { userId: actor.id, action: "APPROVAL_APPROVED", details: (r, attempt) => ({ kind: r.kind, attempt }) });
+  if (!res.ok || !res.row || !res.changed) return "not-allowed";
+  return postSafely(conn, id, res.row, actor, res.attempt ?? null);
 }

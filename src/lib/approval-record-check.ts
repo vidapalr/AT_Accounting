@@ -38,15 +38,21 @@ export async function findPostedRecord(
   let type: string | null = RECORD_TYPE[kind] ?? null;
   let id = fallback.id;
   let no = fallback.no;
+  let keysReadable = false; // false: migration 135 not run, so no link can exist
+  let expectedPaymentId: number | null = null;
   try {
     const [keys] = await conn.execute<Row[]>(
-      `SELECT legal_business_id, record_type, record_id, record_no FROM acct_operation_keys
+      `SELECT legal_business_id, record_type, record_id, record_no, link FROM acct_operation_keys
         WHERE legal_business_id = ? AND op_key = ? LOCK IN SHARE MODE`, [businessId, approvalKey(requestId)]);
     const k = keys[0];
+    keysReadable = true;
     if (k && k.record_type !== null) {
       type = String(k.record_type);
       id = k.record_id === null ? null : Number(k.record_id);
       no = k.record_no === null ? null : String(k.record_no);
+      // Tracker 1.60 (review of 15 Dec 20:45, point C): the payment the save itself named, if any.
+      const m = /[?&]payment=([1-9]\d*)(?:&|$)/.exec(String(k.link ?? ""));
+      expectedPaymentId = m ? Number(m[1]) : null;
     }
   } catch (e) {
     if (!isMissingTable(e)) throw e; // 135 not run: use the posting's own result
@@ -82,9 +88,9 @@ export async function findPostedRecord(
       [id, businessId]);
     const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
     // Tracker 1.60 (review "original expense payment identity"): the payment linked as saved with the expense.
-    // undefined = 135 not run (cannot be known); null = no link (saved before the link existed, or unpaid).
-    let linkedPaymentId: number | null | undefined = undefined;
-    try {
+    // null = no link row (saved before links existed, unpaid, link removed, or 135 not run).
+    let linkedPaymentId: number | null = null;
+    if (keysReadable) try {
       const [ln] = await conn.execute<Row[]>(
         `SELECT record_id FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ? AND record_type = 'EXPENSE_PAYMENT' LOCK IN SHARE MODE`,
         [businessId, `${approvalKey(requestId)}-${PAYMENT_PART}`]);
@@ -106,7 +112,7 @@ export async function findPostedRecord(
         date: x.d === null ? null : String(x.d), reference: x.payment_reference === null ? null : String(x.payment_reference),
         savedAt: num(x.saved_at),
       })),
-      linkedPaymentId, savedAt: num(r.saved_at),
+      linkedPaymentId, expectedPaymentId, savedAt: num(r.saved_at),
     };
   }
 

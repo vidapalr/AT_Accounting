@@ -909,7 +909,9 @@ test("original payment: an older save with no link counts only if its payment wa
     try {
       const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
       assert.equal((await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1)).status, "APPROVED");
-      await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]); // as saved before the link
+      // As saved before links existed (tracker 1.60, 15 Dec 20:45): no link row and nothing named on the reference.
+      await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]);
+      await pool.query("UPDATE acct_operation_keys SET link = REGEXP_REPLACE(link, '&payment=[0-9]+', '') WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
       const [e] = await w.expense();
       if (later) await pool.query("UPDATE acct_expense_payments SET created_at = created_at + INTERVAL 1 HOUR WHERE expense_id = ?", [e.id]);
       await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
@@ -985,4 +987,122 @@ test("supplier approval end to end: posted through the real step and approved; a
       await w.cleanupWorld();
     }
   }
+});
+
+// ---- Tracker 1.60 (review of 15 Dec 20:45), Author: Ravi Shanker Vidapalapati ----
+test("payment link: if writing the link fails, the whole save is undone (no expense, no payment, no reference)", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await paidExpenseWorld(80);
+  try {
+    await pool.query("DROP TRIGGER IF EXISTS tmp_fail_link");
+    await pool.query(`CREATE TRIGGER tmp_fail_link BEFORE INSERT ON acct_operation_keys FOR EACH ROW
+      BEGIN IF NEW.op_key = 'approval-${w.requestId}-payment' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'link down'; END IF; END`);
+    let res;
+    try {
+      res = await postApprovedRequest(appDb, w.requestId, await w.request(), { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" }, 1);
+    } finally { await pool.query("DROP TRIGGER IF EXISTS tmp_fail_link"); }
+    assert.equal(res.status, "FAILED", res.note);
+    assert.equal((await w.expense()).length, 0, "no expense");
+    const [[keys]] = await pool.query("SELECT COUNT(*) AS n FROM acct_operation_keys WHERE legal_business_id = ? AND op_key LIKE ?", [BIZ, `approval-${w.requestId}%`]);
+    assert.equal(Number(keys.n), 0, "no reference left behind");
+    const [[pays]] = await pool.query("SELECT COUNT(*) AS n FROM acct_expense_payments p JOIN acct_expenses e ON e.id = p.expense_id WHERE e.description = ?", [`Paid rent 80`]);
+    assert.equal(Number(pays.n), 0, "no payment");
+  } finally { await w.cleanup(); }
+});
+
+test("a newer expense whose payment link row was removed is held, not treated as an older save", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await paidExpenseWorld(81);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    assert.equal((await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1)).status, "APPROVED");
+    const [[k]] = await pool.query("SELECT link FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
+    assert.match(String(k.link), /&payment=\d+$/, "the save names its payment on its reference");
+    await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]);
+    await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
+    const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+    assert.equal(again.status, "NEEDS_CHECK");
+    assert.match(again.note, /link to the payment .* missing or changed/);
+  } finally { await w.cleanup(); }
+});
+
+test("older save: a payment made BEFORE the expense, or long after, is held; 0 to 5 seconds after is accepted", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  let tag = 82;
+  for (const [shift, want] of [[0, "APPROVED"], [5, "APPROVED"], [6, "NEEDS_CHECK"], [-4, "NEEDS_CHECK"], [3600, "NEEDS_CHECK"]]) {
+    const w = await paidExpenseWorld(tag++);
+    try {
+      const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+      assert.equal((await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 1)).status, "APPROVED");
+      // Make it look saved before links existed: no link row, nothing named on the reference.
+      await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}-payment`]);
+      await pool.query("UPDATE acct_operation_keys SET link = REGEXP_REPLACE(link, '&payment=[0-9]+', '') WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${w.requestId}`]);
+      const [e] = await w.expense();
+      await pool.query("UPDATE acct_expense_payments p JOIN acct_expenses x ON x.id = p.expense_id SET p.created_at = x.created_at + INTERVAL ? SECOND WHERE p.expense_id = ?", [shift, e.id]);
+      await pool.query("UPDATE acct_approval_requests SET status = 'POSTING', post_attempt = 2 WHERE id = ?", [w.requestId]);
+      const again = await postApprovedRequest(appDb, w.requestId, await w.request(), actor, 2);
+      assert.equal(again.status, want, `payment ${shift} s after the expense: ${again.note}`);
+    } finally { await w.cleanup(); }
+  }
+});
+
+test("approve: database unreachable while posting → 'posting-interrupted', nothing booked; 'Post it now' later books it once", { skip: !enabled }, async () => {
+  const { approveCore, postAgainCore } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(90);
+  try {
+    await pool.query("UPDATE acct_approval_requests SET status = 'WAITING_FINAL', final_by = NULL, final_at = NULL, post_attempt = 0 WHERE id = ?", [w.requestId]);
+    const owner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const down = { execute: async () => { throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }); }, getConnection: async () => { throw new Error("connect ECONNREFUSED"); } };
+    assert.equal(await approveCore(owner, w.requestId, down), "posting-interrupted");
+    assert.equal((await w.request()).status, "POSTING", "still being posted");
+    assert.equal((await w.expenses()).length, 0, "nothing booked");
+    await pool.query("UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE id = ?", [w.requestId]);
+    assert.equal(await postAgainCore(owner, w.requestId), "approved");
+    assert.equal((await w.expenses()).length, 1, "booked once");
+  } finally { await w.cleanupWorld(); }
+});
+
+test("approve: connection lost while the save is confirmed → told 'approved' (it was saved), booked once, no second post", { skip: !enabled }, async () => {
+  const { approveCore, postAgainCore } = await import("../src/lib/approval-request-core.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(91);
+  try {
+    await pool.query("UPDATE acct_approval_requests SET status = 'WAITING_FINAL', final_by = NULL, final_at = NULL, post_attempt = 0 WHERE id = ?", [w.requestId]);
+    const owner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    // Commits for real, then reports the connection lost (the confirmation never arrives).
+    const lossy = {
+      execute: (...a) => appDb.execute(...a),
+      getConnection: async () => {
+        const c = await appDb.getConnection();
+        return new Proxy(c, { get(t, k) { return k === "commit" ? async () => { await t.commit(); throw Object.assign(new Error("Connection lost: The server closed the connection."), { code: "PROTOCOL_CONNECTION_LOST" }); } : (typeof t[k] === "function" ? t[k].bind(t) : t[k]); } });
+      },
+    };
+    assert.equal(await approveCore(owner, w.requestId, lossy), "approved");
+    assert.equal((await w.request()).status, "APPROVED");
+    assert.equal((await w.expenses()).length, 1, "booked once");
+    await pool.query("UPDATE acct_approval_requests SET final_at = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE id = ?", [w.requestId]);
+    assert.equal(await postAgainCore(owner, w.requestId), "not-allowed", "nothing left to post");
+    assert.equal((await w.expenses()).length, 1);
+  } finally { await w.cleanupWorld(); }
+});
+
+test("approve: the screen refresh fails AFTER the money is committed → the outcome is still 'approved'", { skip: !enabled }, async () => {
+  const { approveCore } = await import("../src/lib/approval-request-core.ts");
+  const { refreshScreens } = await import("../src/lib/refresh.ts");
+  const w = await approvalWorld(92);
+  try {
+    await pool.query("UPDATE acct_approval_requests SET status = 'WAITING_FINAL', final_by = NULL, final_at = NULL, post_attempt = 0 WHERE id = ?", [w.requestId]);
+    const owner = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const done = await approveCore(owner, w.requestId);
+    assert.equal(done, "approved");
+    // Outside a page request the refresh really fails here (no page store): it must be reported, not thrown.
+    let failed;
+    assert.doesNotThrow(() => { failed = refreshScreens("/accounting/approvals"); });
+    assert.deepEqual(failed, ["/accounting/approvals"], "the refresh did fail");
+    assert.equal((await w.request()).status, "APPROVED");
+    assert.equal((await w.expenses()).length, 1);
+  } finally { await w.cleanupWorld(); }
 });
