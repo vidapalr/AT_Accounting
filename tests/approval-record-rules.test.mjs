@@ -112,7 +112,8 @@ test("D12-01 shop spending: the cash actually paid must add up to the approved a
 });
 
 test("D12-01 expense approved with a payment made at the time: that payment must be there, right amount and account", () => {
-  const f = (payments) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments });
+  // Saved with the payment link (tracker 1.60): payment 1 is the one named by the save.
+  const f = (payments) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments, linkedPaymentId: 1, expectedPaymentId: 1 });
   const p = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400", initial_payment_account: "BANK:3" };
   const bank = (id, r, extra = {}) => P(id, r, { cash: null, bank: 3, source: "BUSINESS_BANK", method: "UPI", ...extra });
   assert.equal(identityProblem("EXPENSE", p, f([bank(1, 400)])), null);
@@ -146,7 +147,7 @@ test("D12-02 supplier payment: the exact bank account, drawer, funding person, a
 // Tracker 1.60 (review "original expense payment identity"), Ravi Shanker Vidapalapati.
 test("original expense payment: the LINKED payment, with method, payment date and reference; later instalments allowed", () => {
   const pay = (id, r, x = {}) => P(id, r, { cash: null, bank: 3, source: "BUSINESS_BANK", method: "UPI", date: "2026-12-10", reference: "UTR123", savedAt: 1000, ...x });
-  const f = (payments, x = {}) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments, linkedPaymentId: 1, savedAt: 1000, ...x });
+  const f = (payments, x = {}) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments, linkedPaymentId: 1, expectedPaymentId: 1, savedAt: 1000, ...x });
   const p = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400",
     initial_payment_account: "BANK:3", initial_payment_method: "UPI", initial_payment_date: "2026-12-10", initial_payment_reference: "UTR123" };
   assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400)])), null);
@@ -158,9 +159,28 @@ test("original expense payment: the LINKED payment, with method, payment date an
   // The original is gone; a later payment of the same amount remains: held.
   assert.match(identityProblem("EXPENSE", p, f([pay(2, 400)])), /missing \(a later payment does not count/);
   // Older saves (no link): the oldest payment counts only if saved with the expense.
-  assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400, { savedAt: 1002 })], { linkedPaymentId: null })), null, "saved together: accepted");
-  assert.match(identityProblem("EXPENSE", p, f([pay(5, 400, { savedAt: 9000 })], { linkedPaymentId: null })), /Cannot tell which payment/, "saved later: held to check by hand");
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, 400, { savedAt: 1002 })], { linkedPaymentId: null, expectedPaymentId: null })), null, "saved together: accepted");
+  assert.match(identityProblem("EXPENSE", p, f([pay(5, 400, { savedAt: 9000 })], { linkedPaymentId: null, expectedPaymentId: null })), /Cannot tell which payment/, "saved later: held to check by hand");
   // An older approval without method, payment date or reference fields: not compared (not rejected for that).
   const older = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400", initial_payment_account: "BANK:3" };
   assert.equal(identityProblem("EXPENSE", older, f([pay(1, 400, { method: "CHEQUE", date: "2026-12-01", reference: "X" })])), null);
+});
+
+// Tracker 1.60 (review of 15 Dec 20:45), Ravi Shanker Vidapalapati: strict fallback for older saves; expected links.
+test("older save fallback: only 0 to 5 seconds AFTER the expense; a newer save whose link is missing or changed is held", () => {
+  const pay = (id, x = {}) => P(id, 400, { cash: null, bank: 3, source: "BUSINESS_BANK", method: "UPI", savedAt: 1000, ...x });
+  const f = (payments, x = {}) => ({ type: "EXPENSE", id: 1, no: "E-1", businessId: 7, amountPaise: 100_000n, rows: 1, voidRows: 0, category: "RENT", description: "Rent", payee: "R", payments, savedAt: 1000, ...x });
+  const p = { category: "RENT", description: "Rent", payee_name: "R", initial_payment_source: "BUSINESS_BANK", initial_paid_amount: "400", initial_payment_account: "BANK:3" };
+  const old = { linkedPaymentId: null, expectedPaymentId: null };
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 1000 })], old)), null, "same second: accepted");
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 1005 })], old)), null, "exactly 5 seconds later: accepted");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 1006 })], old)), /Cannot tell which payment/, "6 seconds later: held");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 996 })], old)), /Cannot tell which payment/, "4 seconds BEFORE the expense: held");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 4600 })], old)), /Cannot tell which payment/, "1 hour later, also without migration 135: held");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, { savedAt: null })], old)), /Cannot tell which payment/, "no time known: held");
+  // A newer save named its payment: the link must be there and the same.
+  assert.equal(identityProblem("EXPENSE", p, f([pay(1)], { linkedPaymentId: 1, expectedPaymentId: 1 })), null);
+  assert.match(identityProblem("EXPENSE", p, f([pay(1, { savedAt: 1001 })], { linkedPaymentId: null, expectedPaymentId: 1 })), /link to the payment .* missing or changed/, "link row removed: held, not treated as old");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1), pay(2)], { linkedPaymentId: 2, expectedPaymentId: 1 })), /missing or changed/, "link row changed: held");
+  assert.match(identityProblem("EXPENSE", p, f([pay(1)], { linkedPaymentId: 1, expectedPaymentId: null })), /does not match its reference/, "link row with nothing named: held");
 });

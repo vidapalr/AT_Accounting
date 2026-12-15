@@ -46,6 +46,9 @@ export type FoundRecord = {
   // reference as the one saved with the expense (null: no link, an older save; undefined: not read), and when the
   // expense was saved (seconds), to tell an older save's own payment from a later one.
   linkedPaymentId?: number | null;
+  // The payment the save itself named on its reference (&payment=<id>), written in the same save: a number means a
+  // link is EXPECTED (an expense saved from 15 Dec 2026 on); null means an older save, or none named.
+  expectedPaymentId?: number | null;
   savedAt?: number | null;
 };
 export type Payment = {
@@ -53,7 +56,7 @@ export type Payment = {
   source: string; method: string; date?: string | null; reference?: string | null; savedAt?: number | null;
 };
 
-/** An older save's payment counts as saved with the expense when made within this many seconds of it. */
+/** An older save's payment counts as saved with the expense when made 0 to this many seconds AFTER it. */
 export const SAME_SAVE_SECONDS = 5;
 
 /** The supplier payment fields that name an exact account (form field → payment row column). Review D12-02. */
@@ -202,15 +205,29 @@ export function expensePaymentProblem(payload: Record<string, string>, found: Fo
   const pays = found.payments;
   const source = String(payload.initial_payment_source ?? "UNPAID");
   if (pays === undefined || source === "UNPAID" || source === "") return null;
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (15 Dec 2026, tracker 1.60, review of 15 Dec 20:45): which payment is the original, strictly.
+   * Before: no link row meant "older save", and the oldest payment counted if within 5 seconds either side of the
+   * expense; without migration 135 even that timing was skipped; and a newer save whose link row was later removed was
+   * treated as old. Now: (1) a save that named its payment (&payment=<id> on its reference) EXPECTS the link: the link
+   * row must name the same payment and that payment must exist, otherwise held; (2) only an older save that named
+   * nothing uses the oldest payment, and only if it was saved 0 to 5 seconds AFTER the expense (never before), with or
+   * without migration 135; (3) anything that cannot be told for sure is held to check by hand, never re-posted.
+   */
   let first: Payment | undefined;
-  if (typeof found.linkedPaymentId === "number") {
-    first = pays.find((x) => x.id === found.linkedPaymentId);
+  if (typeof found.expectedPaymentId === "number") {
+    if (found.linkedPaymentId !== found.expectedPaymentId) return `The link to the payment saved with the expense${ref} is missing or changed; please check it by hand.`;
+    first = pays.find((x) => x.id === found.expectedPaymentId);
     if (!first) return `The payment saved with the expense${ref} is missing (a later payment does not count for it).`;
+  } else if (typeof found.linkedPaymentId === "number") {
+    // A link row without the reference naming it (should not happen): trust neither on its own.
+    return `The link to the payment saved with the expense${ref} does not match its reference; please check it by hand.`;
   } else {
     first = [...pays].sort((a, b) => a.id - b.id)[0];
     if (!first) return `The payment approved with the expense${ref} is missing.`;
     const t = first.savedAt, e = found.savedAt;
-    if (found.linkedPaymentId === null && (typeof t !== "number" || typeof e !== "number" || Math.abs(t - e) > SAME_SAVE_SECONDS)) {
+    if (typeof t !== "number" || typeof e !== "number" || t - e < 0 || t - e > SAME_SAVE_SECONDS) {
       return `Cannot tell which payment was saved with the expense${ref}; please check it by hand.`;
     }
   }

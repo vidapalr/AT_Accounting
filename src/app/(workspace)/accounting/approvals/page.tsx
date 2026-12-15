@@ -35,6 +35,8 @@ const MESSAGES: Record<string, [string, boolean]> = {
   "closed-checked": ["Closed after checking. Nothing was posted.", true],
   "note-needed": ["Please type what you found before closing.", false],
   "close-failed": ["It could not be closed (nothing was changed). Please try again.", false],
+  // Tracker 1.60 (review D11-01): posting cut off (database unreachable, or the connection lost while saving).
+  "posting-interrupted": ["Approved, but posting did not finish (the connection was lost). Nothing is booked twice: after five minutes use \u201cPost it now\u201d on this request.", false],
 };
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 10, padding: 16, margin: "12px 0", background: "#fff" };
 const big: React.CSSProperties = { fontSize: 16, padding: "12px 22px" };

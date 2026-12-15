@@ -1,4 +1,4 @@
-import { revalidatePath } from "next/cache";
+import { refreshScreens } from "@/lib/refresh";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -473,7 +473,13 @@ export async function createExpenseCore(
         }
       }
 
-      await recordOperation(conn, businessId, opKey, { type: "EXPENSE", id: createdId, link: `${PAGE}?result=created&id=${createdId}` });
+      // Tracker 1.60 (review of 15 Dec 20:45, point C): the reference also says WHICH payment was saved with the
+      // expense (&payment=<id>), in the same save, so a later check knows a link is expected and can tell a missing
+      // link from an expense saved before links existed.
+      await recordOperation(conn, businessId, opKey, {
+        type: "EXPENSE", id: createdId,
+        link: `${PAGE}?result=created&id=${createdId}${initialPaymentId ? `&payment=${initialPaymentId}` : ""}`,
+      });
       /*
        * Author: Ravi Shanker Vidapalapati
        * Change (15 Dec 2026, tracker 1.60, review "original expense payment identity"): the payment saved with the
@@ -503,15 +509,10 @@ export async function createExpenseCore(
    * Author: Ravi Shanker Vidapalapati
    * Change (15 Dec 2026, tracker 1.60): refreshing the screens may fail without changing the outcome. Before: a
    * failure there reported "could not save" for an expense that WAS saved and committed, inviting a second entry.
-   * Now: it is reported as saved; the screens refresh on the next visit.
+   * Now: it is reported as saved; the screens refresh on the next visit. (Shared helper refreshScreens since the
+   * review of 15 Dec 20:45.)
    */
-  if (outcome === "created") {
-    try {
-      revalidatePath(PAGE);
-      revalidatePath("/accounting/account-balances");
-      revalidatePath("/accounting/sales-purchase-report");
-    } catch (e) { console.warn("Expense screens not refreshed:", (e as Error).message); }
-  }
+  if (outcome === "created") refreshScreens(PAGE, "/accounting/account-balances", "/accounting/sales-purchase-report");
 
   redirect(
     `${PAGE}?result=${encodeURIComponent(outcome)}` +

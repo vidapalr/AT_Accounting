@@ -1,13 +1,12 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { refreshScreens } from "@/lib/refresh";
 import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { postApprovedRequest } from "@/lib/approval-requests";
-import { closeCheckedCore, move, postAgainCore, resultWord } from "@/lib/approval-request-core";
-import { APPROVAL_KINDS, canCancel, canCheck, canFinalApprove, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
+import { approveCore, closeCheckedCore, move, postAgainCore } from "@/lib/approval-request-core";
+import { APPROVAL_KINDS, canCancel, canCheck, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
 
 const PAGE = "/accounting/approvals";
 
@@ -27,7 +26,7 @@ export async function checkRequestAction(form: FormData): Promise<void> {
   const res = await move(id, user.legal_business_id, user, (r) => canCheck(user.role, user.id, r),
     `UPDATE acct_approval_requests SET status = 'WAITING_FINAL', checked_by = ?, checked_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id],
     { userId: user.id, action: "APPROVAL_CHECKED", details: () => ({}) });
-  revalidatePath(PAGE);
+  refreshScreens(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "checked" : "not-allowed"}`);
 }
 
@@ -43,18 +42,11 @@ export async function checkRequestAction(form: FormData): Promise<void> {
  */
 export async function approveRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
-  const id = idOf(form);
-  const res = await move(id, user.legal_business_id, user, (r) => canFinalApprove(user.role, user.id, r), {
-    withAttempt: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted', post_attempt = LAST_INSERT_ID(post_attempt + 1) WHERE id = ?`,
-    without: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`,
-  }, [user.id], { userId: user.id, action: "APPROVAL_APPROVED", details: (r, attempt) => ({ kind: r.kind, attempt }) });
-  if (!res.ok || !res.row) {
-    revalidatePath(PAGE);
-    redirect(`${PAGE}?result=not-allowed`);
-  }
-  const posted = await postApprovedRequest(db, id, res.row, user, res.attempt ?? null);
-  revalidatePath(PAGE);
-  redirect(`${PAGE}?result=${resultWord(posted)}`);
+  // Tracker 1.60 (review D11-01), Ravi Shanker Vidapalapati: the rules and the posting are in approveCore (tested on a
+  // real database); a lost connection gives a clear result word, and the refresh can no longer hide the outcome.
+  const done = await approveCore(user, idOf(form));
+  refreshScreens(PAGE);
+  redirect(`${PAGE}?result=${done}`);
 }
 
 /**
@@ -68,7 +60,7 @@ export async function postAgainRequestAction(form: FormData): Promise<void> {
   const id = idOf(form);
   // Tracker 1.59 part 5: the rules and the posting live in approval-request-core.ts (tested on a real database).
   const done = await postAgainCore(user, id);
-  revalidatePath(PAGE);
+  refreshScreens(PAGE);
   redirect(`${PAGE}?result=${done}`);
 }
 
@@ -79,7 +71,7 @@ export async function postAgainRequestAction(form: FormData): Promise<void> {
 export async function closeCheckedRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
   const done = await closeCheckedCore(user, idOf(form), String(form.get("note") ?? ""));
-  revalidatePath(PAGE);
+  refreshScreens(PAGE);
   redirect(`${PAGE}?result=${done}`);
 }
 
@@ -91,7 +83,7 @@ export async function rejectRequestAction(form: FormData): Promise<void> {
   const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r),
     `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason],
     { userId: user.id, action: "APPROVAL_REJECTED", details: () => ({ reason }) });
-  revalidatePath(PAGE);
+  refreshScreens(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "rejected" : "not-allowed"}`);
 }
 
@@ -101,7 +93,7 @@ export async function cancelRequestAction(form: FormData): Promise<void> {
   const res = await move(id, user.legal_business_id, user, (r) => canCancel(user.id, r),
     `UPDATE acct_approval_requests SET status = 'CANCELLED', final_at = UTC_TIMESTAMP() WHERE id = ?`, [],
     { userId: user.id, action: "APPROVAL_CANCELLED", details: () => ({}) });
-  revalidatePath(PAGE);
+  refreshScreens(PAGE);
   redirect(`${PAGE}?result=${res.ok ? "cancelled" : "not-allowed"}`);
 }
 
@@ -127,6 +119,6 @@ export async function saveApprovalLimitsAction(form: FormData): Promise<void> {
      VALUES (?, ?, 'APPROVAL_LIMITS_CHANGED', 'SETTING', 0, ?)`,
     [user.legal_business_id, user.id, JSON.stringify(Object.fromEntries(values.map(([k, v]) => [k, v === null ? null : v.toString()])))]
   );
-  revalidatePath("/accounting/group-rules");
+  refreshScreens("/accounting/group-rules");
   redirect("/accounting/group-rules?result=limits-saved");
 }
