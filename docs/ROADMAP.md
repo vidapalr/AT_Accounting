@@ -55,6 +55,51 @@ Decisions given: customers buy both on credit and paid; wholesale GST invoices a
 
 **Phase 5 – GST and insight.** GST on invoices for wholesale; trends, forecasts, reorder suggestions.
 
+**Phase 6 – Core accounting and financial reconciliation (owner's direction, 15 Dec 2026; tracker 1.61 to 1.69).**
+Author: Ravi Shanker Vidapalapati. Make the books provably right before new features. Each item delivers:
+- pure rules in `src/lib`;
+- unit tests and database tests on real postings;
+- a read-only SQL check that the owner runs on live, saved as dated evidence in `docs/live-checks/`;
+- a section on Accounting > Health, built on what already exists: posting rules, auto-post, `ledger/reconcile.ts`, `stock-tieout.ts`, `reports/cash-tieout.ts`, `profit-levels.ts` (balance sheet), opening balances, cutover reconciliation, month close, year-end.
+
+Order:
+1. **1.61 Books integrity check (baseline first).**
+   - Every posted journal balances (debit = credit, in paise) and the trial balance totals zero.
+   - Assets = liabilities + equity at any date.
+   - Every money record is posted exactly once: none missing, none twice.
+   - Posted journals are never changed, only reversed.
+   - Measures where the live books stand today, before anything is changed.
+2. **1.62 Opening and closing balances.**
+   - Opening entries balance.
+   - Each period opens with the previous period's closing balances.
+   - Year-end carries profit to equity.
+   - Closed months stay locked.
+3. **1.63 Purchase to payment.**
+   - Bill → payments, returns, credits and set-offs.
+   - The suppliers control account equals the sum of supplier balances.
+   - Each supplier statement and ageing agrees with the books.
+4. **1.64 Sales to collection.**
+   - Invoice → receipts, returns, credit notes and settlement discounts.
+   - The customers control account equals the sum of customer dues.
+   - Customer ageing ties to the books.
+5. **1.65 Cash, bank, owner and investor money.**
+   - Every drawer, bank, owner account and investor funding account agrees with its ledger account.
+   - Covers cash closing, deposits, handovers and bank reconciliation status.
+6. **1.66 Inventory valuation and cost of goods sold.**
+   - Stock at cost equals the Inventory account.
+   - Each sale's cost comes from the stock records.
+   - Counts and damages are posted.
+   - Transfers do not change value.
+7. **1.67 Profit and loss accuracy.**
+   - Gross, operating and net profit at branch, division and group add up to the company total.
+   - The P&L agrees with the ledger.
+8. **1.68 Balance sheet balancing.**
+   - It balances at any date.
+   - Any difference is explained account by account, down to the record.
+9. **1.69 Reporting and audit traceability.**
+   - Every report figure opens to its journals, then the source record, then who did it and when.
+   - The audit export covers each step.
+
 ## 5. Channels: what is free and what is not
 
 | Need | Free route | Paid or limited route | Notes |
