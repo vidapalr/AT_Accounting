@@ -368,7 +368,8 @@ test("live check: everything present on a database built from the files; a non-u
 
 // Shared set-up for the approval races: an asker (cashier), an owner who approves, a place and an open cash drawer.
 async function approvalWorld(tag) {
-  const ids = { asker: 900560 + tag, owner: 900580 + tag, division: 900600 + tag, drawer: 900620 + tag };
+  // Tracker 1.60: separate number ranges, so tags above 19 never share an id with another test's person or place.
+  const ids = { asker: 910000 + tag, owner: 911000 + tag, division: 912000 + tag, drawer: 913000 + tag };
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   await pool.query("INSERT INTO acct_app_users (id, full_name, password_hash, status) VALUES (?, 'Asker', 'x', 'ACTIVE'), (?, 'Owner', 'x', 'ACTIVE')", [ids.asker, ids.owner]);
   await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (?, ?, 'GROUP_OWNER'), (?, ?, 'GROUP_OWNER')", [ids.asker, BIZ, ids.owner, BIZ]);
@@ -694,4 +695,79 @@ test("D10-03: a supplier payment is matched to the approved supplier, date and b
     await pool.query("DELETE FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ?", [BIZ, `approval-${reqId}`]);
     await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   }
+});
+
+// ---- Tracker 1.60 (review D10 follow-up "concurrent transaction testing"), Author: Ravi Shanker Vidapalapati ----
+test("at once: two owners press 'Post it now' together: one posts, the other is refused; one expense, history in order", { skip: !enabled }, async () => {
+  const { postAgainCore } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(30);
+  const second = 900730;
+  try {
+    await pool.query("INSERT INTO acct_app_users (id, full_name, password_hash, status) VALUES (?, 'Owner two', 'x', 'ACTIVE')", [second]);
+    await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (?, ?, 'GROUP_OWNER')", [second, BIZ]);
+    const one = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const two = { ...one, id: second, full_name: "Owner two" };
+    const results = await Promise.all([postAgainCore(one, w.requestId), postAgainCore(two, w.requestId)]);
+    assert.deepEqual(results.sort(), ["approved", "not-allowed"]);
+    assert.equal((await w.expenses()).length, 1, "one expense");
+    assert.equal((await w.request()).status, "APPROVED");
+    assert.deepEqual(await w.audits(), [["APPROVAL_POST_AGAIN", 2], ["APPROVAL_POSTED", 2]]);
+  } finally {
+    await w.cleanupWorld();
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_audit_events WHERE actor_user_id = ?", [second]);
+    await pool.query("DELETE FROM acct_user_access WHERE user_id = ?", [second]);
+    await pool.query("DELETE FROM acct_app_users WHERE id = ?", [second]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  }
+});
+
+test("at once: the same attempt posted twice together: one expense, one 'posted', the other sees it already posted", { skip: !enabled }, async () => {
+  const { postApprovedRequest } = await import("../src/lib/approval-requests.ts");
+  const appDb = (await import("../src/lib/db.ts")).db;
+  const w = await approvalWorld(31);
+  try {
+    const actor = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner" };
+    const row = await w.request();
+    const both = await Promise.all([postApprovedRequest(appDb, w.requestId, row, actor, 1), postApprovedRequest(appDb, w.requestId, row, actor, 1)]);
+    const outcomes = both.map((b) => b.outcome).sort();
+    assert.deepEqual(outcomes, ["posted", "superseded"]);
+    assert.equal(both.find((b) => b.outcome === "superseded").status, "APPROVED");
+    assert.equal((await w.expenses()).length, 1, "one expense");
+    assert.deepEqual(await w.audits(), [["APPROVAL_POSTED", 1]], "one history line");
+  } finally { await w.cleanupWorld(); }
+});
+
+test("at once: approve and reject pressed together on the same request: exactly one happens, with one history line", { skip: !enabled }, async () => {
+  const { move } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(32);
+  try {
+    await pool.query("UPDATE acct_approval_requests SET status = 'WAITING_FINAL', final_by = NULL, final_at = NULL WHERE id = ?", [w.requestId]);
+    const who = { id: w.ids.owner, legal_business_id: BIZ, role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const waiting = (r) => r.status === "WAITING_FINAL";
+    const [a, r] = await Promise.all([
+      move(w.requestId, BIZ, who, waiting, `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP() WHERE id = ? AND status = 'WAITING_FINAL'`, [w.ids.owner],
+        { userId: w.ids.owner, action: "APPROVAL_APPROVED", details: () => ({}) }),
+      move(w.requestId, BIZ, who, waiting, `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = 'no' WHERE id = ? AND status = 'WAITING_FINAL'`, [w.ids.owner],
+        { userId: w.ids.owner, action: "APPROVAL_REJECTED", details: () => ({}) }),
+    ]);
+    assert.equal([a.ok && a.changed, r.ok && r.changed].filter(Boolean).length, 1, "exactly one step happened");
+    const status = (await w.request()).status;
+    const hist = (await w.audits()).map((x) => x[0]);
+    assert.deepEqual(hist, [status === "POSTING" ? "APPROVAL_APPROVED" : "APPROVAL_REJECTED"], "its history line, and only that");
+  } finally { await w.cleanupWorld(); }
+});
+
+test("at once: 'Checked, close it' pressed three times together: closed once, one history line, the reason kept", { skip: !enabled }, async () => {
+  const { closeCheckedCore } = await import("../src/lib/approval-request-core.ts");
+  const w = await approvalWorld(33);
+  try {
+    await pool.query("UPDATE acct_approval_requests SET status = 'NEEDS_CHECK', result_note = 'Held for the test' WHERE id = ?", [w.requestId]);
+    const one = { id: w.ids.owner, legal_business_id: BIZ, full_name: "Owner", role: "GROUP_OWNER", scope_division_id: null, scope: null };
+    const results = await Promise.all([1, 2, 3].map((n) => closeCheckedCore(one, w.requestId, `press ${n}`)));
+    assert.equal(results.filter((x) => x === "closed-checked").length, 1, "three presses, one close");
+    const [rows] = await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ? AND action = 'APPROVAL_CHECKED_CLOSED'", [w.requestId]);
+    assert.equal(Number(rows[0].n), 1);
+    assert.equal((await w.request()).result_note, "Held for the test");
+  } finally { await w.cleanupWorld(); }
 });

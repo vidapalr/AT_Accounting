@@ -32,6 +32,12 @@ export type FoundRecord = {
   supplierIds?: number[];
   parts?: Record<string, bigint>;
   dates?: string[];
+  // Added 15 Dec 2026 (tracker 1.60, review D10 follow-up): expense date and the cash drawers its payments came from;
+  // supplier payment methods and sources of money.
+  date?: string | null;
+  cashAccountIds?: number[];
+  methods?: string[];
+  sources?: string[];
 };
 
 export const RECORD_TYPE: Record<string, string> = { EXPENSE: "EXPENSE", SHOP_SPENDING: "EXPENSE", SUPPLIER_PAYMENT: "SUPPLIER_PAYMENT" };
@@ -77,6 +83,8 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     const suppliers = found.supplierIds ?? [];
     if (suppliers.length === 0 || suppliers.some((s) => s !== supplier)) return `The saved payment${ref} is to a different supplier than was approved.`;
     if (payload.payment_date && (found.dates ?? []).some((d) => d !== payload.payment_date)) return `The saved payment${ref} has a different date than was approved.`;
+    if (payload.payment_method && (found.methods ?? []).some((m) => m !== payload.payment_method)) return `The saved payment${ref} was made a different way than was approved.`;
+    if (payload.payment_source && (found.sources ?? []).some((m) => m !== payload.payment_source)) return `The saved payment${ref} came from a different source of money than was approved.`;
     const typed = Object.entries(payload).filter(([k, v]) => k.startsWith("part_") && String(v).trim() !== "");
     if (typed.length > 0) {
       const want: Record<string, bigint> = {};
@@ -91,15 +99,32 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     if (!same(found.category, payload.category)) return `The saved expense${ref} has a different kind of cost than was approved.`;
     if (!same(found.payee, payload.payee_name)) return `The saved expense${ref} is to a different payee than was approved.`;
     if (!same(found.description, String(payload.description ?? "").slice(0, 500))) return `The saved expense${ref} has a different description than was approved.`;
+    if (payload.expense_date && found.date !== undefined && found.date !== payload.expense_date) return `The saved expense${ref} has a different date than was approved.`;
     return null;
   }
   if (kind === "SHOP_SPENDING") {
     const k = SPENDING_KINDS[String(payload.kind ?? "")];
     if (!k || !same(found.category, k.category)) return `The saved expense${ref} has a different kind of cost than was approved.`;
     if (!same(found.payee, payload.payee)) return `The saved expense${ref} is to a different payee than was approved.`;
-    // Saved as "<kind label>: <note> · Approved by <name>" (the note may be shortened to fit): compare the start.
-    const start = `${k.label}: ${String(payload.note ?? "").trim()}`.slice(0, 60);
-    if (!String(found.description ?? "").startsWith(start)) return `The saved expense${ref} has a different description than was approved.`;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (15 Dec 2026, tracker 1.60, review D10 follow-up): the whole note is compared. Before: only the first 60
+     * letters of "<kind>: <note>", so two notes starting alike matched. Now: the saved description must be exactly
+     * "<kind label>: <note> · Approved by <name>", where <note> is the approved note, shortened only as far as the
+     * save shortens it (to 200 letters including the tag); <name> may differ (another owner may press "Post it now").
+     * And the money must have come out of the approved cash drawer.
+     */
+    const desc = String(found.description ?? "");
+    const head = `${k.label}: `;
+    const at = desc.lastIndexOf(" · Approved by ");
+    if (!desc.startsWith(head) || at < head.length) return `The saved expense${ref} has a different description than was approved.`;
+    const savedNote = desc.slice(head.length, at);
+    const tagLength = desc.length - at;
+    const approved = String(payload.note ?? "");
+    if (savedNote !== approved.slice(0, Math.max(0, 200 - tagLength))) return `The saved expense${ref} has a different description than was approved.`;
+    const drawer = Number(payload.drawer);
+    const cash = found.cashAccountIds;
+    if (cash !== undefined && (cash.length === 0 || cash.some((c) => c !== drawer))) return `The saved expense${ref} was not paid from the approved cash drawer.`;
     return null;
   }
   return null;

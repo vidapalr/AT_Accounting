@@ -64,23 +64,29 @@ export async function findPostedRecord(
   if (type === "EXPENSE") {
     if (!id || id <= 0) return null;
     const [rows] = await conn.execute<Row[]>(
-      `SELECT expense_no, amount, status, category, description, payee_name FROM acct_expenses
-        WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
+      `SELECT expense_no, amount, status, category, description, payee_name, DATE_FORMAT(expense_date, '%Y-%m-%d') AS d
+         FROM acct_expenses WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
     const r = rows[0];
     if (!r) return { type, id, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
+    // Tracker 1.60 (review D10 follow-up): the cash drawers the expense was paid from (payments not voided).
+    const [pays] = await conn.execute<Row[]>(
+      `SELECT cash_account_id FROM acct_expense_payments WHERE expense_id = ? AND legal_business_id = ? AND status <> 'VOID' LOCK IN SHARE MODE`,
+      [id, businessId]);
     return {
       type, id, no: r.expense_no === null ? no : String(r.expense_no), businessId,
       amountPaise: decimalToPaise(String(r.amount)) ?? -1n, rows: 1, voidRows: String(r.status) === "VOID" ? 1 : 0,
       category: r.category === null ? null : String(r.category),
       description: r.description === null ? null : String(r.description),
       payee: r.payee_name === null ? null : String(r.payee_name),
+      date: r.d === null ? null : String(r.d),
+      cashAccountIds: pays.map((x) => (x.cash_account_id === null ? -1 : Number(x.cash_account_id))),
     };
   }
 
   if (type === "SUPPLIER_PAYMENT") {
     if (!no) return null;
     const [rows] = await conn.execute<Row[]>(
-      `SELECT p.purchase_id, p.amount, p.status, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.supplier_id
+      `SELECT p.purchase_id, p.amount, p.status, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, h.supplier_id, p.payment_method, p.payment_source
          FROM acct_purchase_payments p
          LEFT JOIN acct_purchase_headers h ON h.id = p.purchase_id AND h.legal_business_id = p.legal_business_id
         WHERE p.legal_business_id = ? AND BINARY p.batch_no = BINARY ? LOCK IN SHARE MODE`, [businessId, no]);
@@ -100,6 +106,8 @@ export async function findPostedRecord(
       // A bill with no supplier (missing header) counts as a different supplier (-1), never as a match.
       supplierIds: [...new Set(rows.map((r) => (r.supplier_id === null ? -1 : Number(r.supplier_id))))],
       dates: [...new Set(rows.map((r) => String(r.d)))],
+      methods: [...new Set(rows.map((r) => String(r.payment_method)))],
+      sources: [...new Set(rows.map((r) => String(r.payment_source)))],
     };
   }
   // Any other type (for example an APPROVAL_REQUEST or PURCHASE reference) is reported as the wrong kind.

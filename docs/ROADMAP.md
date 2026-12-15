@@ -672,6 +672,7 @@ Author: Ravi Shanker Vidapalapati.
 - D10-03: the record read is limited to the request's company and must be the approved one: supplier, date and hand-chosen bills for a supplier payment; category, payee and description for an expense (`identityProblem`).
 - D9-02 follow-up: a person's line anywhere in LIVE_DATABASE.md is kept (moved under "Notes kept as written"); the loss check covers every section and the evidence links; the app list and the live check script are checked for hand lines before ANY file is written (`ACCEPT_GENERATED_HEADER_CHANGE=1` for an intended header change).
 - D10-02: `release-rollback-checks.sql` step 9 lists held and checked approvals (company, amount, record, reason, history) before and after an undo; NEEDS_CHECK rows go on the tracker's "Unresolved items" list, because older versions do not show these states.
+- D10 follow-up: shop spending is matched on its whole note (shortened only as the save shortens it, any approver name) and its cash drawer; expenses on their date; supplier payments on method and source of money. Concurrency tests: two owners "Post it now", the same attempt twice, approve and reject together, three closes at once. Rollback data rehearsal with the older version built on the same data (held requests shown with no status, as expected; step 9 identical before and after). Test ids of approval tests moved to separate ranges.
 
 ## Review D4 corrections, part 5 (14 Dec 2026; no new migration; tracker 1.59)
 
