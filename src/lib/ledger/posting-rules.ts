@@ -107,7 +107,8 @@ export type SourceType =
   | "CHANGE_SETTLEMENT"
   | "CASH_DEPOSIT"
   | "FUNDING_RECEIPT"
-  | "GST_PAYMENT";
+  | "GST_PAYMENT"
+  | "TAX_CHALLAN";
 
 export type Dimensions = {
   divisionId: number | null;
@@ -407,6 +408,22 @@ export function ownerMoneyEntry(a: {
   return makeDraft("OWNER_MONEY", a.id, a.date, memo, a.direction === "IN"
     ? [debit(account, amount, accountDims, memo), credit(ACCOUNT.PROPRIETOR_CAPITAL, amount, a.dims, memo)]
     : [debit(ACCOUNT.PROPRIETOR_CAPITAL, amount, a.dims, memo), credit(account, amount, accountDims, memo)]);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.61 part C): income tax paid from the business (bank or cash drawer). It is the
+ * owner's own tax, so it is the owner taking money out (drawings): Proprietor capital down, bank or cash down. Tax
+ * paid from the owner's own money is not a business movement and is never posted.
+ */
+export function taxChallanEntry(a: { id: number; date: string; amount: string; kind: string; serial: string; settlement: Settlement }): JournalDraft {
+  const amount = parseMoney(a.amount);
+  const memo = `Income tax paid (${a.kind.toLowerCase().replace(/_/g, " ")}${a.serial ? `, challan ${a.serial}` : ""}): owner's drawings`;
+  const none: Dimensions = { divisionId: null, branchId: null };
+  return makeDraft("TAX_CHALLAN", a.id, a.date, memo, [
+    debit(ACCOUNT.PROPRIETOR_CAPITAL, amount, none, memo),
+    credit(settlementAccount(a.settlement), amount, lineDims(a.settlement, none), memo),
+  ]);
 }
 
 /**

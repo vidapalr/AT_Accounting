@@ -28,7 +28,9 @@ test("an entry that does not balance, or has fewer than two lines, is found to t
   assert.equal(c.findings[0].amountPaise, 1n, "₹0.01 is a difference");
   assert.equal(c.findings[0].fix, "reverse-and-repost", "a sourced entry is reversed and posted again");
   assert.equal(run({ entries: [E(9, { sourceType: null, sourceId: null, creditPaise: 1n })] }).checks[0].findings[0].fix, "reverse-entry", "a hand-made entry is only reversed");
-  assert.equal(run({ entries: [E(9, { reversed: true, creditPaise: 1n })] }).checks[0].findings[0].fix, undefined, "already reversed: nothing to press");
+  assert.equal(run({ entries: [E(9, { reversed: true, creditPaise: 1n })] }).checks[0].ok, true, "once reversed it is put right (it and its mirror cancel out)");
+  assert.equal(run({ entries: [E(9, { sourceType: "JOURNAL_REVERSAL", creditPaise: 1n })] }).checks[0].ok, true, "a reversal is judged by the mirror check");
+  assert.equal(run({ entries: [E(9, { lines: 0, debitPaise: 0n, creditPaise: 0n })] }).checks[0].findings[0].fix, undefined, "no lines: nothing to undo");
 });
 
 test("bad lines and heading accounts", () => {
@@ -45,6 +47,7 @@ test("dates: outside the year, outside the month, no year; on the boundaries is 
   assert.equal(d({ entryDate: "2026-11-30" }).ok, false, "outside its month");
   assert.equal(d({ yearStart: null, yearEnd: null }).ok, false, "no year");
   assert.equal(d({ periodStart: null, periodEnd: null }).ok, true, "an entry that names no month is checked against the year only");
+  assert.equal(d({ entryDate: "2027-04-01", reversed: true }).ok, true, "reversed: put right");
 });
 
 test("duplicates: a second live entry for the same record; reversed ones and reversal entries do not count", () => {
@@ -100,4 +103,13 @@ test("records changed or cancelled after posting, and records that cannot be pos
   assert.equal(check(r, "cancelled").findings[0].fix, "reverse-entry");
   assert.equal(check(r, "problems").findings.length, 1);
   assert.equal(run({ problems: ["x"] }).empty, false, "a record that cannot be posted means the books are not empty");
+});
+
+test("income tax payments without 'paid from' are listed, with a matching Owner money entry named", () => {
+  const r = run({ taxUnrecorded: [{ id: 3, paidOn: "2026-09-15", amountPaise: 1_000_000n, ownerMoneyEntry: "OM-0007" }, { id: 4, paidOn: "2026-12-15", amountPaise: 500_000n, ownerMoneyEntry: null }] });
+  const c = check(r, "tax");
+  assert.equal(c.ok, false);
+  assert.match(c.findings[0].text, /OM-0007.*Already entered in Owner money/);
+  assert.equal(c.findings[1].text.includes("Owner money"), false);
+  assert.equal(c.findings[0].fix, undefined, "chosen by a person on the Tax screen, never guessed");
 });

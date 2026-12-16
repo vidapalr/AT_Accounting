@@ -153,3 +153,53 @@ test("large books: 3,000 entries are checked in one pass", { skip: !enabled }, a
   assert.ok(Date.now() - t < 20_000, `took ${Date.now() - t} ms`);
   assert.equal(ok(r, "balanced").findings.some((f) => f.ref.startsWith("BULK-")), false, "every bulk entry balances");
 });
+
+// ---- Part B (16 Dec 2026, tracker 1.61): putting findings right, by reversal only ----
+test("put right: duplicates reversed once even when pressed twice at the same moment; the mirror is exact", { skip: !enabled }, async () => {
+  const { fixCheck } = await import("../src/lib/ledger/integrity-fix.ts");
+  const owner = { id: 1, legal_business_id: A };
+  const both = await Promise.all([fixCheck(pool, owner, "duplicates", "2026-12-16"), fixCheck(pool, owner, "duplicates", "2026-12-16")]);
+  assert.equal(both[0].fixed + both[1].fixed, 1, "reversed once");
+  const r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.equal(ok(r, "duplicates").ok, true);
+  assert.equal(ok(r, "mirrors").findings.some((f) => f.text.includes("A-DUP-2")), false, "its reversal is an exact mirror");
+  const [[rev]] = await pool.query(`SELECT r.reversal_reason, v.entry_date = o.entry_date AS same_day FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id JOIN acct_journal_entries v ON v.id = r.reversal_journal_id WHERE o.journal_no = 'A-DUP-2' AND r.legal_business_id = ?`, [A]);
+  assert.match(rev.reversal_reason, /integrity fix/);
+  assert.equal(Number(rev.same_day), 1);
+  const [[a]] = await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'INTEGRITY_FIXED'", [A]);
+  assert.equal(Number(a.n), 1, "one history line, with who did it");
+});
+
+test("put right: unbalanced and heading-account entries reversed; trial balance back to zero; posted entries never edited", { skip: !enabled }, async () => {
+  const { fixCheck } = await import("../src/lib/ledger/integrity-fix.ts");
+  const owner = { id: 1, legal_business_id: A };
+  const [before] = await pool.query("SELECT id, journal_no, entry_date, status FROM acct_journal_entries WHERE legal_business_id = ? AND journal_no IN ('A-UNBAL', 'A-HEADING') ORDER BY id", [A]);
+  const s1 = await fixCheck(pool, owner, "balanced", "2026-12-16");
+  assert.equal(s1.fixed, 1, JSON.stringify(s1)); // A-UNBAL; A-ONE-LINE has a zero line only: nothing to undo
+  const s2 = await fixCheck(pool, owner, "accounts", "2026-12-16");
+  assert.equal(s2.fixed, 1, JSON.stringify(s2));
+  const r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.equal(ok(r, "balanced").findings.some((f) => f.ref === "A-UNBAL"), false);
+  assert.equal(ok(r, "accounts").ok, true);
+  assert.equal(ok(r, "trial").ok, true, "the 1 paisa difference is gone");
+  const [after] = await pool.query("SELECT id, journal_no, entry_date, status FROM acct_journal_entries WHERE legal_business_id = ? AND journal_no IN ('A-UNBAL', 'A-HEADING') ORDER BY id", [A]);
+  assert.deepEqual(after, before, "the original entries are unchanged (still posted, kept as they were)");
+});
+
+test("put right: an entry in a month that is not set up is left alone and reported as closed; drafts removed; counter raised", { skip: !enabled }, async () => {
+  const { fixCheck } = await import("../src/lib/ledger/integrity-fix.ts");
+  const owner = { id: 1, legal_business_id: A };
+  const d = await fixCheck(pool, owner, "dates", "2026-12-16");
+  assert.deepEqual([d.fixed, d.closed.length], [0, 1], JSON.stringify(d));
+  const [[still]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE o.journal_no = 'A-OUT-OF-MONTH' AND r.legal_business_id = ?", [A]);
+  assert.equal(Number(still.n), 0, "nothing half-done");
+  assert.equal((await fixCheck(pool, owner, "drafts", "2026-12-16")).fixed, 1);
+  assert.equal((await fixCheck(pool, owner, "counter", "2026-12-16")).fixed, 1);
+  const r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.equal(ok(r, "drafts").ok, true);
+  assert.equal(ok(r, "counter").ok, true);
+  // Another company's findings were never touched.
+  const rb = await getBooksIntegrity(pool, B, "2026-12-16");
+  assert.deepEqual(ok(rb, "balanced").findings.map((f) => f.ref), ["B-UNBAL"]);
+  assert.equal((await fixCheck(pool, owner, "mirrors", "2026-12-16")).failed.length, 1, "no automatic fix for a reversal that is not a mirror");
+});

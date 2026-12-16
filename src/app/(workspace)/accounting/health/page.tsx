@@ -9,6 +9,8 @@ import { isAutoPostOn } from "@/lib/ledger/auto-post";
 import { getBooksIntegrity } from "@/lib/ledger/integrity";
 import { todayInIndia } from "@/lib/reports/money";
 import { retryPostingAction, reverseStaleEntriesAction } from "@/lib/posting-retry-actions";
+import { fixIntegrityCheckAction } from "@/lib/integrity-fix-actions";
+import { FIXABLE_CHECKS } from "@/lib/ledger/integrity-fix";
 import { getStockTieOut } from "@/lib/ledger/stock-tieout";
 import { missingMigrations } from "@/lib/migration-check";
 import { getCashTieOut } from "@/lib/reports/cash-tieout";
@@ -22,8 +24,10 @@ const WORDS: Record<string, string> = {
 };
 const nice = (t: string) => WORDS[t] ?? t.toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-async function Content({ searchParams }: { searchParams: Promise<{ retry?: string; closed?: string }> }) {
-  const { retry, closed } = await searchParams;
+type Q = { retry?: string; closed?: string; fixed?: string; already?: string; closedn?: string; failedn?: string; closedlist?: string; failedlist?: string; fixerror?: string };
+async function Content({ searchParams }: { searchParams: Promise<Q> }) {
+  const q = await searchParams;
+  const { retry, closed } = q;
   const user = await requireAccess("reports");
   const businessId = user.legal_business_id;
 
@@ -119,7 +123,15 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
 
       {/* Tracker 1.61 (16 Dec 2026), Ravi Shanker Vidapalapati: the books integrity check. */}
       <section style={box}>
-        <h2 style={{ marginTop: 0 }}>Books integrity</h2>
+        <h2 id="integrity" style={{ marginTop: 0 }}>Books integrity</h2>
+        {q.fixerror && <p style={bad}>Nothing was put right: the books could not be read just now. Try again in a minute.</p>}
+        {q.fixed !== undefined && (
+          <p style={Number(q.failedn) > 0 || Number(q.closedn) > 0 ? bad : good}>
+            Put right: {q.fixed}. {Number(q.already) > 0 && `Already right: ${q.already}. `}
+            {Number(q.closedn) > 0 && `Not changed because the month is closed: ${q.closedlist}. `}
+            {Number(q.failedn) > 0 && `Could not be put right: ${q.failedlist}.`}
+          </p>
+        )}
         {integrity.empty ? <p>Nothing is in the books yet, so there is nothing to check.</p> : (
           <>
             <p style={{ margin: "0 0 8px" }}>
@@ -139,6 +151,14 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
                         {c.findings.slice(0, SHOW).map((f, i) => <li key={i}>{f.text}</li>)}
                         {c.findings.length > SHOW && <li>…and {c.findings.length - SHOW} more in the Excel download</li>}
                       </ul>
+                      {/* Tracker 1.61 part B: owner only; every fix is a reversal or a posting, confirmed first. */}
+                      {user.role === "GROUP_OWNER" && (FIXABLE_CHECKS as readonly string[]).includes(c.key) && c.findings.some((f) => f.fix) && (
+                        <form action={fixIntegrityCheckAction}>
+                          <input type="hidden" name="check" value={c.key} />
+                          <SubmitButton label={`Put ${c.findings.filter((f) => f.fix).length === 1 ? "this" : `these ${c.findings.filter((f) => f.fix).length}`} right`}
+                            question={`Put right ${c.findings.filter((f) => f.fix).length} finding(s) of "${c.title}"? Entries are reversed (they stay in the books, marked reversed) and records are posted again from their current figures; drafts left behind are removed. Nothing in a closed month is changed. This is recorded with your name.`} />
+                        </form>
+                      )}
                     </details>
                   )}
                 </li>

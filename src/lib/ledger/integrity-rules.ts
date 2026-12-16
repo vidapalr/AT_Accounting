@@ -79,6 +79,8 @@ export type IntegrityInput = {
   stale?: Array<{ journalNo: string; sourceType: string; sourceId: number; changed: boolean }>;
   /** Records the books cannot take yet (no bank or cash account, account not mapped ...), with the reason. */
   problems?: string[];
+  /** Income tax payments that do not say where they were paid from (part C), with a matching Owner money entry if any. */
+  taxUnrecorded?: Array<{ id: number; paidOn: string; amountPaise: bigint; ownerMoneyEntry: string | null }>;
 };
 
 export type IntegrityReport = {
@@ -125,18 +127,23 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   const entry = (e: EntryRow) => `${e.journalNo}${e.sourceType ? ` (${e.sourceType.toLowerCase().replace(/_/g, " ")}${e.sourceId ? ` ${e.sourceId}` : ""})` : " (made by hand)"}`;
   const base = (e: EntryRow) => ({ ref: e.journalNo, date: e.entryDate, journalId: e.id, sourceType: e.sourceType ?? undefined, sourceId: e.sourceId ?? undefined });
 
-  // 1. Each entry balances, with at least two good lines.
-  const unbalanced = input.entries.filter((e) => e.debitPaise !== e.creditPaise || e.lines < 2);
+  /*
+   * 1. Each LIVE entry balances, with at least two good lines.
+   * Change (16 Dec 2026, tracker 1.61 part B): only live entries are judged here. Before: a reversed entry stayed on
+   * the list for ever, because posted entries can never change; once reversed, it and its mirror cancel out (the
+   * mirror check proves the reversal is exact, and the trial balance check covers the total).
+   */
+  const unbalanced = input.entries.filter((e) => live(e) && (e.debitPaise !== e.creditPaise || e.lines < 2));
   checks.push({
     key: "balanced", title: "Every entry balances (debits = credits)", ok: unbalanced.length === 0,
-    findings: unbalanced.map((e) => ({ ...base(e), text: e.lines < 2 ? `${entry(e)} has ${e.lines} line(s)` : `${entry(e)}: debits ${rupees(e.debitPaise)}, credits ${rupees(e.creditPaise)}`, amountPaise: e.debitPaise - e.creditPaise, fix: live(e) ? fixFor(e) : undefined })),
-    note: "An entry that does not balance makes the trial balance and the balance sheet wrong.",
+    findings: unbalanced.map((e) => ({ ...base(e), text: e.lines < 2 ? `${entry(e)} has ${e.lines} line(s)` : `${entry(e)}: debits ${rupees(e.debitPaise)}, credits ${rupees(e.creditPaise)}`, amountPaise: e.debitPaise - e.creditPaise, fix: e.debitPaise !== 0n || e.creditPaise !== 0n ? fixFor(e) : undefined })),
+    note: "An entry that does not balance makes the trial balance and the balance sheet wrong. An entry with no amounts changes no figure: nothing to put right (posted entries are always kept).",
   });
 
-  const badLines = input.entries.filter((e) => e.badLines > 0);
+  const badLines = input.entries.filter((e) => live(e) && e.badLines > 0);
   checks.push({
     key: "lines", title: "No line is negative, on both sides, or zero", ok: badLines.length === 0,
-    findings: badLines.map((e) => ({ ...base(e), text: `${entry(e)}: ${e.badLines} line(s) not right`, fix: live(e) ? fixFor(e) : undefined })),
+    findings: badLines.map((e) => ({ ...base(e), text: `${entry(e)}: ${e.badLines} line(s) not right`, fix: fixFor(e) })),
   });
 
   const closed = input.entries.filter((e) => e.closedAccountLines > 0 && live(e));
@@ -147,12 +154,12 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   });
 
   // 2. Dated inside its financial year and month.
-  const outside = input.entries.filter((e) =>
+  const outside = input.entries.filter((e) => live(e) && (
     e.yearStart === null || e.yearEnd === null || e.entryDate < e.yearStart || e.entryDate > e.yearEnd ||
-    (e.periodStart !== null && e.periodEnd !== null && (e.entryDate < e.periodStart || e.entryDate > e.periodEnd)));
+    (e.periodStart !== null && e.periodEnd !== null && (e.entryDate < e.periodStart || e.entryDate > e.periodEnd))));
   checks.push({
     key: "dates", title: "Every entry is dated inside its financial year and month", ok: outside.length === 0,
-    findings: outside.map((e) => ({ ...base(e), text: e.yearStart === null ? `${entry(e)} has no financial year` : `${entry(e)} dated ${e.entryDate}, outside its year ${e.yearStart} to ${e.yearEnd}${e.periodStart ? ` or month ${e.periodStart} to ${e.periodEnd}` : ""}`, fix: live(e) ? fixFor(e) : undefined })),
+    findings: outside.map((e) => ({ ...base(e), text: e.yearStart === null ? `${entry(e)} has no financial year` : `${entry(e)} dated ${e.entryDate}, outside its year ${e.yearStart} to ${e.yearEnd}${e.periodStart ? ` or month ${e.periodStart} to ${e.periodEnd}` : ""}`, fix: fixFor(e) })),
   });
 
   // 3. Reversals mirror their originals.
@@ -225,6 +232,15 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
     note: "Usually a bank or cash account not chosen, or an account not mapped (Accounting > Account mapping).",
   });
 
+  // 7c. Income tax payments say where they were paid from (tracker 1.61 part C; finding F1).
+  const tax = input.taxUnrecorded ?? [];
+  checks.push({
+    key: "tax", title: "Every income tax payment says where it was paid from", ok: tax.length === 0,
+    findings: tax.map((t) => ({ ref: `Tax payment ${t.id}`, date: t.paidOn, amountPaise: t.amountPaise,
+      text: `Income tax ${rupees(t.amountPaise)} paid ${t.paidOn}: paid from not recorded${t.ownerMoneyEntry ? ` (Owner money ${t.ownerMoneyEntry} has the same date and amount: probably "Already entered in Owner money")` : ""}` })),
+    note: "Choose \"Paid from\" on Tax > Tax paid. Paid from the business, it is then booked as the owner's drawings.",
+  });
+
   // 8. Trial balance and balance sheet.
   let debit = 0n, credit = 0n;
   for (const t of input.totals) { debit += t.debit; credit += t.credit; }
@@ -241,7 +257,7 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   return {
     checks,
     allOk: checks.every((c) => c.ok),
-    empty: input.entries.length === 0 && input.drafts.length === 0 && input.waiting.length === 0 && problems.length === 0,
+    empty: input.entries.length === 0 && input.drafts.length === 0 && input.waiting.length === 0 && problems.length === 0 && tax.length === 0,
     trialBalance: { debit, credit },
     balanceSheet: sheet,
   };

@@ -10,6 +10,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 
 import { parseMoney } from "./posting-rules.ts";
+import { isMissingColumn, isMissingTable } from "../db-errors.ts";
 import { getSyncStatus, type SyncStatus } from "./sync-status.ts";
 import type { Queryable } from "./source-events.ts";
 import { checkBooks, type IntegrityReport, type EntryRow, type MirrorProblem, type DraftRow, type CounterRow, type AccountTotal, type WaitingRow } from "./integrity-rules.ts";
@@ -123,6 +124,25 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
     reversedByHand: byHand.has(`${d.sourceType}#${d.sourceId}`),
   }));
 
+  /*
+   * Income tax payments with no "paid from" (tracker 1.61 part C). No tax table yet (089 not run): none. Column not
+   * there yet (137 not run): every active payment is "not recorded". Any other failure stops the check.
+   */
+  let taxRows: Row[] = [];
+  const taxSql = (where: string) =>
+    `SELECT c.id, DATE_FORMAT(c.paid_on, '%Y-%m-%d') AS d, CAST(c.amount AS CHAR) AS amt,
+            (SELECT o.entry_no FROM acct_owner_money o WHERE o.legal_business_id = c.legal_business_id AND o.direction = 'OUT'
+                AND o.entry_date = c.paid_on AND o.amount = c.amount ORDER BY o.id LIMIT 1) AS owner_entry
+       FROM acct_tax_challans c WHERE c.legal_business_id = ? AND c.status = 'ACTIVE' ${where} ORDER BY c.paid_on, c.id`;
+  try {
+    taxRows = await q(conn, taxSql("AND c.paid_from IS NULL"), [businessId]);
+  } catch (e) {
+    if (isMissingTable(e)) taxRows = [];
+    else if (isMissingColumn(e)) taxRows = await q(conn, taxSql(""), [businessId]);
+    else throw e;
+  }
+  const taxUnrecorded = taxRows.map((r) => ({ id: Number(r.id), paidOn: String(r.d), amountPaise: paise(r.amt), ownerMoneyEntry: str(r.owner_entry) }));
+
   const stale = sync.stale.map((x) => ({ journalNo: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, changed: x.changed }));
-  return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems }), sync };
+  return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded }), sync };
 }
