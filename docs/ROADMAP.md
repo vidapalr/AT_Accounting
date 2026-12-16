@@ -100,6 +100,15 @@ Order:
    - Every report figure opens to its journals, then the source record, then who did it and when.
    - The audit export covers each step.
 
+**1.61 Books integrity check (16 Dec 2026).** Author: Ravi Shanker Vidapalapati.
+- **Rules:** `src/lib/ledger/integrity-rules.ts` (pure).
+- **Reader:** `integrity.ts` reads per company and reuses `getSyncStatus`.
+- **Fixes:** `integrity-fix.ts`, reversal or posting only, one transaction per finding. It shares `reverseJournalInTx` with edit reversals (`reverse-in-tx.ts`).
+- **Screen:** Accounting > Health "Books integrity", with the download `/api/ledger/integrity`.
+- **Live SQL:** `scripts/books-integrity-check.sql`.
+- **Root cause fixed:** "Put these right" on a changed record now uses an "Edited:" reason, so it is posted again.
+- **Income tax (migration 137):** "Paid from" on challans. Business money posts as drawings (`TAX_CHALLAN`), and removal reverses it. A new payment matching an Owner money entry must be confirmed. Older payments without "paid from" are listed by the integrity check.
+
 ## 5. Channels: what is free and what is not
 
 | Need | Free route | Paid or limited route | Notes |
