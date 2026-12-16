@@ -87,7 +87,8 @@ test("D16-02: a save that fails half-way leaves nothing behind, and the same for
 test("D16-01: 'Already entered in Owner money' links the exact entry: company, money out, date and amount; never twice", { skip: !enabled }, async () => {
   const om = await ownerMoney(T, "OUT", "2026-12-11", "2500.00");
   const pay = (x) => core.saveChallanCore(pool, user, base({ paidOn: "2026-12-11", amount: 250_000n, paidFrom: "OWNER_MONEY", ...x }));
-  assert.match((await pay({})).message, /Choose which Owner money entry/);
+  // Nothing picked and nothing of that date and amount: refused, saying all dates were searched (review D16b).
+  assert.match((await pay({ paidOn: "2026-12-09" })).message, /No Owner money withdrawal of ₹2500\.00 on 2026-12-09 was found \(all dates were searched\)/);
   assert.match((await pay({ ownerMoneyId: om, amount: 250_001n })).message, /must be the same/, "a paisa different");
   assert.match((await pay({ ownerMoneyId: om, paidOn: "2026-12-12" })).message, /must be the same/, "another day");
   const inEntry = await ownerMoney(T, "IN", "2026-12-11", "2500.00");
@@ -178,4 +179,107 @@ test("D16-03: removing a payment and automatic posting, in both orders and at on
   const { getBooksIntegrity } = await import("../src/lib/ledger/integrity.ts");
   const rep = await getBooksIntegrity(pool, T, "2026-12-16");
   for (const k of ["cancelled", "duplicates", "changed", "trial", "mirrors"]) assert.equal(rep.checks.find((x) => x.key === k).ok, true, k);
+});
+
+// ---- Review D16b (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+test("D16b: a missing, empty or invalid form reference is refused and nothing is saved; two opened forms both save", { skip: !enabled }, async () => {
+  const before = await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE legal_business_id = ?", [T]);
+  for (const token of [undefined, "", "not-a-uuid", "11111111-1111-4111-8111-11111111111Z"]) {
+    const r = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 70_000n, paidFrom: `CASH:${DRAWER}`, paidOn: "2026-12-05", separate: true }));
+    assert.equal(r.outcome, "refused", `token ${token}`);
+    assert.match(r.message, /reopen the page/);
+  }
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE legal_business_id = ?", [T]), before, "nothing saved");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_operation_keys WHERE legal_business_id = ? AND op_key NOT LIKE 'form-%'", [T]), 0, "no stray reference");
+  // The same ₹700 twice with a missing reference stays refused; with two opened forms both save (genuine payments).
+  const a = await core.saveChallanCore(pool, user, base({ amount: 70_000n, paidOn: "2026-12-05", separate: true }));
+  const b = await core.saveChallanCore(pool, user, base({ amount: 70_000n, paidOn: "2026-12-05", separate: true }));
+  assert.equal(a.outcome, "saved"); assert.equal(b.outcome, "saved");
+});
+
+test("D16b: receipt upload fails, then is added later on the same payment: one payment, one entry, one receipt, history kept", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  const p = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 88_800n, paidOn: "2026-12-06" }));
+  assert.equal(p.outcome, "saved");
+  // Storage fails (simulated): refused with a way forward; the payment stays.
+  const failed = await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: PNG, replace: false }, async () => { throw new Error("disk full"); });
+  assert.equal(failed.outcome, "refused");
+  assert.match(failed.message, /Upload receipt/);
+  // The same form sent again: the payment is "already" saved, and the receipt step now runs for it.
+  const again = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 88_800n, paidOn: "2026-12-06" }));
+  assert.deepEqual(again, { outcome: "already", id: p.id });
+  const added = await core.attachReceiptCore(pool, user, { challanId: again.id, bytes: PNG, replace: false }, async () => "key-1.png");
+  assert.equal(added.outcome, "added");
+  // Sent once more: it already has one, nothing added.
+  assert.equal((await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: PNG, replace: false }, async () => "key-2.png")).outcome, "has-one");
+  // Replaced deliberately: the old one is kept as removed.
+  const rep = await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: PNG, replace: true }, async () => "key-3.png");
+  assert.equal(rep.outcome, "replaced");
+  await autoPostPending(pool, T, { manual: true });
+  await autoPostPending(pool, T, { manual: true });
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE legal_business_id = ? AND amount = '888.00'", [T]), 1, "one tax payment");
+  assert.equal(await liveTax(p.id), 1, "one entry in the books");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_journal_entries WHERE legal_business_id = ? AND source_type = 'TAX_CHALLAN' AND source_id = ?", [T, p.id]), 1, "no second entry");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? AND status = 'ACTIVE'", [T, p.id]), 1, "one receipt linked");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? AND status = 'REMOVED'", [T, p.id]), 1, "the replaced one kept");
+  const [hist] = await pool.query("SELECT action FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'TAX_CHALLAN' AND subject_id = ? ORDER BY id", [T, p.id]);
+  assert.deepEqual(hist.map((h) => h.action), ["TAX_CHALLAN_ADDED", "TAX_RECEIPT_UPLOAD_FAILED", "TAX_RECEIPT_UPLOADED", "TAX_RECEIPT_REPLACED"], "upload history");
+  // A wrong file, or a removed payment: refused, nothing added.
+  assert.match((await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: Buffer.from("hello"), replace: true }, async () => "x")).message, /PDF, JPG or PNG/);
+  await core.cancelChallanCore(pool, user, p.id, 2026);
+  assert.equal((await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: PNG, replace: true }, async () => "x.png")).outcome, "refused");
+});
+
+test("D16b: Owner money is searched by date and amount over all dates: entry 501+ is found; too many is said", { skip: !enabled }, async () => {
+  // 600 withdrawals on later dates, and the one wanted on an old date (it would be number 601 in a latest-500 list).
+  const rows = Array.from({ length: 600 }, (_, i) => [T, `OM-BULK${i}`, "OUT", `2026-${String(5 + (i % 7)).padStart(2, "0")}-${String(1 + (i % 27)).padStart(2, "0")}`, `${1000 + i}.00`, "CASH", DRAWER, "CASH", 1]);
+  await pool.query("INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, cash_account_id, payment_method, created_by) VALUES ?", [rows]);
+  const old = await ownerMoney(T, "OUT", "2026-04-03", "4321.00");
+  const conn = await pool.getConnection();
+  try {
+    const found = await core.ownerMoneyMatches(conn, T, "2026-04-03", 432_100n);
+    assert.deepEqual(found.choices.map((c) => c.id), [old]);
+  } finally { conn.release(); }
+  // Nothing picked: the save finds it and links it.
+  const r = await core.saveChallanCore(pool, user, base({ paidOn: "2026-04-03", amount: 432_100n, paidFrom: "OWNER_MONEY" }));
+  assert.equal(r.outcome, "saved");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE id = ? AND owner_money_id = ?", [r.id, old]), 1);
+  // Two of the same date and amount: refused, naming them, until one is chosen.
+  const x = await ownerMoney(T, "OUT", "2026-04-04", "99.00"), y = await ownerMoney(T, "OUT", "2026-04-04", "99.00");
+  const two = await core.saveChallanCore(pool, user, base({ paidOn: "2026-04-04", amount: 9_900n, paidFrom: "OWNER_MONEY" }));
+  assert.equal(two.outcome, "refused");
+  assert.match(two.message, /2 Owner money withdrawals/);
+  assert.equal((await core.saveChallanCore(pool, user, base({ paidOn: "2026-04-04", amount: 9_900n, paidFrom: "OWNER_MONEY", ownerMoneyId: y }))).outcome, "saved");
+  assert.ok(x);
+  // More than the list shows: said so.
+  const many = Array.from({ length: core.MATCH_LIMIT + 3 }, (_, i) => [T, `OM-SAME${i}`, "OUT", "2026-04-05", "10.00", "CASH", DRAWER, "CASH", 1]);
+  await pool.query("INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, cash_account_id, payment_method, created_by) VALUES ?", [many]);
+  const c2 = await pool.getConnection();
+  try {
+    const m = await core.ownerMoneyMatches(c2, T, "2026-04-05", 1_000n);
+    assert.equal(m.choices.length, core.MATCH_LIMIT); assert.equal(m.more, true);
+  } finally { c2.release(); }
+});
+
+test("D16b: two connections: Owner money's tax check sees a tax payment saved after its transaction began", { skip: !enabled }, async () => {
+  const a = await pool.getConnection();
+  try {
+    await a.beginTransaction();
+    // Connection A reads first (its view of the data is fixed here under REPEATABLE READ) ...
+    await a.query("SELECT COUNT(*) FROM acct_tax_challans WHERE legal_business_id = ?", [T]);
+    // ... then connection B saves a business-paid tax and commits.
+    const t = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-07", amount: 12_300n, separate: true }));
+    assert.equal(t.outcome, "saved");
+    // A's check must still see it (a locking read sees the newest saved data).
+    assert.equal(await core.businessTaxOnSameDay(a, T, "2026-12-07", 12_300n), `income tax payment ${t.id}`);
+    await a.rollback();
+  } finally { a.release(); }
+  // And the Owner money save takes the company lock as its first statement (so its whole view is after the lock).
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/owner-money-actions.ts", import.meta.url), "utf8");
+  const begin = src.indexOf("await conn.beginTransaction();");
+  const next = src.indexOf("await conn.execute(", begin);
+  assert.match(src.slice(next, next + 120), /SELECT id FROM acct_legal_businesses WHERE id = \? FOR UPDATE/);
 });

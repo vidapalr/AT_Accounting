@@ -6,7 +6,7 @@ import type { RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
-import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
+import { claimRequiredOperation, moneyFormKey, ReferenceRequired, recordOperation } from "@/lib/operation-keys";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { billCreditSql } from "@/lib/supplier-ledger";
 import {
@@ -118,8 +118,17 @@ export async function paySupplierCore(
    * Before: posting an approval again (after an interruption) made a second supplier payment. Now: the reference is
    * claimed with the payment in one transaction; a second try opens the batch made the first time.
    */
-  const opKey = opKeyOf(form.get("op_key"));
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.61 review D16b "missing form reference"): the reference is the approval's or
+   * assistant draft's (op_key) or, for the screen form, its one-time token (submit_token), and it is REQUIRED.
+   * Before: only op_key was read, so a supplier payment typed on the screen had no double-tap protection at all, and a
+   * missing reference was treated as a fresh save. Now: missing or not valid, or the protection table missing:
+   * refused ("reload-form"), nothing saved. Two real entries on two opened forms both save.
+   */
+  const opKey = moneyFormKey(form);
   const ALREADY = Symbol("already-saved");
+  const SENT = Symbol("already-sent-for-approval");
   const conn = await db.getConnection();
   let outcome = "failed";
   let batchNo = "";
@@ -132,7 +141,9 @@ export async function paySupplierCore(
     // It runs BEFORE the reference is claimed, so every posting locks the request first, then the reference (the same
     // order as the final result step): two attempts wait for each other instead of deadlocking.
     if (opts.guard) await opts.guard(conn);
-    const used = await claimOperation(conn, businessId, opKey, user.id);
+    const used = await claimRequiredOperation(conn, businessId, opKey, user.id);
+    // Review D16b: the same form was already sent for approval (above the limit then): it is not also saved here.
+    if (used?.recordType === "APPROVAL_REQUEST") throw SENT;
     if (used) {
       batchNo = used.recordNo ?? "";
       throw ALREADY;
@@ -300,6 +311,10 @@ export async function paySupplierCore(
     await conn.rollback().catch(() => {});
     if (error === ALREADY) {
       outcome = "created"; // saved by the earlier try of the same approval
+    } else if (error === SENT) {
+      outcome = "already-sent";
+    } else if (error instanceof ReferenceRequired) {
+      outcome = "reload-form"; // review D16b: no reference, nothing saved
     } else {
       console.error("Supplier payment failed", error);
       outcome = error instanceof HandoverError ? "cash-notes" : "failed";

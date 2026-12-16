@@ -87,7 +87,8 @@ export function compareStockToBooks(moves: StockMove[], books: BookLine[]): Stoc
   };
 }
 
-export async function getStockTieOut(pool: Pool, businessId: number): Promise<StockTieOut> {
+// Change (16 Dec 2026, tracker 1.61 review D16b): also takes a connection (the integrity check reads inside its own).
+export async function getStockTieOut(pool: Pick<Pool, "execute"> & Parameters<typeof loadCodeMap>[0], businessId: number): Promise<StockTieOut> {
   const [mv] = await pool.execute<Row[]>(
     `SELECT source_type, source_id, division_id,
             SUM(CASE WHEN quantity_change < 0 THEN -ROUND(total_cost * 100) ELSE ROUND(total_cost * 100) END) AS paise

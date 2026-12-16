@@ -57,6 +57,7 @@ test("dates: outside the year, outside the month, no year; on the boundaries is 
 test("duplicates: the copy that matches the record is kept; if that cannot be told, nothing is offered", () => {
   const c = check(run({ entries: [E(1, { sourceId: 7, matchesRecord: false }), E(2, { sourceId: 7, matchesRecord: true }), E(3, { sourceId: 7, reversed: true }), E(4, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 }), E(5, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 })] }), "duplicates");
   assert.deepEqual(c.findings.map((f) => f.ref), ["JV-1"], "the older wrong one (₹5,000) is reversed, the matching one (₹7,000) kept");
+  assert.deepEqual(c.findings[0].journalIds, [1]);
   assert.equal(c.findings[0].fix, "reverse-entry");
   for (const m of [[true, true], [false, false], [null, null]]) {
     const n = check(run({ entries: [E(1, { sourceId: 7, matchesRecord: m[0] }), E(2, { sourceId: 7, matchesRecord: m[1] })] }), "duplicates");
@@ -83,7 +84,10 @@ test("drafts left behind: only system drafts, from 1,440 minutes, removed only i
 
 test("journal counter behind the highest number", () => {
   assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 9, highest: 10 }] }), "counter").ok, false);
-  assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 11, highest: 10 }] }), "counter").ok, true, "ahead is fine");
+  // Review D16b (16 Dec 2026): ahead means numbers were taken with no posted entry: reported, no automatic fix.
+  const ah = check(run({ counters: [{ yearLabel: "2026-27", counter: 11, highest: 10 }] }), "counter");
+  assert.equal(ah.ok, false);
+  assert.match(ah.findings[0].text, /11 were taken/); assert.equal(ah.findings[0].fix, undefined);
   // Review D16-06: missing numbers are reported (no automatic fix); behind and gaps are two findings.
   const g = check(run({ counters: [{ yearLabel: "2026-27", counter: 8, highest: 10, missing: [4, 7] }] }), "counter");
   assert.equal(g.findings.length, 2);
@@ -150,4 +154,49 @@ test("income tax payments without 'paid from' are listed, with a matching Owner 
   assert.match(c.findings[0].text, /OM-0007.*Already entered in Owner money/);
   assert.equal(c.findings[1].text.includes("Owner money"), false);
   assert.equal(c.findings[0].fix, undefined, "chosen by a person on the Tax screen, never guessed");
+});
+
+// ---- Review D16b (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+test("three copies of one record: ONE finding (as the SQL counts records), naming both copies to reverse", () => {
+  const c = check(run({ entries: [E(1, { sourceId: 7, matchesRecord: false }), E(2, { sourceId: 7, matchesRecord: true }), E(3, { sourceId: 7, matchesRecord: false })] }), "duplicates");
+  assert.equal(c.findings.length, 1);
+  assert.deepEqual(c.findings[0].journalIds, [1, 3]);
+  assert.match(c.findings[0].text, /JV-2 matches the record and is kept; JV-1, JV-3 are reversed/);
+  const n = check(run({ entries: [E(1, { sourceId: 7 }), E(2, { sourceId: 7 }), E(3, { sourceId: 7 })] }), "duplicates");
+  assert.equal(n.findings.length, 1); assert.equal(n.findings[0].fix, undefined); assert.match(n.findings[0].text, /3 copies/);
+});
+
+test("a record held for a person loses every other button: changed, cancelled, balanced, lines, accounts, dates", () => {
+  // Record 7 has two live copies neither of which matches (ambiguous); one copy is also unbalanced, has bad lines,
+  // a heading account and a wrong date; the record also shows as changed. Record 8 is a cancelled one not confirmed.
+  const r = run({
+    entries: [E(1, { sourceId: 7, creditPaise: 9_000n, badLines: 1, closedAccountLines: 1, entryDate: "2027-05-01" }), E(2, { sourceId: 7 }), E(3, { sourceId: 9, creditPaise: 9_000n })],
+    stale: [{ journalNo: "JV-1", sourceType: "SALES_INVOICE", sourceId: 7, changed: true, journalIds: [1, 2], confirmed: true },
+            { journalNo: "JV-8", sourceType: "SALES_INVOICE", sourceId: 8, changed: false, journalIds: [8], confirmed: false }],
+    problems: ["x"],
+  });
+  for (const key of ["balanced", "lines", "accounts", "dates", "changed"]) {
+    const f = check(r, key).findings.find((x) => x.sourceId === 7);
+    assert.ok(f, key);
+    assert.equal(f.fix, undefined, `${key}: no button for a held record`);
+    assert.match(f.text, /held: it is in the books more than once/, key);
+  }
+  assert.equal(check(r, "cancelled").findings[0].fix, undefined);
+  assert.equal(check(r, "balanced").findings.find((x) => x.sourceId === 9).fix, "reverse-and-repost", "another record keeps its button");
+  // A duplicate that CAN be told apart is also put right under duplicates only.
+  const m = run({ entries: [E(1, { sourceId: 7, matchesRecord: false, creditPaise: 9_000n }), E(2, { sourceId: 7, matchesRecord: true })] });
+  assert.equal(check(m, "duplicates").findings[0].fix, "reverse-entry");
+  assert.equal(check(m, "balanced").findings[0].fix, undefined);
+});
+
+test("numbers and stock: reported, never fixed by a button", () => {
+  const r = run({ badNumbers: [{ id: 1, journalNo: "AG-JV-2025-26-000001", yearLabel: "2026-27", why: "year" }, { id: 2, journalNo: "TJ-1", yearLabel: "2026-27", why: "format" }],
+    stockDiffers: [{ kind: "SALES_INVOICE", id: 5, stockPaise: 10_000n, booksPaise: 9_000n }] });
+  const n = check(r, "numbers");
+  assert.equal(n.findings.length, 2);
+  assert.match(n.findings[0].text, /numbered for another year/); assert.match(n.findings[1].text, /not numbered the app's way/);
+  const s = check(r, "stock");
+  assert.equal(s.ok, false); assert.equal(s.findings[0].amountPaise, 1_000n);
+  assert.ok([...n.findings, ...s.findings].every((f) => f.fix === undefined));
+  assert.equal(check(run({}), "numbers").ok, true); assert.equal(check(run({}), "stock").ok, true);
 });

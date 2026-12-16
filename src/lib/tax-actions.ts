@@ -10,7 +10,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
-import { cancelChallanCore, saveChallanCore, setPaidFromCore } from "@/lib/tax/challan-save";
+import { attachReceiptCore, cancelChallanCore, saveChallanCore, setPaidFromCore } from "@/lib/tax/challan-save";
 import { refreshScreens } from "@/lib/refresh";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { nextCode } from "@/lib/codes";
@@ -112,20 +112,41 @@ export async function addChallanAction(form: FormData): Promise<void> {
     paidFrom: text(form, "paid_from"), ownerMoneyId, separate: text(form, "separate_payment") === "1", submitToken: text(form, "submit_token"),
   }));
   if (saved.outcome === "refused") go(CHALLANS, { ...back, error: saved.message });
-  if (saved.outcome === "already") { refreshScreens(BASE); go(CHALLANS, { ...back, saved: "This payment was already saved (the form was sent twice); it is saved once." }); }
-  let receiptNote = "";
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16b), Ravi Shanker Vidapalapati: the receipt goes through
+   * attachReceiptCore, also when the same form is sent again. Before: a resent form stopped at "already saved", so a
+   * receipt whose upload had failed could never be added. Now: the payment is still saved once, and a receipt sent
+   * with it is added if the payment has none yet; a failure says to use "Upload receipt" on the row.
+   */
   const file = form.get("receipt");
-  if (saved.outcome === "saved" && file instanceof File && file.size > 0) {
-    try {
-      const stored = await storePaper(user.legal_business_id, user.id, year!, file, "CHALLAN", `Challan ${paidOn} Rs ${rupees(amount!)}`, { challanId: saved.id });
-      if (typeof stored === "string") receiptNote = ` The receipt was not stored: ${stored}`;
-    } catch (e) {
-      console.error("Tax receipt could not be stored:", e);
-      receiptNote = " The receipt could not be stored; add it again.";
-    }
+  let receiptNote = "";
+  const savedId = saved.outcome === "refused" ? null : saved.id;
+  if (file instanceof File && file.size > 0 && savedId) {
+    const r = await attachReceiptCore(db, user, { challanId: savedId, bytes: Buffer.from(await file.arrayBuffer()), replace: false })
+      .catch((e) => { console.error("Tax receipt could not be added:", e); return { outcome: "refused" as const, message: "The receipt could not be stored; use \"Upload receipt\" on the payment's row." }; });
+    if (r.outcome === "added") receiptNote = " The receipt is added.";
+    else if (r.outcome === "has-one") receiptNote = " It already has a receipt.";
+    else if (r.outcome === "refused") receiptNote = ` The receipt was not added: ${r.message}`;
   }
   refreshScreens(BASE);
+  if (saved.outcome === "already") go(CHALLANS, { ...back, saved: `This payment was already saved (the form was sent twice); it is saved once.${receiptNote}` });
   go(CHALLANS, { ...back, saved: `Tax payment saved.${receiptNote}` });
+}
+
+/** "Upload receipt" (or "Replace") on a saved tax payment's row (tracker 1.61 review D16b). */
+export async function uploadChallanReceiptAction(form: FormData): Promise<void> {
+  const user = await requireAccess("tax");
+  const year = yearOf(form);
+  const back = { year: String(year ?? "") };
+  const challanId = Number(text(form, "challan_id"));
+  const file = form.get("receipt");
+  if (!Number.isSafeInteger(challanId) || challanId <= 0) go(CHALLANS, { ...back, error: "That tax payment was not found." });
+  if (!(file instanceof File) || file.size === 0) go(CHALLANS, { ...back, error: "Choose the receipt file." });
+  const r = await attachReceiptCore(db, user, { challanId, bytes: Buffer.from(await (file as File).arrayBuffer()), replace: text(form, "replace") === "1" });
+  refreshScreens(BASE);
+  if (r.outcome === "refused") go(CHALLANS, { ...back, error: r.message });
+  if (r.outcome === "has-one") go(CHALLANS, { ...back, saved: "That payment already has a receipt. Use \"Replace\" to change it." });
+  go(CHALLANS, { ...back, saved: r.outcome === "replaced" ? "Receipt replaced. The earlier one is kept in the history." : "Receipt added to the tax payment." });
 }
 
 /**

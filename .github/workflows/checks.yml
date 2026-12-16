@@ -84,3 +84,5 @@ jobs:
           # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61 review D16-01..05): fixes all-or-nothing, tax payments, posting vs removal.
           NODE_PATH=tests/stubs node --import tsx --test tests/integrity-fix.integration.test.mjs
           NODE_PATH=tests/stubs node --import tsx --test tests/tax-challan-save.integration.test.mjs
+          # Review D16b (16 Dec 2026): automatic posting with 301 to 1,000 records, some failing.
+          NODE_PATH=tests/stubs node --import tsx --test tests/auto-post-fair.integration.test.mjs

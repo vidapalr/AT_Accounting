@@ -16,18 +16,21 @@
 --              its date when none is named)
 --   mirrors    every reversal is posted, NOT dated before its entry (a later date is allowed, as the Reverse screen
 --              allows), and line for line the entry's lines with debit and credit swapped (account, division, branch)
---   duplicates no record has more than one live entry (how_many = records; the screen also says which copy matches
---              the record and keeps that one)
+--   duplicates no record has more than one live entry (how_many = records, also for three or more copies; the
+--              screen shows one line per record, says which copy matches the record and keeps that one)
 --   drafts     no SYSTEM draft (one with a record type) is 1,440 minutes (24 hours) old or more; people's drafts are
 --              never counted
---   counter    each year: counter not behind the highest number used, and no number missing from 1 to the highest
---              (one row per problem: "behind" and "gaps" for the same year count as two, as on the screen)
+--   counter    each year: counter neither behind nor ahead of the highest number used, and no number missing from
+--              1 to the highest; only numbers carrying the year's own label count (one row per problem: "behind" or
+--              "ahead", and "gaps", for the same year count as two, as on the screen). Updated 16 Dec 2026, review D16b.
+--   numbers    every posted entry is numbered "<letters>-<letters>-<its year>-6 digits" (another year's label or
+--              another form is listed). A number used twice is refused by the database (unique per company).
 --   trial      all debits = all credits
 --   types      every account with a balance has the type its code is reported under (1 assets, 2 liabilities,
 --              3 capital, 4 income, 5 and up expenses)
 --   sheet      assets = liabilities + capital + profit (follows from "trial"; kept so the two reports agree)
 -- "Waiting", "reversed by hand", "changed after posting", "cancelled but still posted", "every record can be posted"
--- and "tax" use the app's posting rules: see them on Accounting > Health (they cannot be written as one query).
+-- "tax" and "stock" (stock records against the Inventory account, record by record) use the app's rules: see them on Accounting > Health (they cannot be written as one query).
 -- Result columns: company, check_name, result (OK / PROBLEM), how_many, amount_rupees, detail (first examples).
 
 SELECT b.id AS company, CONVERT('balanced' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS check_name,
@@ -118,15 +121,15 @@ SELECT b.id, 'drafts', IF(COUNT(j.id) = 0, 'OK', 'PROBLEM'), COUNT(j.id), NULL, 
 UNION ALL
 SELECT b.id, 'counter', IF(COUNT(c.label) = 0, 'OK', 'PROBLEM'), COUNT(c.label), NULL, CONVERT(LEFT(GROUP_CONCAT(c.label SEPARATOR '; '), 500) USING utf8mb4) COLLATE utf8mb4_unicode_ci
   FROM acct_legal_businesses b
-  LEFT JOIN (SELECT n.legal_business_id, CONCAT(n.label, ': counter ', n.last_number, ', highest ', n.highest) AS label
-               FROM (SELECT s.legal_business_id, y.label, s.last_number, MAX(CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)) AS highest,
-                            COUNT(DISTINCT CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)) AS used
+  LEFT JOIN (SELECT n.legal_business_id, CONCAT(n.label, ': counter ', n.last_number, ', highest ', n.highest, IF(n.last_number < n.highest, ' (behind)', ' (ahead)')) AS label
+               FROM (SELECT s.legal_business_id, y.label, s.last_number,
+                            COALESCE(MAX(CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)), 0) AS highest
                        FROM acct_journal_post_sequences s
                        JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
-                       JOIN acct_journal_entries j ON j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
-                        AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$'
+                       LEFT JOIN acct_journal_entries j ON j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
+                        AND j.status = 'POSTED' AND CONVERT(j.journal_no USING utf8mb4) COLLATE utf8mb4_unicode_ci REGEXP CONVERT(CONCAT('^[A-Z]+-[A-Z]+-', y.label, '-[0-9]{6}$') USING utf8mb4) COLLATE utf8mb4_unicode_ci
                       GROUP BY s.legal_business_id, s.financial_year_id, y.label, s.last_number) n
-              WHERE n.last_number < n.highest
+              WHERE n.last_number <> n.highest
              UNION ALL
              SELECT n.legal_business_id, CONCAT(n.label, ': ', n.highest - n.used, ' number(s) missing up to ', n.highest)
                FROM (SELECT s.legal_business_id, y.label, MAX(CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)) AS highest,
@@ -134,9 +137,15 @@ SELECT b.id, 'counter', IF(COUNT(c.label) = 0, 'OK', 'PROBLEM'), COUNT(c.label),
                        FROM acct_journal_post_sequences s
                        JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
                        JOIN acct_journal_entries j ON j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
-                        AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$'
+                        AND j.status = 'POSTED' AND CONVERT(j.journal_no USING utf8mb4) COLLATE utf8mb4_unicode_ci REGEXP CONVERT(CONCAT('^[A-Z]+-[A-Z]+-', y.label, '-[0-9]{6}$') USING utf8mb4) COLLATE utf8mb4_unicode_ci
                       GROUP BY s.legal_business_id, s.financial_year_id, y.label) n
               WHERE n.used < n.highest) c ON c.legal_business_id = b.id
+ GROUP BY b.id
+UNION ALL
+SELECT b.id, 'numbers', IF(COUNT(j.id) = 0, 'OK', 'PROBLEM'), COUNT(j.id), NULL, CONVERT(LEFT(GROUP_CONCAT(j.journal_no ORDER BY j.id SEPARATOR ', '), 500) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+  FROM acct_legal_businesses b
+  LEFT JOIN (acct_journal_entries j JOIN acct_financial_years y ON y.id = j.financial_year_id AND y.legal_business_id = j.legal_business_id)
+    ON j.legal_business_id = b.id AND j.status = 'POSTED' AND NOT (CONVERT(j.journal_no USING utf8mb4) COLLATE utf8mb4_unicode_ci REGEXP CONVERT(CONCAT('^[A-Z]+-[A-Z]+-', y.label, '-[0-9]{6}$') USING utf8mb4) COLLATE utf8mb4_unicode_ci)
  GROUP BY b.id
 UNION ALL
 SELECT b.id, 'trial', IF(COALESCE(SUM(l.debit), 0) = COALESCE(SUM(l.credit), 0), 'OK', 'PROBLEM'), COUNT(l.id),
@@ -170,4 +179,4 @@ SELECT b.id, 'sheet',
   LEFT JOIN acct_journal_lines l ON l.journal_entry_id = j.id AND l.legal_business_id = j.legal_business_id
   LEFT JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
  GROUP BY b.id
-ORDER BY company, FIELD(check_name, 'balanced', 'lines', 'accounts', 'dates', 'mirrors', 'duplicates', 'drafts', 'counter', 'trial', 'types', 'sheet');
+ORDER BY company, FIELD(check_name, 'balanced', 'lines', 'accounts', 'dates', 'mirrors', 'duplicates', 'drafts', 'counter', 'numbers', 'trial', 'types', 'sheet');

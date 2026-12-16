@@ -8,7 +8,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { holdApprovedRequest, markRequestGiven, RequestProblem } from "@/lib/staff-advance-request";
-import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
+import { claimRequiredOperation, ReferenceRequired, REOPEN_FORM, moneyFormKey, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 
@@ -65,12 +65,16 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
    * Before: approving the same draft again after a timeout gave a second advance. Now: the reference is claimed with
    * the advance in one transaction; a second try shows the advance given the first time. Why: no money paid twice.
    */
-  const opKey = opKeyOf(form.get("op_key"));
+  // Change (16 Dec 2026, tracker 1.61 review D16b): the screen form's one-time token too, and REQUIRED. Before: only an
+  // assistant draft had a reference, so a double tap on the screen gave the advance twice; a missing one was "fresh".
+  const opKey = moneyFormKey(form);
   const conn: PoolConnection = await db.getConnection();
   let target = `${PAGE}?error=${encodeURIComponent("The advance could not be saved. Nothing was changed.")}`;
   try {
     await conn.beginTransaction();
-    const used = await claimOperation(conn, businessId, opKey, user.id);
+    let used;
+    try { used = await claimRequiredOperation(conn, businessId, opKey, user.id); }
+    catch (e) { if (e instanceof ReferenceRequired) throw new Stop(REOPEN_FORM); throw e; }
     if (used) throw new AlreadyGiven(used.link ?? `${PAGE}?saved=${encodeURIComponent("Already given earlier from this draft. Nothing was given twice.")}`);
     const [emps] = await conn.execute<Row[]>(
       `SELECT id, full_name FROM acct_employees WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,

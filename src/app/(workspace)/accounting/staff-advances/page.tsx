@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { todayInIndia } from "@/lib/format";
 import { paymentAccounts } from "@/lib/payment-accounts";
 import CashCounter from "@/components/accounting/CashCounter";
@@ -105,6 +106,8 @@ async function Content({ searchParams }: Props) {
   const plainForm = (
     <form action={giveStaffAdvanceAction} style={formGrid}>
       <input type="hidden" name="mode" value="PLAIN" />
+      {/* Review D16b (16 Dec 2026): one-time reference; a double tap gives the advance once. */}
+      <input type="hidden" name="submit_token" value={randomUUID()} />
       <label>Person
         <select name="employee_id" required defaultValue={!requestLink && /^\d{1,10}$/.test(query.employee ?? "") ? String(query.employee) : ""} style={field}>
           <option value="" disabled>Choose…</option>
@@ -152,6 +155,8 @@ async function Content({ searchParams }: Props) {
             <h2>Give the advance for request #{String(request.id)}</h2>
             <form action={giveStaffAdvanceAction} style={formGrid}>
               <input type="hidden" name="mode" value="REQUEST" />
+              {/* Review D16b (16 Dec 2026): one-time reference; a double tap gives the advance once. */}
+              <input type="hidden" name="submit_token" value={randomUUID()} />
               <input type="hidden" name="request_id" value={String(request.id)} />
               <input type="hidden" name="employee_id" value={String(request.employee_id)} />
               <input type="hidden" name="amount" value={String(Number(request.amount))} />

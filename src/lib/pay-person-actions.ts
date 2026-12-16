@@ -10,6 +10,7 @@ import { audit } from "@/lib/audit";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
 import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
 import { nextTransferNo, splitParts, type TransferLine } from "@/lib/pay-person";
+import { claimRequiredOperation, formKey, recordOperation, ReferenceRequired, REOPEN_FORM, uuidFromKey } from "@/lib/operation-keys";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -56,6 +57,32 @@ export async function payPersonAction(form: FormData): Promise<void> {
     if (s.length !== 1) fail("A supplier part is not linked to this person.");
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.61 review D16b "missing form reference"): the form's one-time reference is
+   * required and claimed once for the whole transfer, so sending the form twice does not make the parts twice.
+   * Before: no reference at all; a double tap made every supplier and investor part twice. Each supplier part gets
+   * its own reference made from the form's (the supplier payment save now requires one). If a part fails, the
+   * message lists what was saved; the rest is entered on a newly opened form.
+   */
+  const formRef = formKey(read(form, "submit_token"));
+  if (!formRef) fail(REOPEN_FORM);
+  {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const used = await claimRequiredOperation(conn, businessId, formRef, user.id);
+      if (used) { await conn.rollback(); fail(`This transfer was already sent${used.recordNo ? ` (${used.recordNo})` : ""}. Nothing was saved twice; check the statement below.`); }
+      await recordOperation(conn, businessId, formRef, { type: "PAY_PERSON", id: partyId, no: null, link: page });
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      if (e instanceof ReferenceRequired) fail(REOPEN_FORM);
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
   const transferNo = await nextTransferNo(db, businessId);
   const done: string[] = [];
   const failed: string[] = [];
@@ -72,6 +99,7 @@ export async function payPersonAction(form: FormData): Promise<void> {
       f.set("source_bank_account_id", String(bankId));
       f.set("payment_reference", reference);
       f.set("remarks", `${transferNo}${remarks ? ` ${remarks}` : ""}`);
+      f.set("op_key", formKey(uuidFromKey(businessId, `${formRef}:part:${lines.indexOf(l)}`)) ?? "");
       let url = "";
       try {
         await paySupplierCore(user, f, { activeDivisionId: l.divisionId });

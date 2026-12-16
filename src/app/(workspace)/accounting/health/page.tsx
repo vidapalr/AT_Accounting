@@ -8,7 +8,7 @@ import { requireAccess } from "@/lib/auth";
 import { isAutoPostOn } from "@/lib/ledger/auto-post";
 import { getBooksIntegrity } from "@/lib/ledger/integrity";
 import { todayInIndia } from "@/lib/reports/money";
-import { retryPostingAction, reverseStaleEntriesAction } from "@/lib/posting-retry-actions";
+import { retryPostingAction } from "@/lib/posting-retry-actions";
 import { fixIntegrityCheckAction } from "@/lib/integrity-fix-actions";
 import { FIXABLE_CHECKS } from "@/lib/ledger/integrity-fix";
 import { getStockTieOut } from "@/lib/ledger/stock-tieout";
@@ -83,7 +83,7 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
     : null;
   const retryText = retry === "busy" ? "Posting is already running. Wait a minute and look again."
     : retry === "error" ? "Could not run. Nothing was changed."
-    : /^posted-(\d+)-failed-(\d+)$/.test(retry ?? "") ? (() => { const m = /^posted-(\d+)-failed-(\d+)$/.exec(retry ?? "")!; return `Done: ${m[1]} posted, ${m[2]} could not be posted.`; })()
+    : /^posted-(\d+)-failed-(\d+)(-left-(\d+))?$/.test(retry ?? "") ? (() => { const m = /^posted-(\d+)-failed-(\d+)(-left-(\d+))?$/.exec(retry ?? "")!; return `Done: ${m[1]} posted, ${m[2]} could not be posted.${Number(m[4] ?? 0) > 0 ? ` ${m[4]} more are waiting: press again, or the timed job posts them.` : ""}`; })()
     : "";
 
   const tie = await getStockTieOut(db, businessId).catch(() => null);
@@ -291,12 +291,11 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
           </ul>
         )}
         {fixText && <p><strong>{fixText}</strong></p>}
-        {sync.stale.length > 0 && user.role === "GROUP_OWNER" && (
-          <form action={reverseStaleEntriesAction}>
-            <SubmitButton label={`Put these ${sync.stale.length} right`}
-              question={`Reverse ${sync.stale.length} old entr${sync.stale.length === 1 ? "y" : "ies"} in the books? Each stays in the books marked reversed; a changed record is then posted again with its new figures.`} />
-            <span style={{ color: "#64748b", marginLeft: 10 }}>Reverses each old entry on its own date. Nothing is deleted.</span>
-          </form>
+        {/* Change (16 Dec 2026, tracker 1.61 review D16b), Ravi Shanker Vidapalapati: one way to correct the books.
+            Before: a separate "Put these right" button with its own rules. Now: a link to the same checks in Books
+            integrity, whose "Put right" buttons are the only correction path. */}
+        {sync.stale.length > 0 && (
+          <p><a href="#integrity">Put these right under Books integrity below</a> (&quot;changed after posting&quot; and &quot;cancelled but still in the books&quot;).</p>
         )}
         {sync.warnings.length > 0 && <ul>{sync.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       </section>

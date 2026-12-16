@@ -96,10 +96,30 @@ class Refused extends Error { constructor(readonly kind: "closed" | "failed" | "
  *    mapped) or the new entry does not match the record, the whole fix is rolled back and the original entry stays.
  *    Before: the reversal was kept with only a warning, and the fix was counted as done.
  */
-async function fixOne(conn: PoolConnection, businessId: number, userId: number, checkTitle: string, f: Finding): Promise<void> {
+async function fixOne(conn: PoolConnection, businessId: number, userId: number, checkKey: string, checkTitle: string, f: Finding): Promise<void> {
   const reason = (edited: boolean) => `${edited ? "Edited: " : ""}integrity fix (${checkTitle})`;
   const ids = f.journalIds ?? (f.journalId ? [f.journalId] : []);
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16b), Ravi Shanker Vidapalapati: before reversing anything for a record,
+   * its live entries are read again under the company lock and must be exactly what the check judged: for
+   * "duplicates", the copies named plus the one kept; for every other check, exactly the entries named. If another
+   * entry appeared (a duplicate made since) or one went, nothing is changed and the owner is asked to check again.
+   * Before: the judged entries were reversed even if the record's entries had changed since the check.
+   */
+  const recheck = async () => {
+    if (!f.sourceType || !f.sourceId || f.sourceType === "JOURNAL_REVERSAL") return;
+    const [rows] = await conn.execute<Row[]>(
+      `SELECT j.id FROM acct_journal_entries j
+        WHERE j.legal_business_id = ? AND j.source_type = ? AND j.source_id = ? AND j.status = 'POSTED'
+          AND NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id)
+        FOR UPDATE`, [businessId, f.sourceType, f.sourceId]);
+    const now = rows.map((r) => Number(r.id));
+    if (!ids.every((id) => now.includes(id))) throw new Refused("already", f.ref);
+    const expected = checkKey === "duplicates" ? ids.length + 1 : ids.length;
+    if (now.length !== expected) throw new Refused("failed", `${f.ref}: the record's entries changed since the check (now ${now.length} live); nothing was changed, check again`);
+  };
   const reverseAll = async (edited: boolean) => {
+    await recheck();
     if (ids.length === 0) throw new Refused("failed", `${f.ref}: no entry named`);
     for (const journalId of ids) {
       const r = await reverseJournalInTx(conn, { businessId, userId, journalId, reason: reason(edited) });
@@ -150,7 +170,7 @@ async function fixOne(conn: PoolConnection, businessId: number, userId: number, 
            JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
             SET s.last_number = GREATEST(s.last_number, (SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)), 0)
                   FROM acct_journal_entries j WHERE j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
-                   AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$'))
+                   AND j.status = 'POSTED' AND CONVERT(j.journal_no USING utf8mb4) COLLATE utf8mb4_unicode_ci REGEXP CONVERT(CONCAT('^[A-Z]+-[A-Z]+-', y.label, '-[0-9]{6}$') USING utf8mb4) COLLATE utf8mb4_unicode_ci))
           WHERE s.legal_business_id = ? AND y.label = ?`, [businessId, f.ref]);
       if ((u as { affectedRows?: number }).affectedRows !== 1) throw new Refused("already", f.ref);
       await audit(conn, { businessId, userId, action: "JOURNAL_COUNTER_RAISED", subject: "FINANCIAL_YEAR", subjectId: 0, details: { year: f.ref } });
@@ -175,7 +195,7 @@ export async function fixCheck(pool: Pool, actor: { id: number; legal_business_i
     if (!f.fix) continue; // e.g. an entry with no lines: nothing in the books to undo
     try {
       await inLockedTx(pool, actor.legal_business_id, async (conn) => {
-        await fixOne(conn, actor.legal_business_id, actor.id, check.title, f);
+        await fixOne(conn, actor.legal_business_id, actor.id, check.key, check.title, f);
         await audit(conn, { businessId: actor.legal_business_id, userId: actor.id, action: "INTEGRITY_FIXED", subject: "JOURNAL", subjectId: f.journalId ?? f.journalIds?.[0] ?? 0, details: { check: checkKey, finding: f.text, fix: f.fix, journalIds: f.journalIds ?? (f.journalId ? [f.journalId] : []) } });
       });
       summary.fixed += 1;
