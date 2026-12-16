@@ -6,7 +6,8 @@ import { db } from "@/lib/db";
 import SubmitButton from "@/components/SubmitButton";
 import { requireAccess } from "@/lib/auth";
 import { isAutoPostOn } from "@/lib/ledger/auto-post";
-import { getSyncStatus } from "@/lib/ledger/sync-status";
+import { getBooksIntegrity } from "@/lib/ledger/integrity";
+import { todayInIndia } from "@/lib/reports/money";
 import { retryPostingAction, reverseStaleEntriesAction } from "@/lib/posting-retry-actions";
 import { getStockTieOut } from "@/lib/ledger/stock-tieout";
 import { missingMigrations } from "@/lib/migration-check";
@@ -27,11 +28,15 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
   const businessId = user.legal_business_id;
 
   // A record that cannot be read stops the check (review 02); the page still opens and says so (D1-04).
-  const [autoOn, sync] = await Promise.all([
+  // Tracker 1.61 (16 Dec 2026), Ravi Shanker Vidapalapati: the books integrity check runs here too; it includes the
+  // record comparison (sync), so it is read once. Before: getSyncStatus alone. Now: getBooksIntegrity, which calls it.
+  // Any failure still shows "could not be checked", never "all OK".
+  const [autoOn, integrity] = await Promise.all([
     isAutoPostOn(db, businessId).catch(() => false),
-    getSyncStatus(db, businessId).catch((error) => { console.error("Accounting health: records could not be read", error); return null; }),
+    getBooksIntegrity(db, businessId, todayInIndia()).catch((error) => { console.error("Accounting health: records could not be read", error); return null; }),
   ]);
-  if (!sync) {
+  const sync = integrity?.sync ?? null;
+  if (!sync || !integrity) {
     return (
       <main style={{ padding: 24, maxWidth: 900 }}>
         <h1>Accounting health</h1>
@@ -90,7 +95,8 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
   const byType = new Map<string, string[]>();
   for (const d of sync.pending) byType.set(d.sourceType, [...(byType.get(d.sourceType) ?? []), d.description]);
   const review = sync.changedAfterPosting.length + sync.noLongerValid.length + sync.problems.length;
-  const allGood = sync.pending.length === 0 && review === 0;
+  const allGood = sync.pending.length === 0 && review === 0 && integrity.allOk;
+  const SHOW = 50; // per check on screen; the Excel download has every finding
   const openingOk = batches.length > 0 && Number(openPosted[0]?.n ?? 0) > 0;
 
   return (
@@ -109,6 +115,37 @@ async function Content({ searchParams }: { searchParams: Promise<{ retry?: strin
           Automatic posting is <strong>{autoOn ? "ON" : "OFF"}</strong>. Last automatic posting: <strong>{last[0]?.at ? String(last[0].at) : "none yet"}</strong>.{" "}
           <Link href="/accounting/reports">Open Reports to post or change this</Link>
         </p>
+      </section>
+
+      {/* Tracker 1.61 (16 Dec 2026), Ravi Shanker Vidapalapati: the books integrity check. */}
+      <section style={box}>
+        <h2 style={{ marginTop: 0 }}>Books integrity</h2>
+        {integrity.empty ? <p>Nothing is in the books yet, so there is nothing to check.</p> : (
+          <>
+            <p style={{ margin: "0 0 8px" }}>
+              {integrity.allOk
+                ? <span style={good}>All {integrity.checks.length} checks passed. Trial balance: {rupees(integrity.trialBalance.debit)} on each side.</span>
+                : <span style={bad}>{integrity.checks.filter((c) => !c.ok).length} of {integrity.checks.length} checks need attention.</span>}{" "}
+              <a href="/api/ledger/integrity">Download every finding (Excel)</a>
+            </p>
+            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+              {integrity.checks.map((c) => (
+                <li key={c.key} style={{ margin: "6px 0" }}>
+                  {c.ok ? <span style={good}>✓ {c.title}</span> : (
+                    <details>
+                      <summary><span style={bad}>✗ {c.title}</span>: {c.findings.length}</summary>
+                      {c.note && <p style={{ color: "#64748b", margin: "4px 0" }}>{c.note}</p>}
+                      <ul>
+                        {c.findings.slice(0, SHOW).map((f, i) => <li key={i}>{f.text}</li>)}
+                        {c.findings.length > SHOW && <li>…and {c.findings.length - SHOW} more in the Excel download</li>}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </section>
 
       <section style={box}>

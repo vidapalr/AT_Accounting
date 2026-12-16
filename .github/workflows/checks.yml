@@ -79,3 +79,5 @@ jobs:
           NODE_PATH=tests/stubs node --import tsx --test tests/month-close.integration.test.mjs
           # Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59): one-time references and approval requests on a real database.
           NODE_PATH=tests/stubs node --import tsx --test tests/operation-keys.integration.test.mjs
+          # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61): books integrity check with planted faults.
+          NODE_PATH=tests/stubs node --import tsx --test tests/books-integrity.integration.test.mjs

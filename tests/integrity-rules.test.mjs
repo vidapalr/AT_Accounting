@@ -1,0 +1,103 @@
+// Author: Ravi Shanker Vidapalapati
+// Created (16 Dec 2026, tracker 1.61): the books integrity rules, each with a passing and a failing case.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { checkBooks, balanceSheetDifference, daysBetween, WAIT_DAYS, DRAFT_HOURS } from "../src/lib/ledger/integrity-rules.ts";
+
+const E = (id, x = {}) => ({
+  id, journalNo: `JV-${id}`, entryDate: "2026-12-10", sourceType: "SALES_INVOICE", sourceId: id, lines: 2,
+  debitPaise: 10_000n, creditPaise: 10_000n, badLines: 0, closedAccountLines: 0,
+  yearStart: "2026-04-01", yearEnd: "2027-03-31", periodStart: "2026-12-01", periodEnd: "2026-12-31", reversed: false, ...x,
+});
+const base = { today: "2026-12-16", entries: [], mirrors: [], drafts: [], counters: [], totals: [], waiting: [] };
+const run = (x) => checkBooks({ ...base, ...x });
+const check = (r, key) => r.checks.find((c) => c.key === key);
+
+test("clean books: every check passes; empty books are reported as empty, not as checked", () => {
+  const r = run({ entries: [E(1), E(2)], totals: [{ accountCode: "1100", debit: 20_000n, credit: 0n }, { accountCode: "4000", debit: 0n, credit: 20_000n }], counters: [{ yearLabel: "2026-27", counter: 2, highest: 2 }] });
+  assert.equal(r.allOk, true, JSON.stringify(r.checks.filter((c) => !c.ok).map((c) => c.key)));
+  assert.equal(r.empty, false);
+  assert.equal(run({}).empty, true);
+});
+
+test("an entry that does not balance, or has fewer than two lines, is found to the paisa", () => {
+  const r = run({ entries: [E(1, { creditPaise: 9_999n }), E(2, { lines: 1, creditPaise: 10_000n }), E(3)] });
+  const c = check(r, "balanced");
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.findings.map((f) => f.ref), ["JV-1", "JV-2"]);
+  assert.equal(c.findings[0].amountPaise, 1n, "₹0.01 is a difference");
+  assert.equal(c.findings[0].fix, "reverse-and-repost", "a sourced entry is reversed and posted again");
+  assert.equal(run({ entries: [E(9, { sourceType: null, sourceId: null, creditPaise: 1n })] }).checks[0].findings[0].fix, "reverse-entry", "a hand-made entry is only reversed");
+  assert.equal(run({ entries: [E(9, { reversed: true, creditPaise: 1n })] }).checks[0].findings[0].fix, undefined, "already reversed: nothing to press");
+});
+
+test("bad lines and heading accounts", () => {
+  assert.equal(check(run({ entries: [E(1, { badLines: 1 })] }), "lines").ok, false);
+  assert.equal(check(run({ entries: [E(1, { closedAccountLines: 1 })] }), "accounts").ok, false);
+  assert.equal(check(run({ entries: [E(1, { closedAccountLines: 1, reversed: true })] }), "accounts").ok, true, "a reversed entry is no longer live");
+});
+
+test("dates: outside the year, outside the month, no year; on the boundaries is fine", () => {
+  const d = (x) => check(run({ entries: [E(1, x)] }), "dates");
+  assert.equal(d({ entryDate: "2026-04-01", periodStart: "2026-04-01", periodEnd: "2026-04-30" }).ok, true, "first day of the year");
+  assert.equal(d({ entryDate: "2027-03-31", periodStart: "2027-03-01", periodEnd: "2027-03-31" }).ok, true, "last day of the year");
+  assert.equal(d({ entryDate: "2027-04-01", periodStart: null, periodEnd: null }).ok, false, "a day after the year");
+  assert.equal(d({ entryDate: "2026-11-30" }).ok, false, "outside its month");
+  assert.equal(d({ yearStart: null, yearEnd: null }).ok, false, "no year");
+  assert.equal(d({ periodStart: null, periodEnd: null }).ok, true, "an entry that names no month is checked against the year only");
+});
+
+test("duplicates: a second live entry for the same record; reversed ones and reversal entries do not count", () => {
+  const c = check(run({ entries: [E(1, { sourceId: 7 }), E(2, { sourceId: 7 }), E(3, { sourceId: 7, reversed: true }), E(4, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 }), E(5, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 })] }), "duplicates");
+  assert.deepEqual(c.findings.map((f) => f.ref), ["JV-2"], "the first is kept, the later one is the duplicate");
+  assert.equal(c.findings[0].fix, "reverse-entry");
+  assert.equal(check(run({ entries: [E(1, { sourceId: 7 }), E(2, { sourceId: 7, sourceType: "SALES_RECEIPT" })] }), "duplicates").ok, true, "same id, different kind of record");
+  assert.equal(check(run({ entries: [E(1, { sourceType: null, sourceId: null }), E(2, { sourceType: null, sourceId: null })] }), "duplicates").ok, true, "hand-made entries are not records");
+});
+
+test("drafts left behind: only after the limit", () => {
+  const dr = (h) => ({ id: 1, draftNo: "D-1", entryDate: "2026-12-10", ageHours: h, description: "x" });
+  assert.equal(check(run({ drafts: [dr(DRAFT_HOURS)] }), "drafts").ok, true);
+  assert.equal(check(run({ drafts: [dr(DRAFT_HOURS + 1)] }), "drafts").findings[0].fix, "remove-draft");
+});
+
+test("journal counter behind the highest number", () => {
+  assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 9, highest: 10 }] }), "counter").ok, false);
+  assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 11, highest: 10 }] }), "counter").ok, true, "ahead is fine (a number can be skipped by a rolled-back post)");
+});
+
+test("waiting: more than WAIT_DAYS days is late; reversed by hand is listed separately", () => {
+  const w = (date, byHand = false) => ({ sourceType: "EXPENSE", sourceId: 1, description: "Rent", entryDate: date, reversedByHand: byHand });
+  assert.equal(WAIT_DAYS, 3);
+  assert.equal(check(run({ waiting: [w("2026-12-13")] }), "waiting").ok, true, "3 days: not yet late");
+  assert.equal(check(run({ waiting: [w("2026-12-12")] }), "waiting").ok, false, "4 days: late");
+  assert.equal(check(run({ waiting: [w("2026-12-20")] }), "waiting").ok, true, "dated in the future: not late");
+  const r = run({ waiting: [w("2026-12-16", true)] });
+  assert.equal(check(r, "reversed").ok, false);
+  assert.equal(check(r, "waiting").ok, true, "not counted twice");
+});
+
+test("trial balance and balance sheet: exact, and independent of the reports", () => {
+  const t = [{ accountCode: "1100", debit: 50_000n, credit: 0n }, { accountCode: "2000", debit: 0n, credit: 20_000n }, { accountCode: "3000", debit: 0n, credit: 10_000n }, { accountCode: "4000", debit: 0n, credit: 30_000n }, { accountCode: "5000", debit: 10_000n, credit: 0n }];
+  const r = run({ totals: t });
+  assert.equal(check(r, "trial").ok, true);
+  assert.deepEqual(r.balanceSheet, { assets: 50_000n, liabilitiesCapitalProfit: 50_000n, difference: 0n });
+  const off = run({ totals: [...t, { accountCode: "1200", debit: 1n, credit: 0n }] });
+  assert.equal(check(off, "trial").findings[0].amountPaise, 1n);
+  assert.equal(check(off, "sheet").ok, false);
+  assert.equal(balanceSheetDifference([{ accountCode: "?", debit: 5n, credit: 0n }]).difference, 5n, "a line on a missing account is not dropped");
+});
+
+test("daysBetween is plain calendar days (month and year ends, leap day)", () => {
+  assert.equal(daysBetween("2026-12-31", "2027-01-01"), 1);
+  assert.equal(daysBetween("2028-02-28", "2028-03-01"), 2);
+  assert.equal(daysBetween("2026-12-16", "2026-12-13"), -3);
+});
+
+test("records changed or cancelled after posting, and records that cannot be posted", () => {
+  const r = run({ stale: [{ journalNo: "JV-5", sourceType: "EXPENSE", sourceId: 5, changed: true }, { journalNo: "JV-6", sourceType: "SALES_INVOICE", sourceId: 6, changed: false }], problems: ["Expense payment 9: no bank or cash account recorded"] });
+  assert.equal(check(r, "changed").findings[0].fix, "reverse-and-repost");
+  assert.equal(check(r, "cancelled").findings[0].fix, "reverse-entry");
+  assert.equal(check(r, "problems").findings.length, 1);
+  assert.equal(run({ problems: ["x"] }).empty, false, "a record that cannot be posted means the books are not empty");
+});

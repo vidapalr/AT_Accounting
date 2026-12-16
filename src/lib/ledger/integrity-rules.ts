@@ -1,0 +1,248 @@
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.61, "Books integrity check"): the rules that say whether the books are sound, as
+ * pure functions over rows already read from the database (integrity.ts reads them; the live SQL script
+ * scripts/books-integrity-check.sql asks the same questions). Pure, so every rule is unit-tested and the screen, the
+ * live script and the tests cannot disagree.
+ *
+ * What it checks (owner's direction 15 Dec 2026; analysis doc "1.61 Books integrity check"):
+ *  - every posted entry has at least two lines and balances to the paisa; no line is negative, both debit and credit,
+ *    or zero;
+ *  - no live line is on a heading (non-posting) account or an account that does not exist (an account made inactive
+ *    later is allowed: its older entries were right when posted);
+ *  - every entry is dated inside its financial year and its month;
+ *  - every reversal is the exact mirror of its original (same date; per account, division and branch the two add to
+ *    zero);
+ *  - no record has more than one live entry (posted and not reversed);
+ *  - no draft entry is left behind for more than a day;
+ *  - the year's journal counter is not behind the highest number used;
+ *  - the trial balance totals zero and the balance sheet balances;
+ *  - records waiting to be posted for more than WAIT_DAYS days, and records whose entry was reversed by hand and
+ *    never posted again (owner's decisions Q2 and Q3, 16 Dec 2026).
+ * Money is compared exactly in paise; nothing missing is ever taken as zero (a check that could not be read fails
+ * the whole report instead).
+ */
+
+/** Owner's decision Q2 (16 Dec 2026): a record waiting longer than this many days is a problem. */
+export const WAIT_DAYS = 3;
+/** A draft entry older than this many hours is "left behind" (posting writes and posts in one transaction). */
+export const DRAFT_HOURS = 24;
+
+/** Entry kinds that are not a business record: they are never "orphans" or "duplicates". */
+export const NOT_A_RECORD = ["JOURNAL_REVERSAL"] as const;
+
+export type EntryRow = {
+  id: number;
+  journalNo: string;
+  entryDate: string; // YYYY-MM-DD
+  sourceType: string | null;
+  sourceId: number | null;
+  lines: number;
+  debitPaise: bigint;
+  creditPaise: bigint;
+  badLines: number; // negative, both sides, or zero
+  closedAccountLines: number; // on a heading account, or an account that does not exist
+  yearStart: string | null;
+  yearEnd: string | null;
+  periodStart: string | null; // null when the entry names no month
+  periodEnd: string | null;
+  reversed: boolean; // this entry has been reversed
+};
+
+export type MirrorProblem = { originalNo: string; reversalNo: string; why: "date" | "amounts" };
+export type DraftRow = { id: number; draftNo: string; entryDate: string; ageHours: number; description: string };
+export type CounterRow = { yearLabel: string; counter: number; highest: number };
+export type AccountTotal = { accountCode: string; debit: bigint; credit: bigint };
+export type WaitingRow = { sourceType: string; sourceId: number; description: string; entryDate: string; reversedByHand: boolean };
+
+export type Finding = { ref: string; date?: string; text: string; amountPaise?: bigint; fix?: FixKind; journalId?: number; sourceType?: string; sourceId?: number };
+/** What a person may press to put a finding right (owner only; each one by reversal, never by editing). */
+export type FixKind = "reverse-entry" | "reverse-and-repost" | "remove-draft" | "post-now" | "counter";
+
+export type Check = {
+  key: string;
+  title: string; // plain words
+  ok: boolean;
+  findings: Finding[];
+  note?: string; // what it means / what to do
+};
+
+export type IntegrityInput = {
+  today: string; // YYYY-MM-DD, India
+  entries: EntryRow[];
+  mirrors: MirrorProblem[];
+  drafts: DraftRow[];
+  counters: CounterRow[];
+  totals: AccountTotal[];
+  waiting: WaitingRow[];
+  /** From the existing record-by-record comparison (sync-status.ts): entries whose record changed or was cancelled. */
+  stale?: Array<{ journalNo: string; sourceType: string; sourceId: number; changed: boolean }>;
+  /** Records the books cannot take yet (no bank or cash account, account not mapped ...), with the reason. */
+  problems?: string[];
+};
+
+export type IntegrityReport = {
+  checks: Check[];
+  allOk: boolean;
+  empty: boolean; // nothing in the books yet
+  trialBalance: { debit: bigint; credit: bigint };
+  balanceSheet: { assets: bigint; liabilitiesCapitalProfit: bigint; difference: bigint };
+};
+
+const rupees = (p: bigint) => {
+  const neg = p < 0n;
+  const a = neg ? -p : p;
+  return `${neg ? "−" : ""}₹${(a / 100n).toLocaleString("en-IN")}.${(a % 100n).toString().padStart(2, "0")}`;
+};
+
+/** Whole days from date a to date b (YYYY-MM-DD), b later is positive. Pure; no time zone involved. */
+export function daysBetween(a: string, b: string): number {
+  return Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10)) - Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10))) / 86_400_000);
+}
+
+const isRecord = (t: string | null): t is string => t !== null && !(NOT_A_RECORD as readonly string[]).includes(t);
+/** A sourced entry is put right by reversing it and posting the record again; a hand-made one is only reversed. */
+const fixFor = (e: EntryRow): FixKind => (isRecord(e.sourceType) && e.sourceType !== "AUDITOR_ADJUSTMENT" ? "reverse-and-repost" : "reverse-entry");
+const live = (e: EntryRow) => !e.reversed && e.sourceType !== "JOURNAL_REVERSAL";
+
+/**
+ * Balance sheet from account totals, by the standard code's first digit (1 assets, 2 liabilities, 3 capital, anything
+ * else is profit or loss). The same rule as reports/profit-levels.ts balanceSheet(), restated here on purpose so this
+ * check is independent of the report it checks.
+ */
+export function balanceSheetDifference(totals: AccountTotal[]): IntegrityReport["balanceSheet"] {
+  let assets = 0n, others = 0n;
+  for (const t of totals) {
+    const net = t.debit - t.credit;
+    if (t.accountCode.startsWith("1")) assets += net;
+    else others += -net; // liabilities, capital and profit are credit-natured
+  }
+  return { assets, liabilitiesCapitalProfit: others, difference: assets - others };
+}
+
+export function checkBooks(input: IntegrityInput): IntegrityReport {
+  const checks: Check[] = [];
+  const entry = (e: EntryRow) => `${e.journalNo}${e.sourceType ? ` (${e.sourceType.toLowerCase().replace(/_/g, " ")}${e.sourceId ? ` ${e.sourceId}` : ""})` : " (made by hand)"}`;
+  const base = (e: EntryRow) => ({ ref: e.journalNo, date: e.entryDate, journalId: e.id, sourceType: e.sourceType ?? undefined, sourceId: e.sourceId ?? undefined });
+
+  // 1. Each entry balances, with at least two good lines.
+  const unbalanced = input.entries.filter((e) => e.debitPaise !== e.creditPaise || e.lines < 2);
+  checks.push({
+    key: "balanced", title: "Every entry balances (debits = credits)", ok: unbalanced.length === 0,
+    findings: unbalanced.map((e) => ({ ...base(e), text: e.lines < 2 ? `${entry(e)} has ${e.lines} line(s)` : `${entry(e)}: debits ${rupees(e.debitPaise)}, credits ${rupees(e.creditPaise)}`, amountPaise: e.debitPaise - e.creditPaise, fix: live(e) ? fixFor(e) : undefined })),
+    note: "An entry that does not balance makes the trial balance and the balance sheet wrong.",
+  });
+
+  const badLines = input.entries.filter((e) => e.badLines > 0);
+  checks.push({
+    key: "lines", title: "No line is negative, on both sides, or zero", ok: badLines.length === 0,
+    findings: badLines.map((e) => ({ ...base(e), text: `${entry(e)}: ${e.badLines} line(s) not right`, fix: live(e) ? fixFor(e) : undefined })),
+  });
+
+  const closed = input.entries.filter((e) => e.closedAccountLines > 0 && live(e));
+  checks.push({
+    key: "accounts", title: "No live entry uses a heading account or a missing account", ok: closed.length === 0,
+    findings: closed.map((e) => ({ ...base(e), text: `${entry(e)}: ${e.closedAccountLines} line(s) on a heading or missing account`, fix: fixFor(e) })),
+    note: "Map the account first (Accounting > Account mapping), then reverse and post again.",
+  });
+
+  // 2. Dated inside its financial year and month.
+  const outside = input.entries.filter((e) =>
+    e.yearStart === null || e.yearEnd === null || e.entryDate < e.yearStart || e.entryDate > e.yearEnd ||
+    (e.periodStart !== null && e.periodEnd !== null && (e.entryDate < e.periodStart || e.entryDate > e.periodEnd)));
+  checks.push({
+    key: "dates", title: "Every entry is dated inside its financial year and month", ok: outside.length === 0,
+    findings: outside.map((e) => ({ ...base(e), text: e.yearStart === null ? `${entry(e)} has no financial year` : `${entry(e)} dated ${e.entryDate}, outside its year ${e.yearStart} to ${e.yearEnd}${e.periodStart ? ` or month ${e.periodStart} to ${e.periodEnd}` : ""}`, fix: live(e) ? fixFor(e) : undefined })),
+  });
+
+  // 3. Reversals mirror their originals.
+  checks.push({
+    key: "mirrors", title: "Every reversal is the exact mirror of its entry", ok: input.mirrors.length === 0,
+    findings: input.mirrors.map((m) => ({ ref: m.reversalNo, text: `${m.reversalNo} reverses ${m.originalNo} ${m.why === "date" ? "on a different date" : "with different accounts or amounts"}` })),
+    note: "Not put right automatically: read the two entries with your accountant first.",
+  });
+
+  // 4. One live entry per record.
+  const byRecord = new Map<string, EntryRow[]>();
+  for (const e of input.entries) {
+    if (!live(e) || !isRecord(e.sourceType) || e.sourceId === null) continue;
+    const k = `${e.sourceType}#${e.sourceId}`;
+    byRecord.set(k, [...(byRecord.get(k) ?? []), e]);
+  }
+  const dupes = [...byRecord.values()].filter((list) => list.length > 1);
+  checks.push({
+    key: "duplicates", title: "No record is in the books twice", ok: dupes.length === 0,
+    findings: dupes.map((list) => {
+      const sorted = [...list].sort((a, b) => a.id - b.id);
+      // Keep the first; every later one is the duplicate to reverse.
+      return sorted.slice(1).map((e) => ({ ...base(e), text: `${entry(e)} duplicates ${sorted[0].journalNo}`, amountPaise: e.debitPaise, fix: "reverse-entry" as FixKind }));
+    }).flat(),
+  });
+
+  // 5. Drafts left behind.
+  const leftDrafts = input.drafts.filter((d) => d.ageHours > DRAFT_HOURS);
+  checks.push({
+    key: "drafts", title: "No unfinished draft entry is left behind", ok: leftDrafts.length === 0,
+    findings: leftDrafts.map((d) => ({ ref: d.draftNo, date: d.entryDate, journalId: d.id, text: `Draft "${d.description}" dated ${d.entryDate}, left ${Math.floor(d.ageHours / 24)} day(s) ago`, fix: "remove-draft" as FixKind })),
+    note: "A draft was never in the books; removing it changes no figure.",
+  });
+
+  // 6. Journal counter.
+  const behind = input.counters.filter((c) => c.counter < c.highest);
+  checks.push({
+    key: "counter", title: "Journal numbers continue from the highest used", ok: behind.length === 0,
+    findings: behind.map((c) => ({ ref: c.yearLabel, text: `Year ${c.yearLabel}: counter at ${c.counter}, highest number used ${c.highest}; the next entry would be refused`, fix: "counter" as FixKind })),
+  });
+
+  // 7. Waiting and reversed-by-hand records.
+  const late = input.waiting.filter((w) => !w.reversedByHand && daysBetween(w.entryDate, input.today) > WAIT_DAYS);
+  checks.push({
+    key: "waiting", title: `No record waits more than ${WAIT_DAYS} days to be posted`, ok: late.length === 0,
+    findings: late.map((w) => ({ ref: `${w.sourceType}#${w.sourceId}`, date: w.entryDate, sourceType: w.sourceType, sourceId: w.sourceId, text: `${w.description} (dated ${w.entryDate}, ${daysBetween(w.entryDate, input.today)} days)`, fix: "post-now" as FixKind })),
+  });
+  const byHand = input.waiting.filter((w) => w.reversedByHand);
+  checks.push({
+    key: "reversed", title: "No record was reversed by hand and left out of the books", ok: byHand.length === 0,
+    findings: byHand.map((w) => ({ ref: `${w.sourceType}#${w.sourceId}`, date: w.entryDate, sourceType: w.sourceType, sourceId: w.sourceId, text: `${w.description}: its entry was reversed by hand and it was never posted again`, fix: "post-now" as FixKind })),
+    note: "Post it again if the record is right; cancel the record instead if it should not be in the books.",
+  });
+
+  // 7b. Records changed or cancelled after posting, and records that cannot be posted (existing comparison).
+  const stale = input.stale ?? [];
+  const word = (t: string) => t.toLowerCase().replace(/_/g, " ");
+  checks.push({
+    key: "changed", title: "No record was changed after it was posted", ok: !stale.some((x) => x.changed),
+    findings: stale.filter((x) => x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} now differs from its entry`, fix: "reverse-and-repost" as FixKind })),
+  });
+  checks.push({
+    key: "cancelled", title: "No cancelled record is still in the books", ok: !stale.some((x) => !x.changed),
+    findings: stale.filter((x) => !x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} was cancelled or no longer counts, but its entry is still live`, fix: "reverse-entry" as FixKind })),
+  });
+  const problems = input.problems ?? [];
+  checks.push({
+    key: "problems", title: "Every record can be posted", ok: problems.length === 0,
+    findings: problems.map((p) => ({ ref: "Record", text: p })),
+    note: "Usually a bank or cash account not chosen, or an account not mapped (Accounting > Account mapping).",
+  });
+
+  // 8. Trial balance and balance sheet.
+  let debit = 0n, credit = 0n;
+  for (const t of input.totals) { debit += t.debit; credit += t.credit; }
+  const sheet = balanceSheetDifference(input.totals);
+  checks.push({
+    key: "trial", title: "The trial balance totals zero", ok: debit === credit,
+    findings: debit === credit ? [] : [{ ref: "Trial balance", text: `Debits ${rupees(debit)}, credits ${rupees(credit)}: difference ${rupees(debit - credit)}`, amountPaise: debit - credit }],
+  });
+  checks.push({
+    key: "sheet", title: "The balance sheet balances", ok: sheet.difference === 0n,
+    findings: sheet.difference === 0n ? [] : [{ ref: "Balance sheet", text: `Assets ${rupees(sheet.assets)}; liabilities, capital and profit ${rupees(sheet.liabilitiesCapitalProfit)}: difference ${rupees(sheet.difference)}`, amountPaise: sheet.difference }],
+  });
+
+  return {
+    checks,
+    allOk: checks.every((c) => c.ok),
+    empty: input.entries.length === 0 && input.drafts.length === 0 && input.waiting.length === 0 && problems.length === 0,
+    trialBalance: { debit, credit },
+    balanceSheet: sheet,
+  };
+}

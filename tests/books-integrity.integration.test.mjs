@@ -1,0 +1,155 @@
+// Author: Ravi Shanker Vidapalapati
+// Created (16 Dec 2026, tracker 1.61): the books integrity check on a real database. Clean books pass; each planted
+// fault is found exactly where it is; another company's faults never show; a failing database is never "all OK".
+// Runs only on a database whose name ends in _test.
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+
+const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
+// Fresh company numbers each run: posted entries are protected by the database (they can never be deleted), so a
+// run never removes them; it simply uses new companies.
+const A = 950000 + Math.floor(Math.random() * 40000) * 2, B = A + 1;
+let pool, getBooksIntegrity;
+
+async function wipe() {
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  for (const b of [A, B]) {
+    // Only what the guards allow: draft entries. Posted entries stay (the database refuses to delete them).
+    await pool.query("DELETE l FROM acct_journal_lines l JOIN acct_journal_entries j ON j.id = l.journal_entry_id WHERE j.legal_business_id = ? AND j.status = 'DRAFT'", [b]);
+    await pool.query("DELETE FROM acct_journal_entries WHERE legal_business_id = ? AND status = 'DRAFT'", [b]);
+  }
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+}
+
+async function company(id) {
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [id, `Integrity ${id}`]).catch(async () => {
+    await pool.query("INSERT INTO acct_legal_businesses (id, legal_name, business_code) VALUES (?, ?, ?)", [id, `Integrity ${id}`, `I${id}`]);
+  });
+  await pool.query("INSERT INTO acct_financial_years (id, legal_business_id, label, starts_on, ends_on, status) VALUES (?, ?, '2026-27', '2026-04-01', '2027-03-31', 'OPEN')", [id, id]);
+  await pool.query(`INSERT INTO acct_accounting_periods (id, legal_business_id, fiscal_year_label, period_no, period_name, start_date, end_date, status, created_by)
+                    VALUES (?, ?, '2026-27', 9, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN', 1)`, [id, id]);
+  const acct = (aid, code, posting) => pool.query(
+    `INSERT INTO acct_chart_of_accounts (id, legal_business_id, account_code, account_name, account_type, account_subtype, normal_balance, is_posting_account, status, created_by)
+     VALUES (?, ?, ?, ?, ?, 'TEST', ?, ?, 'ACTIVE', 1)`, [aid, id, code, `Acct ${code}`, code.startsWith("1") ? "ASSET" : "REVENUE", code.startsWith("1") ? "DEBIT" : "CREDIT", posting]);
+  await acct(id * 10 + 1, "1100", 1);
+  await acct(id * 10 + 2, "4000", 1);
+  await acct(id * 10 + 3, "1000", 0); // a heading
+  await pool.query("INSERT INTO acct_journal_post_sequences (legal_business_id, financial_year_id, last_number) VALUES (?, ?, 0)", [id, id]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+}
+
+let seq = 0;
+/** Writes an entry as a draft with its lines, then posts it (the only way the guards allow). */
+async function entry(biz, { no, date = "2026-12-10", lines, source = null, sourceId = null, post = true, createdHoursAgo = 0, year = biz }) {
+  seq += 1;
+  const [r] = await pool.query(
+    `INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, source_type, source_id, status, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, 'test entry', ?, ?, 'DRAFT', 1, CURRENT_TIMESTAMP - INTERVAL ? HOUR)`,
+    [biz, year, biz, no ?? `T-${seq}`, date, source, sourceId, createdHoursAgo]);
+  const id = r.insertId;
+  let n = 0;
+  for (const [code, debit, credit] of lines) {
+    n += 1;
+    const accountId = biz * 10 + ({ "1100": 1, "4000": 2, "1000": 3 }[code]);
+    await pool.query(`INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, debit, credit) VALUES (?, ?, ?, ?, ?, ?)`, [id, biz, n, accountId, debit, credit]);
+  }
+  if (post) await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [id]);
+  return id;
+}
+const ok = (r, key) => r.checks.find((c) => c.key === key);
+
+before(async () => {
+  if (!enabled) return;
+  const mysql = (await import("mysql2/promise")).default;
+  pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME, password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 4, supportBigNumbers: true, bigNumberStrings: true });
+  ({ getBooksIntegrity } = await import("../src/lib/ledger/integrity.ts"));
+  await wipe(); // drafts and settings only: the guards refuse to delete posted entries, which this test keeps
+  // Entries name who made them; the test database may have no users yet.
+  await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
+});
+after(async () => { if (enabled) { await wipe(); await pool.end(); } });
+
+test("clean books: every check passes; empty books say so", { skip: !enabled }, async () => {
+  await company(A);
+  let r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.equal(r.empty, true, "nothing in the books yet");
+  await entry(A, { no: "AG-JV-2026-27-000001", lines: [["1100", "250.00", "0.00"], ["4000", "0.00", "250.00"]] });
+  await pool.query("UPDATE acct_journal_post_sequences SET last_number = 1 WHERE legal_business_id = ?", [A]);
+  r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.equal(r.empty, false);
+  assert.equal(r.allOk, true, JSON.stringify(r.checks.filter((c) => !c.ok)));
+  assert.deepEqual(r.trialBalance, { debit: 25_000n, credit: 25_000n });
+});
+
+test("every planted fault is found where it is, and another company's faults never show", { skip: !enabled }, async () => {
+  await company(B);
+  // Company B gets an unbalanced entry: it must not appear in A's report.
+  await entry(B, { no: "B-UNBAL", lines: [["1100", "5.00", "0.00"], ["4000", "0.00", "4.00"]] });
+
+  await entry(A, { no: "A-UNBAL", lines: [["1100", "100.00", "0.00"], ["4000", "0.00", "99.99"]] });
+  await entry(A, { no: "A-ONE-LINE", lines: [["1100", "0.00", "0.00"]] });
+  await entry(A, { no: "A-HEADING", lines: [["1000", "10.00", "0.00"], ["4000", "0.00", "10.00"]] });
+  await entry(A, { no: "A-OUT-OF-MONTH", date: "2026-11-30", lines: [["1100", "1.00", "0.00"], ["4000", "0.00", "1.00"]] });
+  await entry(A, { no: "A-DUP-1", source: "SALES_INVOICE", sourceId: 77, lines: [["1100", "50.00", "0.00"], ["4000", "0.00", "50.00"]] });
+  await entry(A, { no: "A-DUP-2", source: "SALES_INVOICE", sourceId: 77, lines: [["1100", "50.00", "0.00"], ["4000", "0.00", "50.00"]] });
+  // A reversal that is not a mirror: original 30, "reversal" 20.
+  const orig = await entry(A, { no: "A-ORIG", lines: [["1100", "30.00", "0.00"], ["4000", "0.00", "30.00"]] });
+  const rev = await entry(A, { no: "A-REV", source: "JOURNAL_REVERSAL", sourceId: orig, lines: [["1100", "0.00", "20.00"], ["4000", "20.00", "0.00"]] });
+  await pool.query("INSERT INTO acct_journal_reversals (legal_business_id, original_journal_id, reversal_journal_id, reversal_reason, reversed_by) VALUES (?, ?, ?, 'test', 1)", [A, orig, rev]);
+  // A draft left two days ago; the counter behind the highest number.
+  await entry(A, { no: "D-OLD", post: false, createdHoursAgo: 48, lines: [["1100", "1.00", "0.00"]] });
+  await entry(A, { no: "AG-JV-2026-27-000009", lines: [["1100", "2.00", "0.00"], ["4000", "0.00", "2.00"]] });
+
+  const r = await getBooksIntegrity(pool, A, "2026-12-16");
+  const refs = (k) => ok(r, k).findings.map((f) => f.ref).sort();
+  assert.deepEqual(refs("balanced"), ["A-ONE-LINE", "A-UNBAL"]);
+  assert.deepEqual(refs("lines"), ["A-ONE-LINE"], "a zero line");
+  assert.deepEqual(refs("accounts"), ["A-HEADING"]);
+  assert.deepEqual(refs("dates"), ["A-OUT-OF-MONTH"]);
+  assert.deepEqual(refs("duplicates"), ["A-DUP-2"], "the first is kept");
+  assert.deepEqual(refs("mirrors"), ["A-REV"]);
+  assert.deepEqual(refs("drafts"), ["D-OLD"]);
+  assert.deepEqual(refs("counter"), ["2026-27"]);
+  assert.equal(ok(r, "trial").findings[0].amountPaise, 1n, "₹0.01 out, to the paisa");
+  assert.equal(ok(r, "sheet").ok, false);
+  // Nothing of company B.
+  assert.equal(JSON.stringify(r.checks.map((c) => c.findings.map((f) => f.ref))).includes("B-UNBAL"), false);
+  const rb = await getBooksIntegrity(pool, B, "2026-12-16");
+  assert.deepEqual(ok(rb, "balanced").findings.map((f) => f.ref), ["B-UNBAL"]);
+});
+
+test("the live SQL check (scripts/books-integrity-check.sql) gives the same answer as the screen, check by check", { skip: !enabled }, async () => {
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync(new URL("../scripts/books-integrity-check.sql", import.meta.url), "utf8");
+  const [rows] = await pool.query(sql);
+  for (const biz of [A, B]) {
+    const report = await getBooksIntegrity(pool, biz, "2026-12-16");
+    const mine = rows.filter((r) => Number(r.company) === biz);
+    assert.equal(mine.length, 10, "ten checks per company");
+    for (const r of mine) {
+      const c = ok(report, r.check_name);
+      assert.ok(c, r.check_name);
+      assert.equal(r.result === "OK", c.ok, `${biz} ${r.check_name}: SQL ${r.result}, screen ${c.ok ? "OK" : "PROBLEM"}`);
+    }
+  }
+});
+
+test("a database failure is never reported as clean books", { skip: !enabled }, async () => {
+  const broken = { query: async () => { throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }); } };
+  await assert.rejects(() => getBooksIntegrity(broken, A, "2026-12-16"), /ECONNREFUSED/);
+});
+
+test("large books: 3,000 entries are checked in one pass", { skip: !enabled }, async () => {
+  const values = [];
+  for (let i = 0; i < 3000; i++) values.push([A, A, A, `BULK-${i}`, "2026-12-11", "bulk", "DRAFT", 1]);
+  await pool.query("INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, status, created_by) VALUES ?", [values]);
+  const [ids] = await pool.query("SELECT id FROM acct_journal_entries WHERE legal_business_id = ? AND journal_no LIKE 'BULK-%'", [A]);
+  const lines = ids.flatMap(({ id }) => [[id, A, 1, A * 10 + 1, "1.00", "0.00"], [id, A, 2, A * 10 + 2, "0.00", "1.00"]]);
+  await pool.query("INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, debit, credit) VALUES ?", [lines]);
+  await pool.query("UPDATE acct_journal_entries SET status = 'POSTED' WHERE legal_business_id = ? AND journal_no LIKE 'BULK-%'", [A]);
+  const t = Date.now();
+  const r = await getBooksIntegrity(pool, A, "2026-12-16");
+  assert.ok(Date.now() - t < 20_000, `took ${Date.now() - t} ms`);
+  assert.equal(ok(r, "balanced").findings.some((f) => f.ref.startsWith("BULK-")), false, "every bulk entry balances");
+});
