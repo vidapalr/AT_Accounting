@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Pool } from "mysql2/promise";
+import type { Pool, PoolConnection } from "mysql2/promise";
 
 import { loadCashMovements, previousClosing } from "@/lib/cash-closing";
 
@@ -13,7 +13,11 @@ function dayAfter(iso: string): string {
  * The cash a drawer should hold on a day, as the closing screen works it out: the last count on or before that
  * day plus cash in, minus cash out since. Null when the drawer was never counted (nothing to check against).
  */
-export async function cashInDrawer(db: Pool, businessId: number, accountId: number, date: string): Promise<bigint | null> {
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (16 Dec 2026, tracker 1.70): also takes a connection, so the deposit save reads it under the company lock.
+ */
+export async function cashInDrawer(db: Pool | PoolConnection, businessId: number, accountId: number, date: string): Promise<bigint | null> {
   const prev = await previousClosing(db, businessId, accountId, dayAfter(date));
   if (!prev) return null;
   const lines = await loadCashMovements(db, businessId, accountId, prev.date, date, prev.since);

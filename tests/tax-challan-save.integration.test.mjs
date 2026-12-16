@@ -278,8 +278,9 @@ test("D16b: two connections: Owner money's tax check sees a tax payment saved af
     await a.rollback();
   } finally { a.release(); }
   // And the Owner money save takes the company lock as its first statement (so its whole view is after the lock).
+  // Updated 16 Dec 2026 (tracker 1.70): the save moved to owner-money-save.ts.
   const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../src/lib/owner-money-actions.ts", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../src/lib/owner-money-save.ts", import.meta.url), "utf8");
   const begin = src.indexOf("await conn.beginTransaction();");
   const next = src.indexOf("await conn.execute(", begin);
   assert.match(src.slice(next, next + 120), /SELECT id FROM acct_legal_businesses WHERE id = \? FOR UPDATE/);

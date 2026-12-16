@@ -3,12 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { businessTaxOnSameDay } from "@/lib/tax/challan-save";
-import { nextCode } from "@/lib/codes";
+import { saveOwnerMoneyCore } from "@/lib/owner-money-save";
+import { moneyFormKey } from "@/lib/operation-keys";
 import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/owner-money";
@@ -27,7 +27,6 @@ const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`
 /** The owner records money put into, or taken out of, a business bank or cash account. */
 export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
   const user = await requireGroupOwner();
-  const businessId = user.legal_business_id;
   const text = (n: string) => String(form.get(n) ?? "").trim();
   const direction = text("direction") === "OUT" ? "OUT" : "IN";
   const amount = paise(text("amount"));
@@ -46,90 +45,26 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"];
   if (!allowed.includes(how)) fail(kind === "CASH" ? "A cash drawer is used with cash" : "A bank is used with UPI, bank transfer or cheque");
 
-  const conn: PoolConnection = await db.getConnection();
-  let target = `${PAGE}?error=${encodeURIComponent("It could not be saved. Nothing was changed.")}`;
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.70): the save is saveOwnerMoneyCore (owner-money-save.ts), with the form's one-time
+   * reference required. Before: saved here with no reference (a double click saved twice).
+   */
+  let target: string;
   try {
-    await conn.beginTransaction();
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (16 Dec 2026, tracker 1.61 review D16b): the company lock is the FIRST statement of the save. Before: the
-     * account was read first and the lock taken later, so the database's view of the data was fixed before the lock
-     * and the tax check below could miss a tax payment saved meanwhile. Now: lock first; the check also reads the
-     * newest saved data (a locking read in businessTaxOnSameDay).
-     */
-    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
-    let bankId: number | null = null;
-    let cashId: number | null = null;
-    if (kind === "CASH") {
-      const [r] = await conn.execute<Row[]>(`SELECT id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, Number(accountId)]);
-      if (r.length !== 1) throw new Stop("That cash drawer cannot be used");
-      cashId = Number(accountId);
-    } else {
-      const [r] = await conn.execute<Row[]>(
-        `SELECT id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE'`,
-        [businessId, Number(accountId)]
-      );
-      if (r.length !== 1) throw new Stop("That bank account cannot be used");
-      bankId = Number(accountId);
-    }
-    // Which place the money is for (migration 129). A shop's cash drawer decides it by itself.
-    let divisionId = place.divisionId;
-    let branchId = place.branchId;
-    if (cashId !== null) {
-      const [d] = await conn.execute<Row[]>(`SELECT division_id, branch_id FROM acct_cash_accounts WHERE id = ?`, [cashId]);
-      const drawer = { d: d[0]?.division_id === null ? null : Number(d[0]?.division_id), b: d[0]?.branch_id === null ? null : Number(d[0]?.branch_id) };
-      if (drawer.b !== null || drawer.d !== null) {
-        if (branchId !== null && branchId !== drawer.b) throw new Stop("That cash drawer belongs to another branch. Choose that branch, or leave the place as Group.");
-        if (branchId === null && divisionId !== null && drawer.d !== null && divisionId !== drawer.d) throw new Stop("That cash drawer belongs to another division.");
-        divisionId = drawer.d;
-        branchId = drawer.b;
-      }
-    }
-    const placeOk = await checkPlace(conn, businessId, divisionId, branchId);
-    if (!placeOk.ok) throw new Stop(placeOk.message);
-    divisionId = placeOk.divisionId;
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (16 Dec 2026, tracker 1.61 review D16-01): the other order of the tax double-booking check. Before: money
-     * taken out was saved even when an income tax payment of the same date and amount had already been booked from the
-     * business (as drawings), so the same withdrawal could be in the books twice. Now: it is refused unless the person
-     * ticks that it is a separate withdrawal. Read under the company lock, so it cannot cross a tax save.
-     */
-    if (direction === "OUT" && text("separate_payment") !== "1") {
-      const clash = await businessTaxOnSameDay(conn, businessId, date, amount);
-      if (clash) throw new Stop(`An ${clash} of the same amount on the same day is already in the books from the business (Tax > Tax paid). Do not enter it again here. If this is a different withdrawal, tick "Not the income tax" and save again.`);
-    }
-    const no = await nextCode(conn, { table: "acct_owner_money", column: "entry_no", prefix: "OWN-", width: 4, where: "legal_business_id = ?", params: [businessId] });
-    const [ins] = await conn.execute<ResultSetHeader>(
-      `INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, bank_account_id, cash_account_id, payment_method, reference, note, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [businessId, no, direction, date, rupees(amount), kind, bankId, cashId, how, reference || null, note || null, user.id]
-    );
-    // Optional: the owner account this money came from or went to (needs migration 076).
-    const ownerAcc = /^[1-9]\d*$/.test(text("owner_account")) ? Number(text("owner_account")) : null;
-    if (ownerAcc !== null) {
-      const [oa] = await conn.execute<Row[]>(`SELECT id FROM acct_owner_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, ownerAcc]);
-      if (oa.length !== 1) throw new Stop("That owner account cannot be used");
-      await conn.execute(`UPDATE acct_owner_money SET owner_account_id = ? WHERE id = ?`, [ownerAcc, ins.insertId]);
-    }
-    if (divisionId !== null || branchId !== null) {
-      await conn.execute(`UPDATE acct_owner_money SET division_id = ?, branch_id = ? WHERE id = ?`, [divisionId, branchId, ins.insertId]).catch((e) => {
-        if ((e as { code?: string }).code !== "ER_BAD_FIELD_ERROR") throw e; // before migration 129: saved as Group
-      });
-    }
-    await conn.execute(
-      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'OWNER_MONEY_RECORDED', 'OWNER_MONEY', ?, ?)`,
-      [businessId, user.id, ins.insertId, JSON.stringify({ entryNo: no, direction, amount: rupees(amount) })]
-    );
-    await conn.commit();
-    target = `${PAGE}?saved=${encodeURIComponent(`${no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} ${direction === "IN" ? "put in" : "taken out"}. It reaches the books by itself.`)}`;
+    const r = await saveOwnerMoneyCore(db, user, {
+      direction, amount, date, note, reference, kind: kind as "CASH" | "BANK", accountId: Number(accountId), how, place,
+      separate: text("separate_payment") === "1", ownerAccountId: /^[1-9]\d*$/.test(text("owner_account")) ? Number(text("owner_account")) : null,
+      opKey: moneyFormKey(form),
+    });
+    target = r.outcome === "saved"
+      ? `${PAGE}?saved=${encodeURIComponent(`${r.no}: ₹${Number(rupees(amount)).toLocaleString("en-IN")} ${direction === "IN" ? "put in" : "taken out"}. It reaches the books by itself.`)}`
+      : r.outcome === "already" ? `${PAGE}?saved=${encodeURIComponent(`Already saved as ${r.no} (the form was sent twice). Nothing was added twice.`)}`
+      : r.outcome === "needs-check" ? `${PAGE}?error=${encodeURIComponent(`This form was saved before as ${r.no}, but that entry now differs (${r.reason}). Nothing was saved again; check it in the list.`)}`
+      : `${PAGE}?error=${encodeURIComponent(r.message)}`;
   } catch (error) {
-    await conn.rollback().catch(() => {});
-    if (isRedirect(error)) throw error;
-    if (error instanceof Stop) target = `${PAGE}?error=${encodeURIComponent(error.message)}`;
-    else console.error("Owner money failed:", error);
-  } finally {
-    conn.release();
+    console.error("Owner money failed:", error);
+    target = `${PAGE}?error=${encodeURIComponent("It could not be saved. Nothing was changed.")}`;
   }
   revalidatePath(PAGE);
   revalidatePath("/accounting/account-balances");

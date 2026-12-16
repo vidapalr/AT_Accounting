@@ -131,6 +131,7 @@ Order:
   - Integrity: the counter check starts from the years (`noCounter`). Six stock checks; `StockTieOut.divisionDiffers`.
   - Automatic posting: `pickRun` with `RETRY_SHARE` = 30; the timed job adds up failures across rounds.
 - **Review D16d fixes (16 Dec 2026, release 2026-12-16-d, migration 140):** `payment-verify.ts` (verifySupplierBatch, verifyFundingPayment) used by Pay a person and investor payments; transfer parts MAKING/NEEDS_CHECK with `claimPart`, `checkLinks`, `verifyPart`, `settle`; Close waits for MAKING and resolves found payments; `realParts` moved to pay-person-transfer.ts; standalone investor payment reference; `findingsStamp` + reviewed stamp on Put right; receipts `file_sha256`, `checkPrivateDocument` (ok/missing/different/unknown), newer receipt wins; stock division compared also when amounts differ. Standing instruction 14 (owner, 19:03).
+- **1.70 part 1, one-time reference on money forms (16 Dec 2026, release 2026-12-16-e, no migration):** Owner money (`owner-money-save.ts`), cash deposits and their cancel (`cash-deposit-save.ts`, all checks now under the company lock) and later expense instalments (`expense-payment-save.ts`, now with a history line) claim the form reference with `claimRequiredOperation`; a repeat is read back with `checkSavedRecord` (`saved-record-check.ts`, column by column, cancelled states) before "already saved". Part 2: bill payments, refunds/returns, customer credit, supplier returns, older supplier drafts, set-off, funding receipts, GST, payroll.
 
 ## 5. Channels: what is free and what is not
 
