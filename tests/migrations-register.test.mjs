@@ -88,13 +88,16 @@ test("go-live uses the app list and the live record", () => {
 
 // ---- Tracker 1.60 (review 09 D9-02, 15 Dec 2026), Author: Ravi Shanker Vidapalapati ----
 const HOSTING = /u\d{6,}_|hstgr|auth-db\d|127\.0\.0\.1:3306/i;
+// Change (16 Dec 2026, tracker 1.61 review D16-07), Ravi Shanker Vidapalapati: the evidence files are read from the
+// folder. Before: the two files of 14 and 15 Dec were written here, so saving a new live check failed the test.
+const EVIDENCE = readdirSync(new URL("../docs/live-checks/", import.meta.url)).filter((f) => f.endsWith(".md")).sort();
 
 test("live record: regenerating keeps every row, every note pasted below the table, and lists the evidence files", () => {
   const now = read("docs/LIVE_DATABASE.md");
   const pasted = "\nfile\texpected\tfound\tresult\n066_bill_terms.sql\t2\t2\tPresent (data change: check by hand)\nOwner note: checked 087 by hand on 15 Dec";
   const withNotes = now.replace(/## Notes kept as written[\s\S]*$/, "").trimEnd() + "\n" + pasted + "\n";
-  const once = liveRecordText(withNotes, keptFromText(withNotes), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
-  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  const once = liveRecordText(withNotes, keptFromText(withNotes), files, EVIDENCE);
+  const twice = liveRecordText(once, keptFromText(once), files, EVIDENCE);
   for (const text of [once, twice]) {
     assert.match(text, /066_bill_terms\.sql\t2\t2\tPresent \(data change: check by hand\)/);
     assert.match(text, /Owner note: checked 087 by hand on 15 Dec/);
@@ -162,10 +165,10 @@ test("live record: a note written in every section (top, legend, just below the 
   put("- [2026-12-14-partial]", "Note D: written among the evidence links");
   put("## Notes kept as written", "Note E: written in the notes");
   const edited = lines.join("\n");
-  const once = liveRecordText(edited, keptFromText(edited), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  const once = liveRecordText(edited, keptFromText(edited), files, EVIDENCE);
   for (const n of ["A", "B", "C", "D", "E"]) assert.match(once, new RegExp(`Note ${n}:`), `note ${n} kept`);
   assert.deepEqual(lostFromLive(edited, once), []);
-  const twice = liveRecordText(once, keptFromText(once), files, ["2026-12-14-partial.md", "2026-12-15-full.md"]);
+  const twice = liveRecordText(once, keptFromText(once), files, EVIDENCE);
   assert.equal(twice, once, "stable on a second run");
   // The loss check sees a note dropped from any section, e.g. the one just below the table.
   assert.deepEqual(lostFromLive(edited, once.replace("Note C: written just below the table, before Evidence\n", "")), ["Note C: written just below the table, before Evidence"]);
