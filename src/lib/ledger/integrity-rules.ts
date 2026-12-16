@@ -25,8 +25,9 @@
 
 /** Owner's decision Q2 (16 Dec 2026): a record waiting longer than this many days is a problem. */
 export const WAIT_DAYS = 3;
-/** A draft entry older than this many hours is "left behind" (posting writes and posts in one transaction). */
-export const DRAFT_HOURS = 24;
+/** A system draft older than this many minutes (24 hours) is "left behind" (posting writes and posts in one
+ *  transaction, so a system draft should never outlive it). The live SQL uses the same 1,440 minutes. */
+export const DRAFT_MINUTES = 1440;
 
 /** Entry kinds that are not a business record: they are never "orphans" or "duplicates". */
 export const NOT_A_RECORD = ["JOURNAL_REVERSAL"] as const;
@@ -47,15 +48,24 @@ export type EntryRow = {
   periodStart: string | null; // null when the entry names no month
   periodEnd: string | null;
   reversed: boolean; // this entry has been reversed
+  /** The entry names a month that does not exist, or names none and no month of the company covers its date. */
+  monthMissing?: boolean;
+  /** For an entry that duplicates another of the same record: does it match the record's current figures? null: the
+   *  record has no current entry to compare with (review D16-05B). */
+  matchesRecord?: boolean | null;
 };
 
-export type MirrorProblem = { originalNo: string; reversalNo: string; why: "date" | "amounts" };
-export type DraftRow = { id: number; draftNo: string; entryDate: string; ageHours: number; description: string };
-export type CounterRow = { yearLabel: string; counter: number; highest: number };
-export type AccountTotal = { accountCode: string; debit: bigint; credit: bigint };
+/** why: "date" = the reversal is dated BEFORE its entry (a later date is allowed, as the Reverse screen allows);
+ *  "lines" = its lines are not, line for line, the entry's lines with debit and credit swapped; "not-posted". */
+export type MirrorProblem = { originalNo: string; reversalNo: string; why: "date" | "lines" | "not-posted" };
+/** system: made by the app (has a record type); a draft a person saved (no record type) is never "left behind". */
+export type DraftRow = { id: number; draftNo: string; entryDate: string; ageMinutes: number; description: string; system: boolean; periodOpen: boolean };
+export type CounterRow = { yearLabel: string; counter: number; highest: number; missing?: number[] };
+/** accountType from the chart (ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE); null when the account is missing. */
+export type AccountTotal = { accountCode: string; debit: bigint; credit: bigint; accountType?: string | null };
 export type WaitingRow = { sourceType: string; sourceId: number; description: string; entryDate: string; reversedByHand: boolean };
 
-export type Finding = { ref: string; date?: string; text: string; amountPaise?: bigint; fix?: FixKind; journalId?: number; sourceType?: string; sourceId?: number };
+export type Finding = { ref: string; date?: string; text: string; amountPaise?: bigint; fix?: FixKind; journalId?: number; journalIds?: number[]; sourceType?: string; sourceId?: number };
 /** What a person may press to put a finding right (owner only; each one by reversal, never by editing). */
 export type FixKind = "reverse-entry" | "reverse-and-repost" | "remove-draft" | "post-now" | "counter";
 
@@ -76,7 +86,7 @@ export type IntegrityInput = {
   totals: AccountTotal[];
   waiting: WaitingRow[];
   /** From the existing record-by-record comparison (sync-status.ts): entries whose record changed or was cancelled. */
-  stale?: Array<{ journalNo: string; sourceType: string; sourceId: number; changed: boolean }>;
+  stale?: Array<{ journalNo: string; sourceType: string; sourceId: number; changed: boolean; journalIds?: number[]; confirmed?: boolean }>;
   /** Records the books cannot take yet (no bank or cash account, account not mapped ...), with the reason. */
   problems?: string[];
   /** Income tax payments that do not say where they were paid from (part C), with a matching Owner money entry if any. */
@@ -155,18 +165,18 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
 
   // 2. Dated inside its financial year and month.
   const outside = input.entries.filter((e) => live(e) && (
-    e.yearStart === null || e.yearEnd === null || e.entryDate < e.yearStart || e.entryDate > e.yearEnd ||
+    e.monthMissing === true || e.yearStart === null || e.yearEnd === null || e.entryDate < e.yearStart || e.entryDate > e.yearEnd ||
     (e.periodStart !== null && e.periodEnd !== null && (e.entryDate < e.periodStart || e.entryDate > e.periodEnd))));
   checks.push({
     key: "dates", title: "Every entry is dated inside its financial year and month", ok: outside.length === 0,
-    findings: outside.map((e) => ({ ...base(e), text: e.yearStart === null ? `${entry(e)} has no financial year` : `${entry(e)} dated ${e.entryDate}, outside its year ${e.yearStart} to ${e.yearEnd}${e.periodStart ? ` or month ${e.periodStart} to ${e.periodEnd}` : ""}`, fix: fixFor(e) })),
+    findings: outside.map((e) => ({ ...base(e), text: e.monthMissing ? `${entry(e)} dated ${e.entryDate} has no accounting month` : e.yearStart === null ? `${entry(e)} has no financial year` : `${entry(e)} dated ${e.entryDate}, outside its year ${e.yearStart} to ${e.yearEnd}${e.periodStart ? ` or month ${e.periodStart} to ${e.periodEnd}` : ""}`, fix: fixFor(e) })),
   });
 
   // 3. Reversals mirror their originals.
   checks.push({
     key: "mirrors", title: "Every reversal is the exact mirror of its entry", ok: input.mirrors.length === 0,
-    findings: input.mirrors.map((m) => ({ ref: m.reversalNo, text: `${m.reversalNo} reverses ${m.originalNo} ${m.why === "date" ? "on a different date" : "with different accounts or amounts"}` })),
-    note: "Not put right automatically: read the two entries with your accountant first.",
+    findings: input.mirrors.map((m) => ({ ref: m.reversalNo, text: `${m.reversalNo} reverses ${m.originalNo} ${m.why === "date" ? "on an EARLIER date than the entry" : m.why === "not-posted" ? "but is not posted" : "with lines that are not the entry's lines turned round (account, place or amount differs)"}` })),
+    note: "A reversal dated later than its entry is allowed (the Reverse screen allows it). Not put right automatically: read the two entries with your accountant first.",
   });
 
   // 4. One live entry per record.
@@ -176,35 +186,61 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
     const k = `${e.sourceType}#${e.sourceId}`;
     byRecord.set(k, [...(byRecord.get(k) ?? []), e]);
   }
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16-05B), Ravi Shanker Vidapalapati: which copy is kept. Before: the
+   * oldest was kept and the later ones reversed, so a wrong first entry (₹5,000) could be kept and the right one
+   * (₹7,000) reversed. Now: the copy that matches the record's current figures is kept and the others are offered
+   * for reversal; if none or more than one matches (or the record cannot be read now), nothing is offered: a person
+   * decides.
+   */
   const dupes = [...byRecord.values()].filter((list) => list.length > 1);
   checks.push({
     key: "duplicates", title: "No record is in the books twice", ok: dupes.length === 0,
     findings: dupes.map((list) => {
       const sorted = [...list].sort((a, b) => a.id - b.id);
-      // Keep the first; every later one is the duplicate to reverse.
-      return sorted.slice(1).map((e) => ({ ...base(e), text: `${entry(e)} duplicates ${sorted[0].journalNo}`, amountPaise: e.debitPaise, fix: "reverse-entry" as FixKind }));
+      const matching = sorted.filter((e) => e.matchesRecord === true);
+      if (matching.length !== 1) {
+        return [{ ...base(sorted[0]), text: `${sorted.map((e) => e.journalNo).join(", ")} are all live for the same record; ${matching.length === 0 ? "none matches" : "more than one matches"} the record's figures now: check by hand which to keep` }];
+      }
+      return sorted.filter((e) => e !== matching[0]).map((e) => ({ ...base(e), text: `${entry(e)} duplicates ${matching[0].journalNo} (which matches the record and is kept)`, amountPaise: e.debitPaise, fix: "reverse-entry" as FixKind }));
     }).flat(),
   });
 
   // 5. Drafts left behind.
-  const leftDrafts = input.drafts.filter((d) => d.ageHours > DRAFT_HOURS);
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16-05A): only drafts the APP made (they carry a record type) and that
+   * outlived the posting that made them count as left behind; a draft a person saved (a hand journal waiting for the
+   * accountant) is never listed or removed. A draft in a month that is not open is listed but not removed. The age is
+   * counted in minutes (1,440), the same as the live SQL. Before: every draft over 24 whole hours, hand ones included.
+   */
+  const leftDrafts = input.drafts.filter((d) => d.system && d.ageMinutes >= DRAFT_MINUTES);
   checks.push({
-    key: "drafts", title: "No unfinished draft entry is left behind", ok: leftDrafts.length === 0,
-    findings: leftDrafts.map((d) => ({ ref: d.draftNo, date: d.entryDate, journalId: d.id, text: `Draft "${d.description}" dated ${d.entryDate}, left ${Math.floor(d.ageHours / 24)} day(s) ago`, fix: "remove-draft" as FixKind })),
-    note: "A draft was never in the books; removing it changes no figure.",
+    key: "drafts", title: "No unfinished system draft is left behind", ok: leftDrafts.length === 0,
+    findings: leftDrafts.map((d) => ({ ref: d.draftNo, date: d.entryDate, journalId: d.id, text: `Unfinished system draft "${d.description}" dated ${d.entryDate}, left ${Math.floor(d.ageMinutes / 1440)} day(s) ago${d.periodOpen ? "" : " (its month is not open: left alone)"}`, fix: d.periodOpen ? "remove-draft" as FixKind : undefined })),
+    note: "A draft was never in the books; removing it changes no figure. Drafts saved by people are never listed here.",
   });
 
   // 6. Journal counter.
   const behind = input.counters.filter((c) => c.counter < c.highest);
+  const gaps = input.counters.filter((c) => (c.missing ?? []).length > 0);
   checks.push({
-    key: "counter", title: "Journal numbers continue from the highest used", ok: behind.length === 0,
-    findings: behind.map((c) => ({ ref: c.yearLabel, text: `Year ${c.yearLabel}: counter at ${c.counter}, highest number used ${c.highest}; the next entry would be refused`, fix: "counter" as FixKind })),
+    key: "counter", title: "Journal numbers continue from the highest used, with none missing", ok: behind.length === 0 && gaps.length === 0,
+    findings: [
+      ...behind.map((c) => ({ ref: c.yearLabel, text: `Year ${c.yearLabel}: counter at ${c.counter}, highest number used ${c.highest}; the next entry would be refused`, fix: "counter" as FixKind })),
+      // Review D16-06 (16 Dec 2026): numbers are taken and posted in one transaction, so a gap means an entry is gone.
+      ...gaps.map((c) => ({ ref: `${c.yearLabel} gaps`, text: `Year ${c.yearLabel}: ${c.missing!.length} number(s) missing between 1 and ${c.highest}: ${c.missing!.slice(0, 20).join(", ")}${c.missing!.length > 20 ? " …" : ""}` })),
+    ],
   });
 
   // 7. Waiting and reversed-by-hand records.
   const late = input.waiting.filter((w) => !w.reversedByHand && daysBetween(w.entryDate, input.today) > WAIT_DAYS);
   checks.push({
-    key: "waiting", title: `No record waits more than ${WAIT_DAYS} days to be posted`, ok: late.length === 0,
+    /*
+     * Review D16-06 (16 Dec 2026), decided: the days are counted from the record's own date, because the books for
+     * that date are incomplete until it is posted; a record entered late for an older date is therefore shown at
+     * once. Title says so.
+     */
+    key: "waiting", title: `No record dated more than ${WAIT_DAYS} days ago is still out of the books`, ok: late.length === 0,
     findings: late.map((w) => ({ ref: `${w.sourceType}#${w.sourceId}`, date: w.entryDate, sourceType: w.sourceType, sourceId: w.sourceId, text: `${w.description} (dated ${w.entryDate}, ${daysBetween(w.entryDate, input.today)} days)`, fix: "post-now" as FixKind })),
   });
   const byHand = input.waiting.filter((w) => w.reversedByHand);
@@ -219,11 +255,14 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   const word = (t: string) => t.toLowerCase().replace(/_/g, " ");
   checks.push({
     key: "changed", title: "No record was changed after it was posted", ok: !stale.some((x) => x.changed),
-    findings: stale.filter((x) => x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} now differs from its entry`, fix: "reverse-and-repost" as FixKind })),
+    findings: stale.filter((x) => x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, journalIds: x.journalIds, text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} now differs from its entry`, fix: "reverse-and-repost" as FixKind })),
   });
   checks.push({
     key: "cancelled", title: "No cancelled record is still in the books", ok: !stale.some((x) => !x.changed),
-    findings: stale.filter((x) => !x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} was cancelled or no longer counts, but its entry is still live`, fix: "reverse-entry" as FixKind })),
+    findings: stale.filter((x) => !x.changed).map((x) => ({ ref: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, journalIds: x.journalIds,
+      text: `${x.journalNo}: the ${word(x.sourceType)} ${x.sourceId} was cancelled or no longer counts, but its entry is still live${x.confirmed === false ? " (not confirmed: some records cannot be read into the books right now, see \"Every record can be posted\"; check by hand)" : ""}`,
+      // Review D16-05C: reversed only when the cancellation is confirmed.
+      fix: x.confirmed === false ? undefined : "reverse-entry" as FixKind })),
   });
   const problems = input.problems ?? [];
   checks.push({
@@ -245,9 +284,23 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   let debit = 0n, credit = 0n;
   for (const t of input.totals) { debit += t.debit; credit += t.credit; }
   const sheet = balanceSheetDifference(input.totals);
+  /*
+   * Review D16-06 (16 Dec 2026): the balance sheet difference follows from the trial balance (every account is on
+   * one side or the other), so on its own it proves nothing more. What can still be wrong is the GROUPING: reports
+   * place an account by the first digit of its code (1 assets, 2 liabilities, 3 capital, 4 income, 5 and up
+   * expenses); an account whose type in the chart says otherwise is shown in the wrong place.
+   */
+  const want: Record<string, string> = { "1": "ASSET", "2": "LIABILITY", "3": "EQUITY", "4": "REVENUE" };
+  const misplaced = input.totals.filter((t) => t.accountType !== undefined && t.debit - t.credit !== 0n &&
+    (t.accountType === null || t.accountType !== (want[t.accountCode[0]] ?? "EXPENSE")));
   checks.push({
     key: "trial", title: "The trial balance totals zero", ok: debit === credit,
     findings: debit === credit ? [] : [{ ref: "Trial balance", text: `Debits ${rupees(debit)}, credits ${rupees(credit)}: difference ${rupees(debit - credit)}`, amountPaise: debit - credit }],
+  });
+  checks.push({
+    key: "types", title: "Every account with a balance is reported in the group its type says", ok: misplaced.length === 0,
+    findings: misplaced.map((t) => ({ ref: t.accountCode, text: `Account ${t.accountCode}: ${t.accountType === null ? "not in the chart of accounts" : `its type is ${t.accountType!.toLowerCase()}, but its code puts it under ${({ ASSET: "assets", LIABILITY: "liabilities", EQUITY: "capital", REVENUE: "income", EXPENSE: "expenses" } as Record<string, string>)[want[t.accountCode[0]] ?? "EXPENSE"]}`} (balance ${rupees(t.debit - t.credit)})`, amountPaise: t.debit - t.credit })),
+    note: "A misplaced account does not change the totals but puts money under the wrong heading (for example stock shown as an expense).",
   });
   checks.push({
     key: "sheet", title: "The balance sheet balances", ok: sheet.difference === 0n,

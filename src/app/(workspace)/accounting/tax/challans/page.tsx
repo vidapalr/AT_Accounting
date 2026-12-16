@@ -9,6 +9,9 @@ import { parseTaxYear, taxYearLabel, taxYearOf } from "@/lib/tax/tax-year";
 import { addChallanAction, cancelChallanAction, setChallanPaidFromAction } from "@/lib/tax-actions";
 import { paymentAccounts, type PaymentAccount } from "@/lib/payment-accounts";
 import { paidFromWords } from "@/lib/tax/paid-from";
+import { ownerMoneyChoices } from "@/lib/tax/challan-save";
+import { db } from "@/lib/db";
+import { randomUUID } from "node:crypto";
 import TaxPackNav from "@/components/accounting/TaxPackNav";
 import SubmitButton from "@/components/SubmitButton";
 import { EmptyState, Field, Notice, PageHeader, ResultNotice, Section } from "@/components/ui";
@@ -25,6 +28,7 @@ async function Content({ searchParams }: Props) {
   const ready = await taxTablesReady();
   const challans = await loadChallans(user.legal_business_id, year);
   const accounts = await paymentAccounts(user.legal_business_id);
+  const ownerChoices = await ownerMoneyChoices(db, user.legal_business_id);
   const docs = await loadTaxDocuments(user.legal_business_id, year);
   const receiptFor = new Map(docs.filter((d) => d.challanId !== null).map((d) => [d.challanId, d.id]));
   const total = challans.reduce((t, c) => t + c.amount, 0n);
@@ -43,6 +47,8 @@ async function Content({ searchParams }: Props) {
 
       <form action={addChallanAction}>
         <input type="hidden" name="year" value={year} />
+        {/* Review D16-02 (16 Dec 2026): one-time reference, so a double click or a resent form saves once. */}
+        <input type="hidden" name="submit_token" value={randomUUID()} />
         <Section title="Enter a tax payment">
           <div style={formGrid}>
             <Field label="Kind">
@@ -59,6 +65,9 @@ async function Content({ searchParams }: Props) {
             <Field label="Challan receipt (PDF or photo, optional)"><input type="file" name="receipt" accept="application/pdf,image/jpeg,image/png" style={fieldFull} /></Field>
             <Field label="Paid from">
               <PaidFromSelect accounts={accounts} />
+            </Field>
+            <Field label="If already entered in Owner money: which entry" hint="Same date and amount as this payment.">
+              <OwnerMoneySelect choices={ownerChoices} />
             </Field>
           </div>
           <label style={{ display: "block", margin: "8px 0" }}><input type="checkbox" name="separate_payment" value="1" /> This is a separate payment (not one already entered in Owner money)</label>
@@ -91,6 +100,9 @@ async function Content({ searchParams }: Props) {
                           <input type="hidden" name="year" value={year} />
                           <input type="hidden" name="id" value={c.id} />
                           <PaidFromSelect accounts={accounts} />
+                          {/* Review D16-01: only Owner money entries of this payment's date and amount are offered. */}
+                          <OwnerMoneySelect choices={ownerChoices.filter((o) => o.date === c.paidOn && o.amount === (Number(c.amount) / 100).toFixed(2))} />
+                          <label style={{ display: "block" }}><input type="checkbox" name="separate_payment" value="1" /> A separate payment</label>
                           <SubmitButton label="Save" className="btn-link" />
                         </form>
                       )}
@@ -112,6 +124,16 @@ async function Content({ searchParams }: Props) {
         )}
       </Section>
     </main>
+  );
+}
+
+/** Review D16-01: the Owner money entry a payment was already entered as (only needed for that choice). */
+function OwnerMoneySelect({ choices }: { choices: Array<{ id: number; label: string }> }) {
+  return (
+    <select name="owner_money_id" defaultValue="" style={fieldFull}>
+      <option value="">{choices.length ? "Not needed / choose…" : "No Owner money entry to link"}</option>
+      {choices.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+    </select>
   );
 }
 

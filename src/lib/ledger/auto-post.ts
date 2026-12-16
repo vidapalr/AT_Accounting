@@ -18,6 +18,8 @@ import type { JournalDraft } from "./posting-rules.ts";
 type Row = RowDataPacket & Record<string, unknown>;
 
 export const AUTO_POST_KEY = "auto_post_ledger";
+/** Records posted per run while the company lock is held (review D16-03); the rest go in the next run. */
+export const MAX_PER_RUN = 300;
 const THROTTLE_MS = 45_000;
 const lastRun = new Map<number, number>();
 
@@ -90,6 +92,18 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
     const [got] = await conn.query<Row[]>("SELECT GET_LOCK(?, 0) AS ok", [lockName]);
     locked = Number(got[0]?.ok) === 1;
     if (!locked) return { enabled: true, posted: 0, skipped: 0, ran: false, busy: true };
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.61 review D16-03): the whole run holds the company lock, and each record is
+     * posted inside its own savepoint. Before: the records were read with no lock, then posted one by one in separate
+     * transactions; a record cancelled in between (a tax payment, a sale, a deposit: every cancel takes the company
+     * lock and reverses what is posted) could still be posted from the earlier reading, and then stay in the books.
+     * Now: cancelling and posting take turns on the same lock, so either the posting comes first (and the cancel
+     * reverses it) or the cancel comes first (and the record is no longer read). At most MAX_PER_RUN records are
+     * posted per run, so the lock is held briefly; the rest are posted by the next run.
+     */
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     const built = await buildLedgerDrafts(conn, businessId);
     const [done] = await conn.execute<Row[]>(
       `SELECT DISTINCT j.source_type, j.source_id FROM acct_journal_entries j
@@ -100,25 +114,35 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
       [businessId]
     );
     const everJournalled = new Set(done.map((r) => `${r.source_type}#${r.source_id}`));
-    const todo = pickAutoPostable(built.drafts, built.problems, everJournalled);
+    const todo = pickAutoPostable(built.drafts, built.problems, everJournalled).slice(0, MAX_PER_RUN);
     skipped = built.drafts.filter((d) => d.sourceType !== "OPENING_BALANCE").length - todo.length;
 
-    for (const draft of todo) {
+    const failures: Array<{ draft: JournalDraft; reason: string }> = [];
+    const successes: JournalDraft[] = [];
+    for (const [n, draft] of todo.entries()) {
+      const point = `p${n}`;
+      await conn.query(`SAVEPOINT ${point}`);
       try {
-        await conn.beginTransaction();
         const r = await postDrafts(conn, {
           businessId, userId: ownerId, drafts: [draft], chart: built.chart, auditAction: "LEDGER_AUTO_POSTED",
         });
-        await conn.commit();
+        await conn.query(`RELEASE SAVEPOINT ${point}`);
         posted += r.posted.length;
-        await noteSuccess(pool, businessId, draft);
+        successes.push(draft);
       } catch (error) {
-        await conn.rollback();
+        await conn.query(`ROLLBACK TO SAVEPOINT ${point}`);
         skipped += 1; // closed period, missing account, etc. stays pending for a person to look at
         failed += 1;
-        await noteFailure(pool, businessId, draft, error instanceof Error ? error.message : "Could not be posted.");
+        failures.push({ draft, reason: error instanceof Error ? error.message : "Could not be posted." });
       }
     }
+    await conn.commit();
+    // The failure notes are written after the commit (another connection), so they never hold the lock.
+    for (const d of successes) await noteSuccess(pool, businessId, d);
+    for (const f of failures) await noteFailure(pool, businessId, f.draft, f.reason);
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    throw error;
   } finally {
     if (locked) await conn.query("SELECT RELEASE_LOCK(?)", [lockName]).catch(() => undefined);
     conn.release();

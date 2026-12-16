@@ -1,0 +1,165 @@
+// Author: Ravi Shanker Vidapalapati
+// Created (16 Dec 2026, tracker 1.61 review D16-04 / D16-05): putting a finding right on a real database, with a real
+// record (an Owner money entry) that the posting rules can build. Each defect the review found has its test here:
+//   D16-04  a corrected record's reversal and replacement are saved together; if the replacement cannot be made,
+//           nothing changes; two owners pressing at once give one replacement; a later fix never reverses an earlier
+//           fix's replacement; the replacement is checked against the record;
+//   D16-05  for a duplicate, the copy that matches the record is kept (not the oldest); a cancelled record is reversed
+//           only when its cancellation is confirmed (no record failing to build).
+// Runs only on a database whose name ends in _test; uses fresh company numbers each run.
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+
+const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
+const C = 990000 + Math.floor(Math.random() * 4000) * 2;
+const ACC = { cash: C * 10 + 1, capital: C * 10 + 2 };
+const DRAWER = C;
+let pool, getBooksIntegrity, fixCheck, buildLedgerDrafts, postDrafts;
+const owner = { id: 1, legal_business_id: C };
+const today = "2026-12-16";
+const ok = (r, key) => r.checks.find((c) => c.key === key);
+
+async function live(sourceId) {
+  const [rows] = await pool.query(
+    `SELECT j.id, j.journal_no, CAST(SUM(l.debit) AS CHAR) AS amount FROM acct_journal_entries j
+       JOIN acct_journal_lines l ON l.journal_entry_id = j.id
+      WHERE j.legal_business_id = ? AND j.source_type = 'OWNER_MONEY' AND j.source_id = ? AND j.status = 'POSTED'
+        AND NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.original_journal_id = j.id)
+      GROUP BY j.id ORDER BY j.id`, [C, sourceId]);
+  return rows;
+}
+async function postNow() {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const built = await buildLedgerDrafts(conn, C);
+    const r = await postDrafts(conn, { businessId: C, userId: 1, drafts: built.drafts, chart: built.chart, auditAction: "TEST_POSTED" });
+    await conn.commit();
+    return r;
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+}
+let omSeq = 0;
+async function ownerMoney(amount, x = {}) {
+  omSeq += 1;
+  const [r] = await pool.query(
+    `INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, cash_account_id, payment_method, created_by)
+     VALUES (?, ?, 'IN', '2026-12-10', ?, 'CASH', ?, 'CASH', 1)`, [C, `OM-T${omSeq}`, amount, x.drawer ?? DRAWER]);
+  return r.insertId;
+}
+
+before(async () => {
+  if (!enabled) return;
+  const mysql = (await import("mysql2/promise")).default;
+  pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME, password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 6, supportBigNumbers: true, bigNumberStrings: true });
+  ({ getBooksIntegrity } = await import("../src/lib/ledger/integrity.ts"));
+  ({ fixCheck } = await import("../src/lib/ledger/integrity-fix.ts"));
+  ({ buildLedgerDrafts } = await import("../src/lib/ledger/source-events.ts"));
+  ({ postDrafts } = await import("../src/lib/ledger/post-drafts.ts"));
+  await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [C, `Fix ${C}`]);
+  await pool.query("INSERT INTO acct_financial_years (id, legal_business_id, label, starts_on, ends_on, status) VALUES (?, ?, '2026-27', '2026-04-01', '2027-03-31', 'OPEN')", [C, C]);
+  await pool.query(`INSERT INTO acct_accounting_periods (id, legal_business_id, fiscal_year_label, period_no, period_name, start_date, end_date, status, created_by)
+                    VALUES (?, ?, '2026-27', 9, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN', 1)`, [C, C]);
+  for (const [id, code, type, bal] of [[ACC.cash, "1001", "ASSET", "DEBIT"], [ACC.capital, "3000", "EQUITY", "CREDIT"]]) {
+    await pool.query(`INSERT INTO acct_chart_of_accounts (id, legal_business_id, account_code, account_name, account_type, account_subtype, normal_balance, is_posting_account, status, created_by)
+                      VALUES (?, ?, ?, ?, ?, 'TEST', ?, 1, 'ACTIVE', 1)`, [id, C, code, `Acct ${code}`, type, bal]);
+  }
+  await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by)
+                    VALUES (?, ?, 'TC', 'Test drawer', 'SHOP_CASH', 'Tester', ?, 1)`, [DRAWER, C, ACC.cash]);
+  await pool.query("INSERT INTO acct_journal_post_sequences (legal_business_id, financial_year_id, last_number) VALUES (?, ?, 0)", [C, C]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+});
+after(async () => { if (enabled) await pool.end(); });
+
+test("D16-05B: of two live entries for one record, the one matching the record is kept, though it is the newer", { skip: !enabled }, async () => {
+  const id = await ownerMoney("700.00");
+  // The older entry is wrong (₹500): written by hand as the posting rules would have at an earlier amount.
+  await pool.query("UPDATE acct_owner_money SET amount = '500.00' WHERE id = ?", [id]);
+  assert.equal((await postNow()).posted.length, 1);
+  await pool.query("UPDATE acct_owner_money SET amount = '700.00' WHERE id = ?", [id]);
+  // Plant the duplicate (as an old double post would have left): a draft with the ₹700 lines, then posted.
+  const [[e]] = await pool.query("SELECT financial_year_id, accounting_period_id FROM acct_journal_entries WHERE legal_business_id = ? AND source_id = ? LIMIT 1", [C, id]);
+  const [ins] = await pool.query(
+    `INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, source_type, source_id, status, created_by)
+     VALUES (?, ?, ?, 'DUP-700', '2026-12-10', 'second copy', 'OWNER_MONEY', ?, 'DRAFT', 1)`, [C, e.financial_year_id, e.accounting_period_id, id]);
+  await pool.query("INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, debit, credit) VALUES (?, ?, 1, ?, '700.00', '0.00'), (?, ?, 2, ?, '0.00', '700.00')",
+    [ins.insertId, C, ACC.cash, ins.insertId, C, ACC.capital]);
+  await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [ins.insertId]);
+
+  const r = await getBooksIntegrity(pool, C, today);
+  const dup = ok(r, "duplicates");
+  assert.equal(dup.findings.length, 1, JSON.stringify(dup.findings, (k, v) => typeof v === "bigint" ? String(v) : v));
+  assert.equal(dup.findings[0].fix, "reverse-entry");
+  assert.notEqual(dup.findings[0].ref, "DUP-700", "the newer, matching copy is NOT the one offered for reversal");
+  // Two owners press at the same moment: reversed once.
+  const both = await Promise.all([fixCheck(pool, owner, "duplicates", today), fixCheck(pool, owner, "duplicates", today)]);
+  assert.equal(both[0].fixed + both[1].fixed, 1, JSON.stringify(both));
+  const left = await live(id);
+  assert.deepEqual(left.map((x) => [x.journal_no, x.amount]), [["DUP-700", "700.00"]], "the ₹700 copy stays");
+  assert.equal(ok(await getBooksIntegrity(pool, C, today), "duplicates").ok, true);
+  assert.equal(ok(await getBooksIntegrity(pool, C, today), "mirrors").ok, true, "the reversal is the exact mirror");
+});
+
+test("D16-04: a changed record is reversed and posted again together; two owners at once give one replacement", { skip: !enabled }, async () => {
+  const id = await ownerMoney("1000.00");
+  await postNow();
+  await pool.query("UPDATE acct_owner_money SET amount = '1250.00' WHERE id = ?", [id]);
+  const r = await getBooksIntegrity(pool, C, today);
+  const f = ok(r, "changed").findings.find((x) => x.sourceId === id);
+  assert.ok(f && f.journalIds?.length === 1, JSON.stringify(ok(r, "changed")));
+  const both = await Promise.all([fixCheck(pool, owner, "changed", today), fixCheck(pool, owner, "changed", today)]);
+  assert.equal(both[0].fixed + both[1].fixed, 1, JSON.stringify(both));
+  assert.equal(both[0].already + both[1].already, 1, "the second finds the entry already reversed and changes nothing");
+  const left = await live(id);
+  assert.equal(left.length, 1, "exactly one live entry: the earlier fix's replacement was not reversed");
+  assert.equal(left[0].amount, "1250.00", "the replacement carries the record's current amount");
+  // Press again later: nothing to do, nothing reversed.
+  const again = await fixCheck(pool, owner, "changed", today);
+  assert.equal(again.fixed, 0);
+  assert.deepEqual((await live(id)).map((x) => x.id), left.map((x) => x.id));
+});
+
+test("D16-04: if the replacement cannot be posted, the reversal is not kept either: the original stays live", { skip: !enabled }, async () => {
+  const id = await ownerMoney("300.00");
+  await postNow();
+  const [before] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals WHERE legal_business_id = ?", [C]);
+  await pool.query("UPDATE acct_owner_money SET amount = '350.00' WHERE id = ?", [id]);
+  // The capital account becomes a heading: the record still builds, but posting it is refused.
+  await pool.query("UPDATE acct_chart_of_accounts SET is_posting_account = 0 WHERE id = ?", [ACC.capital]);
+  try {
+    const s = await fixCheck(pool, owner, "changed", today);
+    assert.equal(s.fixed, 0, JSON.stringify(s));
+    assert.equal(s.failed.length >= 1, true, "reported as not done, never as done");
+    const left = await live(id);
+    assert.deepEqual(left.map((x) => x.amount), ["300.00"], "the original entry is still live, unreversed");
+    const [after] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals WHERE legal_business_id = ?", [C]);
+    assert.equal(Number(after[0].n), Number(before[0].n), "no reversal was kept");
+  } finally {
+    await pool.query("UPDATE acct_chart_of_accounts SET is_posting_account = 1 WHERE id = ?", [ACC.capital]);
+  }
+  assert.equal((await fixCheck(pool, owner, "changed", today)).fixed, 1, "once the account is fixed, the same button works");
+  assert.deepEqual((await live(id)).map((x) => x.amount), ["350.00"]);
+});
+
+test("D16-05C: a record that cannot be read now is not treated as cancelled; a confirmed cancellation is reversed", { skip: !enabled }, async () => {
+  const id = await ownerMoney("90.00");
+  await postNow();
+  // The drawer it names is gone: the record cannot be built, so its cancellation is not confirmed.
+  await pool.query("UPDATE acct_owner_money SET cash_account_id = 1 WHERE id = ?", [id]);
+  let r = await getBooksIntegrity(pool, C, today);
+  const f = ok(r, "cancelled").findings.find((x) => x.sourceId === id);
+  assert.ok(f, JSON.stringify(ok(r, "cancelled")));
+  assert.equal(f.fix, undefined, "not confirmed: check by hand");
+  assert.equal((await fixCheck(pool, owner, "cancelled", today)).fixed, 0);
+  assert.equal((await live(id)).length, 1, "still live");
+  // Now really removed: confirmed, reversed.
+  await pool.query("DELETE FROM acct_owner_money WHERE id = ?", [id]);
+  r = await getBooksIntegrity(pool, C, today);
+  assert.equal(ok(r, "cancelled").findings.find((x) => x.sourceId === id)?.fix, "reverse-entry");
+  assert.equal((await fixCheck(pool, owner, "cancelled", today)).fixed, 1);
+  assert.equal((await live(id)).length, 0);
+  r = await getBooksIntegrity(pool, C, today);
+  assert.equal(ok(r, "trial").ok, true);
+  assert.equal(ok(r, "mirrors").ok, true);
+});

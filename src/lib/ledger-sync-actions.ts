@@ -40,13 +40,17 @@ export async function postPendingEntriesAction() {
 
   let message = "";
   const conn = await db.getConnection();
+  // Review D16-03 (16 Dec 2026), Ravi Shanker Vidapalapati: read and post under the company lock in one transaction.
+  // Before: the records were read with no lock, so one cancelled in between could still be posted.
   try {
-    const built = await buildLedgerDrafts(conn, businessId);
-    if (built.problems.length > 0) {
-      message = `error=${encodeURIComponent(`Cannot post: ${built.problems[0]}`)}`;
-    } else {
-      await conn.beginTransaction();
-      try {
+    await conn.beginTransaction();
+    try {
+      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+      const built = await buildLedgerDrafts(conn, businessId);
+      if (built.problems.length > 0) {
+        await conn.rollback();
+        message = `error=${encodeURIComponent(`Cannot post: ${built.problems[0]}`)}`;
+      } else {
         const result = await postDrafts(conn, {
           businessId,
           userId: user.id,
@@ -56,11 +60,11 @@ export async function postPendingEntriesAction() {
         });
         await conn.commit();
         message = `posted=${result.posted.length}`;
-      } catch (error) {
-        await conn.rollback();
-        const text = error instanceof Error ? error.message : "Posting failed";
-        message = `error=${encodeURIComponent(text.slice(0, 200))}`;
       }
+    } catch (error) {
+      await conn.rollback();
+      const text = error instanceof Error ? error.message : "Posting failed";
+      message = `error=${encodeURIComponent(text.slice(0, 200))}`;
     }
   } finally {
     conn.release();

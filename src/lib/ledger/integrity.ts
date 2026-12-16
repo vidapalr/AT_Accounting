@@ -9,7 +9,8 @@
  */
 import type { RowDataPacket } from "mysql2/promise";
 
-import { parseMoney } from "./posting-rules.ts";
+import { formatMoney, parseMoney } from "./posting-rules.ts";
+import { journalMatchesSource, type SignatureLine } from "./journal-signature.ts";
 import { isMissingColumn, isMissingTable } from "../db-errors.ts";
 import { getSyncStatus, type SyncStatus } from "./sync-status.ts";
 import type { Queryable } from "./source-events.ts";
@@ -37,7 +38,11 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
             COALESCE(SUM(l.id IS NOT NULL AND (a.id IS NULL OR a.is_posting_account = 0)), 0) AS heading,
             DATE_FORMAT(y.starts_on, '%Y-%m-%d') AS ys, DATE_FORMAT(y.ends_on, '%Y-%m-%d') AS ye,
             DATE_FORMAT(p.start_date, '%Y-%m-%d') AS ps, DATE_FORMAT(p.end_date, '%Y-%m-%d') AS pe,
-            EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id) AS reversed
+            EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id) AS reversed,
+            -- Review D16-06: a month that is named but missing, or none named and none covering the date.
+            ((j.accounting_period_id IS NOT NULL AND p.id IS NULL)
+              OR (j.accounting_period_id IS NULL AND NOT EXISTS (SELECT 1 FROM acct_accounting_periods pp
+                   WHERE pp.legal_business_id = j.legal_business_id AND j.entry_date BETWEEN pp.start_date AND pp.end_date))) AS month_missing
        FROM acct_journal_entries j
        LEFT JOIN acct_journal_lines l ON l.journal_entry_id = j.id AND l.legal_business_id = j.legal_business_id
        LEFT JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
@@ -51,41 +56,54 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
     lines: Number(r.line_count), debitPaise: paise(r.deb), creditPaise: paise(r.cred),
     badLines: Number(r.bad), closedAccountLines: Number(r.heading),
     yearStart: str(r.ys), yearEnd: str(r.ye), periodStart: str(r.ps), periodEnd: str(r.pe), reversed: Number(r.reversed) === 1,
+    monthMissing: Number(r.month_missing) === 1,
   }));
 
-  // Reversals that are not the exact mirror: a different date, a reversal not posted, or any account / division /
-  // branch where the two entries do not add up to zero.
+  /*
+   * Reversals that are not the exact mirror (review D16-06, 16 Dec 2026): line for line, each line of the entry must
+   * appear in the reversal with debit and credit swapped (same account, division and branch), the same number of
+   * times; the reversal must be posted; it may not be dated BEFORE its entry (a later date is allowed, as the Reverse
+   * screen allows). Before: same date required, and amounts compared only in total per account and place.
+   */
   const mirrorRows = await q(conn,
     `SELECT o.journal_no AS o_no, v.journal_no AS v_no, 'date' AS why
        FROM acct_journal_reversals r
        JOIN acct_journal_entries o ON o.id = r.original_journal_id AND o.legal_business_id = r.legal_business_id
        JOIN acct_journal_entries v ON v.id = r.reversal_journal_id AND v.legal_business_id = r.legal_business_id
-      WHERE r.legal_business_id = ? AND (o.entry_date <> v.entry_date)
+      WHERE r.legal_business_id = ? AND v.entry_date < o.entry_date
      UNION
-     SELECT o.journal_no, v.journal_no, 'amounts'
+     SELECT o.journal_no, v.journal_no, 'not-posted'
        FROM acct_journal_reversals r
        JOIN acct_journal_entries o ON o.id = r.original_journal_id AND o.legal_business_id = r.legal_business_id
        JOIN acct_journal_entries v ON v.id = r.reversal_journal_id AND v.legal_business_id = r.legal_business_id
       WHERE r.legal_business_id = ? AND v.status <> 'POSTED'
      UNION
-     SELECT o.journal_no, v.journal_no, 'amounts'
-       FROM (SELECT r.id FROM acct_journal_reversals r
-               JOIN acct_journal_lines l ON l.legal_business_id = r.legal_business_id
-                AND l.journal_entry_id IN (r.original_journal_id, r.reversal_journal_id)
-              WHERE r.legal_business_id = ?
-              GROUP BY r.id, l.account_id, l.division_id, l.branch_id
-             HAVING SUM(l.debit - l.credit) <> 0) bad
-       JOIN acct_journal_reversals r ON r.id = bad.id
+     SELECT o.journal_no, v.journal_no, 'lines'
+       FROM (SELECT x.rid FROM (
+               SELECT r.id AS rid, l.account_id, l.division_id, l.branch_id, l.debit AS d, l.credit AS c, 1 AS side
+                 FROM acct_journal_reversals r JOIN acct_journal_lines l ON l.legal_business_id = r.legal_business_id AND l.journal_entry_id = r.original_journal_id
+                WHERE r.legal_business_id = ?
+               UNION ALL
+               SELECT r.id, l.account_id, l.division_id, l.branch_id, l.credit, l.debit, -1
+                 FROM acct_journal_reversals r JOIN acct_journal_lines l ON l.legal_business_id = r.legal_business_id AND l.journal_entry_id = r.reversal_journal_id
+                WHERE r.legal_business_id = ?) x
+             GROUP BY x.rid, x.account_id, x.division_id, x.branch_id, x.d, x.c HAVING SUM(x.side) <> 0) bad
+       JOIN acct_journal_reversals r ON r.id = bad.rid
        JOIN acct_journal_entries o ON o.id = r.original_journal_id AND o.legal_business_id = r.legal_business_id
        JOIN acct_journal_entries v ON v.id = r.reversal_journal_id AND v.legal_business_id = r.legal_business_id`,
-    [businessId, businessId, businessId]);
-  const mirrors: MirrorProblem[] = mirrorRows.map((r) => ({ originalNo: String(r.o_no), reversalNo: String(r.v_no), why: r.why === "date" ? "date" : "amounts" }));
+    [businessId, businessId, businessId, businessId]);
+  const mirrors: MirrorProblem[] = mirrorRows.map((r) => ({ originalNo: String(r.o_no), reversalNo: String(r.v_no), why: r.why === "date" ? "date" : r.why === "not-posted" ? "not-posted" : "lines" }));
 
   const draftRows = await q(conn,
-    `SELECT id, journal_no, DATE_FORMAT(entry_date, '%Y-%m-%d') AS d, description,
-            TIMESTAMPDIFF(HOUR, created_at, CURRENT_TIMESTAMP) AS age
-       FROM acct_journal_entries WHERE legal_business_id = ? AND status = 'DRAFT' ORDER BY id`, [businessId]);
-  const drafts: DraftRow[] = draftRows.map((r) => ({ id: Number(r.id), draftNo: String(r.journal_no), entryDate: String(r.d), ageHours: Number(r.age), description: String(r.description) }));
+    `SELECT j.id, j.journal_no, DATE_FORMAT(j.entry_date, '%Y-%m-%d') AS d, j.description, j.source_type,
+            TIMESTAMPDIFF(MINUTE, j.created_at, CURRENT_TIMESTAMP) AS age,
+            (SELECT p.status FROM acct_accounting_periods p WHERE p.legal_business_id = j.legal_business_id
+              AND j.entry_date BETWEEN p.start_date AND p.end_date ORDER BY p.id LIMIT 1) AS period_status
+       FROM acct_journal_entries j WHERE j.legal_business_id = ? AND j.status = 'DRAFT' ORDER BY j.id`, [businessId]);
+  const drafts: DraftRow[] = draftRows.map((r) => ({
+    id: Number(r.id), draftNo: String(r.journal_no), entryDate: String(r.d), ageMinutes: Number(r.age), description: String(r.description),
+    system: r.source_type !== null, periodOpen: String(r.period_status ?? "") === "OPEN",
+  }));
 
   // The year's counter against the highest posted number of that year (numbers end in six digits).
   const counterRows = await q(conn,
@@ -96,19 +114,33 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
        FROM acct_journal_post_sequences s
        JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
       WHERE s.legal_business_id = ?`, [businessId]);
-  const counters: CounterRow[] = counterRows.map((r) => ({ yearLabel: String(r.label), counter: Number(r.last_number), highest: r.highest === null ? 0 : Number(r.highest) }));
+  // Every number used per year, to find the missing ones (review D16-06).
+  const numberRows = await q(conn,
+    `SELECT y.label, CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED) AS n
+       FROM acct_journal_entries j JOIN acct_financial_years y ON y.id = j.financial_year_id AND y.legal_business_id = j.legal_business_id
+      WHERE j.legal_business_id = ? AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$'`, [businessId]);
+  const used = new Map<string, Set<number>>();
+  for (const r of numberRows) { const k = String(r.label); if (!used.has(k)) used.set(k, new Set()); used.get(k)!.add(Number(r.n)); }
+  const counters: CounterRow[] = counterRows.map((r) => {
+    const highest = r.highest === null ? 0 : Number(r.highest);
+    const have = used.get(String(r.label)) ?? new Set<number>();
+    const missing: number[] = [];
+    for (let n = 1; n <= highest; n++) if (!have.has(n)) missing.push(n);
+    return { yearLabel: String(r.label), counter: Number(r.last_number), highest, missing };
+  });
 
   // Account totals of every posted entry (a reversed entry and its reversal both count, and cancel each other).
   const totalRows = await q(conn,
-    `SELECT a.account_code, CAST(SUM(l.debit) AS CHAR) AS deb, CAST(SUM(l.credit) AS CHAR) AS cred
+    `SELECT a.account_code, a.account_type, CAST(SUM(l.debit) AS CHAR) AS deb, CAST(SUM(l.credit) AS CHAR) AS cred
        FROM acct_journal_lines l
        JOIN acct_journal_entries j ON j.id = l.journal_entry_id AND j.legal_business_id = l.legal_business_id
        LEFT JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
       WHERE l.legal_business_id = ? AND j.status = 'POSTED'
-      GROUP BY a.account_code`, [businessId]);
+      GROUP BY a.account_code, a.account_type`, [businessId]);
   const totals: AccountTotal[] = totalRows.map((r) => ({
     // A line whose account is missing is counted under "?" (an asset-side unknown), never dropped.
     accountCode: r.account_code === null ? "?" : String(r.account_code), debit: paise(r.deb), credit: paise(r.cred),
+    accountType: r.account_type === null ? null : String(r.account_type),
   }));
 
   // Records waiting to be posted (the existing comparison), and which of them were reversed by hand.
@@ -143,6 +175,37 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
   }
   const taxUnrecorded = taxRows.map((r) => ({ id: Number(r.id), paidOn: String(r.d), amountPaise: paise(r.amt), ownerMoneyEntry: str(r.owner_entry) }));
 
-  const stale = sync.stale.map((x) => ({ journalNo: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, changed: x.changed }));
+  const stale = sync.stale.map((x) => ({ journalNo: x.journalNo, sourceType: x.sourceType, sourceId: x.sourceId, changed: x.changed, journalIds: x.journalIds, confirmed: x.confirmed }));
+
+  /*
+   * Duplicates (review D16-05B): for every record with more than one live entry, compare each entry with the record's
+   * current figures (date, accounts, places and amounts), so the matching one is kept.
+   */
+  const groups = new Map<string, EntryRow[]>();
+  for (const e of entries) {
+    if (e.reversed || !e.sourceType || e.sourceType === "JOURNAL_REVERSAL" || e.sourceId === null) continue;
+    const k = `${e.sourceType}#${e.sourceId}`;
+    groups.set(k, [...(groups.get(k) ?? []), e]);
+  }
+  const dupIds = [...groups.values()].filter((g) => g.length > 1).flat().map((e) => e.id);
+  if (dupIds.length > 0) {
+    const lineRows = await q(conn,
+      `SELECT l.journal_entry_id AS jid, a.account_code, CAST(l.debit AS CHAR) AS debit, CAST(l.credit AS CHAR) AS credit, l.division_id, l.branch_id
+         FROM acct_journal_lines l JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
+        WHERE l.legal_business_id = ? AND l.journal_entry_id IN (?)`, [businessId, dupIds]);
+    const linesOf = new Map<number, SignatureLine[]>();
+    for (const r of lineRows) {
+      const id = Number(r.jid);
+      linesOf.set(id, [...(linesOf.get(id) ?? []), { code: String(r.account_code), debit: String(r.debit), credit: String(r.credit), divisionId: r.division_id == null ? null : Number(r.division_id), branchId: r.branch_id == null ? null : Number(r.branch_id) }]);
+    }
+    const draftOf = new Map(sync.drafts.map((d) => [`${d.sourceType}#${d.sourceId}`, d]));
+    for (const e of entries) {
+      if (!dupIds.includes(e.id)) continue;
+      const d = draftOf.get(`${e.sourceType}#${e.sourceId}`);
+      e.matchesRecord = !d ? null : journalMatchesSource(
+        { entryDate: d.entryDate, lines: d.lines.map((l) => ({ code: l.accountCode, debit: formatMoney(l.debit), credit: formatMoney(l.credit), divisionId: l.divisionId, branchId: l.branchId })) },
+        { entryDate: e.entryDate, lines: linesOf.get(e.id) ?? [] });
+    }
+  }
   return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded }), sync };
 }

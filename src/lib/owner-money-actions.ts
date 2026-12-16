@@ -7,6 +7,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
+import { businessTaxOnSameDay } from "@/lib/tax/challan-save";
 import { nextCode } from "@/lib/codes";
 import { audit } from "@/lib/audit";
 
@@ -79,6 +80,18 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
     const placeOk = await checkPlace(conn, businessId, divisionId, branchId);
     if (!placeOk.ok) throw new Stop(placeOk.message);
     divisionId = placeOk.divisionId;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.61 review D16-01): the other order of the tax double-booking check. Before: money
+     * taken out was saved even when an income tax payment of the same date and amount had already been booked from the
+     * business (as drawings), so the same withdrawal could be in the books twice. Now: it is refused unless the person
+     * ticks that it is a separate withdrawal. Read under the company lock, so it cannot cross a tax save.
+     */
+    if (direction === "OUT" && text("separate_payment") !== "1") {
+      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+      const clash = await businessTaxOnSameDay(conn, businessId, date, amount);
+      if (clash) throw new Stop(`An ${clash} of the same amount on the same day is already in the books from the business (Tax > Tax paid). Do not enter it again here. If this is a different withdrawal, tick "Not the income tax" and save again.`);
+    }
     const no = await nextCode(conn, { table: "acct_owner_money", column: "entry_no", prefix: "OWN-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, bank_account_id, cash_account_id, payment_method, reference, note, created_by)

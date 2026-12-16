@@ -97,8 +97,10 @@ test("every planted fault is found where it is, and another company's faults nev
   const orig = await entry(A, { no: "A-ORIG", lines: [["1100", "30.00", "0.00"], ["4000", "0.00", "30.00"]] });
   const rev = await entry(A, { no: "A-REV", source: "JOURNAL_REVERSAL", sourceId: orig, lines: [["1100", "0.00", "20.00"], ["4000", "20.00", "0.00"]] });
   await pool.query("INSERT INTO acct_journal_reversals (legal_business_id, original_journal_id, reversal_journal_id, reversal_reason, reversed_by) VALUES (?, ?, ?, 'test', 1)", [A, orig, rev]);
-  // A draft left two days ago; the counter behind the highest number.
-  await entry(A, { no: "D-OLD", post: false, createdHoursAgo: 48, lines: [["1100", "1.00", "0.00"]] });
+  // A system draft left two days ago (listed), a person's draft of the same age (never listed, review D16-05A);
+  // the counter behind the highest number, with numbers 2 to 8 missing.
+  await entry(A, { no: "D-OLD", post: false, createdHoursAgo: 48, source: "SALES_INVOICE", sourceId: 999, lines: [["1100", "1.00", "0.00"]] });
+  await entry(A, { no: "D-PERSON", post: false, createdHoursAgo: 48, lines: [["1100", "1.00", "0.00"]] });
   await entry(A, { no: "AG-JV-2026-27-000009", lines: [["1100", "2.00", "0.00"], ["4000", "0.00", "2.00"]] });
 
   const r = await getBooksIntegrity(pool, A, "2026-12-16");
@@ -107,10 +109,13 @@ test("every planted fault is found where it is, and another company's faults nev
   assert.deepEqual(refs("lines"), ["A-ONE-LINE"], "a zero line");
   assert.deepEqual(refs("accounts"), ["A-HEADING"]);
   assert.deepEqual(refs("dates"), ["A-OUT-OF-MONTH"]);
-  assert.deepEqual(refs("duplicates"), ["A-DUP-2"], "the first is kept");
+  // Sales invoice 77 does not exist, so neither copy can be matched to it: one finding, left for a person (D16-05B).
+  assert.deepEqual(refs("duplicates"), ["A-DUP-1"]);
+  assert.equal(ok(r, "duplicates").findings[0].fix, undefined);
   assert.deepEqual(refs("mirrors"), ["A-REV"]);
   assert.deepEqual(refs("drafts"), ["D-OLD"]);
-  assert.deepEqual(refs("counter"), ["2026-27"]);
+  assert.deepEqual(refs("counter"), ["2026-27", "2026-27 gaps"]);
+  assert.match(ok(r, "counter").findings[1].text, /7 number\(s\) missing.*2, 3, 4, 5, 6, 7, 8/);
   assert.equal(ok(r, "trial").findings[0].amountPaise, 1n, "₹0.01 out, to the paisa");
   assert.equal(ok(r, "sheet").ok, false);
   // Nothing of company B.
@@ -119,21 +124,40 @@ test("every planted fault is found where it is, and another company's faults nev
   assert.deepEqual(ok(rb, "balanced").findings.map((f) => f.ref), ["B-UNBAL"]);
 });
 
-test("the live SQL check (scripts/books-integrity-check.sql) gives the same answer as the screen, check by check", { skip: !enabled }, async () => {
+/*
+ * Change (16 Dec 2026, tracker 1.61 review D16-06), Ravi Shanker Vidapalapati: the SQL and the screen must agree not
+ * only OK / PROBLEM but on how many and which journals. Before: only OK / PROBLEM was compared.
+ */
+export async function sqlAgreesWithScreen() {
   const { readFileSync } = await import("node:fs");
   const sql = readFileSync(new URL("../scripts/books-integrity-check.sql", import.meta.url), "utf8");
   const [rows] = await pool.query(sql);
   for (const biz of [A, B]) {
     const report = await getBooksIntegrity(pool, biz, "2026-12-16");
     const mine = rows.filter((r) => Number(r.company) === biz);
-    assert.equal(mine.length, 10, "ten checks per company");
+    assert.equal(mine.length, 11, "eleven checks per company");
     for (const r of mine) {
       const c = ok(report, r.check_name);
+      const where = `${biz} ${r.check_name}`;
       assert.ok(c, r.check_name);
-      assert.equal(r.result === "OK", c.ok, `${biz} ${r.check_name}: SQL ${r.result}, screen ${c.ok ? "OK" : "PROBLEM"}`);
+      assert.equal(r.result === "OK", c.ok, `${where}: SQL ${r.result}, screen ${c.ok ? "OK" : "PROBLEM"}`);
+      const sqlNos = String(r.detail ?? "").split(/, |; /).filter(Boolean).map((x) => x.replace(/ \(.*\)$/, "").replace(/^.*: /, ""));
+      if (["balanced", "lines", "accounts", "dates", "drafts", "mirrors"].includes(r.check_name)) {
+        assert.equal(Number(r.how_many), c.findings.length, `${where}: how many`);
+        assert.deepEqual([...new Set(sqlNos)].sort(), [...new Set(c.findings.map((f) => f.ref))].sort(), `${where}: which journals`);
+      }
+      if (r.check_name === "counter" || r.check_name === "types") assert.equal(Number(r.how_many), c.findings.length, `${where}: how many`);
+      if (r.check_name === "balanced") assert.equal(BigInt(Math.round(Number(r.amount_rupees) * 100)), c.findings.reduce((t, f) => t + (f.amountPaise ?? 0n), 0n), `${where}: amount`);
+      if (r.check_name === "duplicates") {
+        // SQL lists every journal of each record in the books twice; the screen names them in its text.
+        const text = c.findings.map((f) => f.text + " " + f.ref).join(" ");
+        for (const no of sqlNos) assert.ok(text.includes(no), `${where}: ${no} on the screen`);
+      }
     }
   }
-});
+}
+
+test("the live SQL check (scripts/books-integrity-check.sql) gives the same answer as the screen: result, count, journals", { skip: !enabled }, sqlAgreesWithScreen);
 
 test("a database failure is never reported as clean books", { skip: !enabled }, async () => {
   const broken = { query: async () => { throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }); } };
@@ -155,19 +179,14 @@ test("large books: 3,000 entries are checked in one pass", { skip: !enabled }, a
 });
 
 // ---- Part B (16 Dec 2026, tracker 1.61): putting findings right, by reversal only ----
-test("put right: duplicates reversed once even when pressed twice at the same moment; the mirror is exact", { skip: !enabled }, async () => {
+// Review D16-05B: when the right copy cannot be told, the fix changes nothing (the matching case: integrity-fix test).
+test("put right: duplicates that cannot be matched to their record are left for a person, even pressed twice at once", { skip: !enabled }, async () => {
   const { fixCheck } = await import("../src/lib/ledger/integrity-fix.ts");
   const owner = { id: 1, legal_business_id: A };
   const both = await Promise.all([fixCheck(pool, owner, "duplicates", "2026-12-16"), fixCheck(pool, owner, "duplicates", "2026-12-16")]);
-  assert.equal(both[0].fixed + both[1].fixed, 1, "reversed once");
-  const r = await getBooksIntegrity(pool, A, "2026-12-16");
-  assert.equal(ok(r, "duplicates").ok, true);
-  assert.equal(ok(r, "mirrors").findings.some((f) => f.text.includes("A-DUP-2")), false, "its reversal is an exact mirror");
-  const [[rev]] = await pool.query(`SELECT r.reversal_reason, v.entry_date = o.entry_date AS same_day FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id JOIN acct_journal_entries v ON v.id = r.reversal_journal_id WHERE o.journal_no = 'A-DUP-2' AND r.legal_business_id = ?`, [A]);
-  assert.match(rev.reversal_reason, /integrity fix/);
-  assert.equal(Number(rev.same_day), 1);
-  const [[a]] = await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'INTEGRITY_FIXED'", [A]);
-  assert.equal(Number(a.n), 1, "one history line, with who did it");
+  assert.equal(both[0].fixed + both[1].fixed, 0, "nothing reversed");
+  const [[n]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE o.journal_no IN ('A-DUP-1', 'A-DUP-2') AND r.legal_business_id = ?", [A]);
+  assert.equal(Number(n.n), 0);
 });
 
 test("put right: unbalanced and heading-account entries reversed; trial balance back to zero; posted entries never edited", { skip: !enabled }, async () => {
@@ -193,11 +212,15 @@ test("put right: an entry in a month that is not set up is left alone and report
   assert.deepEqual([d.fixed, d.closed.length], [0, 1], JSON.stringify(d));
   const [[still]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE o.journal_no = 'A-OUT-OF-MONTH' AND r.legal_business_id = ?", [A]);
   assert.equal(Number(still.n), 0, "nothing half-done");
-  assert.equal((await fixCheck(pool, owner, "drafts", "2026-12-16")).fixed, 1);
+  assert.equal((await fixCheck(pool, owner, "drafts", "2026-12-16")).fixed, 1, "the system draft only");
+  const [[person]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_entries WHERE legal_business_id = ? AND journal_no = 'D-PERSON'", [A]);
+  assert.equal(Number(person.n), 1, "a person's draft is never removed (D16-05A)");
   assert.equal((await fixCheck(pool, owner, "counter", "2026-12-16")).fixed, 1);
   const r = await getBooksIntegrity(pool, A, "2026-12-16");
   assert.equal(ok(r, "drafts").ok, true);
-  assert.equal(ok(r, "counter").ok, true);
+  assert.deepEqual(ok(r, "counter").findings.map((f) => f.ref), ["2026-27 gaps"], "counter raised; the missing numbers are still reported (no fix)");
+  // After the fixes and a rerun, the SQL and the screen still agree, check by check.
+  await sqlAgreesWithScreen();
   // Another company's findings were never touched.
   const rb = await getBooksIntegrity(pool, B, "2026-12-16");
   assert.deepEqual(ok(rb, "balanced").findings.map((f) => f.ref), ["B-UNBAL"]);

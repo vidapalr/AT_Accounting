@@ -1,0 +1,181 @@
+// Author: Ravi Shanker Vidapalapati
+// Created (16 Dec 2026, tracker 1.61 review D16-01 / D16-02 / D16-03): saving, correcting and removing income tax
+// payments on a real database, through the same cores the Tax screen calls (not only the dropdown value: the review
+// found that testing the value alone missed a refusal in the real save).
+//   D16-01  "Already entered in Owner money" links the exact entry (company, money out, date, amount), never twice;
+//           a business-paid tax matching an unlinked Owner money withdrawal is stopped in both orders; older payments
+//           get the same checks.
+//   D16-02  a double click, a resent form and two saves at the same moment save once; two genuine payments of the same
+//           amount are both kept; nothing half-saved (payment, form reference and history line together).
+//   D16-03  removing a payment and automatic posting, in both orders and at the same moment: a removed payment never
+//           stays in the books.
+// Runs only on a database whose name ends in _test (migrations 135, 137 and 138 applied); fresh company each run.
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
+const T = 980000 + Math.floor(Math.random() * 4000) * 2, OTHER = T + 1;
+const ACC = { cash: T * 10 + 1, capital: T * 10 + 2 };
+const DRAWER = T;
+const user = { id: 1, legal_business_id: T };
+let pool, core, autoPostPending;
+const base = (x = {}) => ({ year: 2026, kind: "ADVANCE", paidOn: "2026-12-10", amount: 1_000_000n, bsr: null, serial: null, note: null, paidFrom: `CASH:${DRAWER}`, ownerMoneyId: null, separate: false, submitToken: randomUUID(), ...x });
+let omSeq = 0;
+async function ownerMoney(biz, direction, date, amount) {
+  omSeq += 1;
+  const [r] = await pool.query(`INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, cash_account_id, payment_method, created_by)
+                                VALUES (?, ?, ?, ?, ?, 'CASH', ?, 'CASH', 1)`, [biz, `OM-X${omSeq}`, direction, date, amount, DRAWER]);
+  return r.insertId;
+}
+const count = async (sql, args) => Number((await pool.query(sql, args))[0][0].n);
+const liveTax = (id) => count(`SELECT COUNT(*) AS n FROM acct_journal_entries j WHERE j.legal_business_id = ? AND j.source_type = 'TAX_CHALLAN' AND j.source_id = ? AND j.status = 'POSTED'
+                                AND NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.original_journal_id = j.id)`, [T, id]);
+
+before(async () => {
+  if (!enabled) return;
+  const mysql = (await import("mysql2/promise")).default;
+  pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME, password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 8, supportBigNumbers: true, bigNumberStrings: true });
+  core = await import("../src/lib/tax/challan-save.ts");
+  ({ autoPostPending } = await import("../src/lib/ledger/auto-post.ts"));
+  await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  for (const b of [T, OTHER]) {
+    await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [b, `Tax ${b}`]);
+    await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (1, ?, 'GROUP_OWNER')", [b]);
+  }
+  await pool.query("INSERT INTO acct_financial_years (id, legal_business_id, label, starts_on, ends_on, status) VALUES (?, ?, '2026-27', '2026-04-01', '2027-03-31', 'OPEN')", [T, T]);
+  await pool.query(`INSERT INTO acct_accounting_periods (id, legal_business_id, fiscal_year_label, period_no, period_name, start_date, end_date, status, created_by)
+                    VALUES (?, ?, '2026-27', 9, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN', 1)`, [T, T]);
+  for (const [id, code, type, bal] of [[ACC.cash, "1001", "ASSET", "DEBIT"], [ACC.capital, "3000", "EQUITY", "CREDIT"]]) {
+    await pool.query(`INSERT INTO acct_chart_of_accounts (id, legal_business_id, account_code, account_name, account_type, account_subtype, normal_balance, is_posting_account, status, created_by)
+                      VALUES (?, ?, ?, ?, ?, 'TEST', ?, 1, 'ACTIVE', 1)`, [id, T, code, `Acct ${code}`, type, bal]);
+  }
+  await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by)
+                    VALUES (?, ?, 'TC', 'Test drawer', 'SHOP_CASH', 'Tester', ?, 1)`, [DRAWER, T, ACC.cash]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+});
+after(async () => { if (enabled) await pool.end(); });
+
+test("D16-02: a double click or resent form saves once; two at the same moment save once; payment, reference and history together", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  const first = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 12_345n }));
+  assert.equal(first.outcome, "saved");
+  const again = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 12_345n }));
+  assert.deepEqual(again, { outcome: "already", id: first.id }, "the same form pressed again names the saved payment");
+  const t2 = randomUUID();
+  const both = await Promise.all([1, 2, 3].map(() => core.saveChallanCore(pool, user, base({ submitToken: t2, amount: 54_321n }))));
+  assert.deepEqual(both.map((b) => b.outcome).sort(), ["already", "already", "saved"]);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE legal_business_id = ? AND amount = '543.21'", [T]), 1);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'TAX_CHALLAN_ADDED' AND subject_id = ?", [T, first.id]), 1, "one history line");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_operation_keys WHERE legal_business_id = ? AND record_type = 'TAX_CHALLAN' AND record_id = ?", [T, first.id]), 1, "its form reference");
+  // Two genuine payments of the same amount on the same day (two forms) are both kept.
+  const a = await core.saveChallanCore(pool, user, base({ amount: 77_700n }));
+  const b = await core.saveChallanCore(pool, user, base({ amount: 77_700n }));
+  assert.equal(a.outcome, "saved"); assert.equal(b.outcome, "saved"); assert.notEqual(a.id, b.id);
+});
+
+test("D16-02: a save that fails half-way leaves nothing behind, and the same form can then be saved", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  // An unknown kind makes the INSERT fail after the form reference was claimed in the same transaction.
+  await assert.rejects(() => core.saveChallanCore(pool, user, base({ submitToken: token, kind: "NOT_A_KIND", amount: 11_100n })));
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE legal_business_id = ? AND amount = '111.00'", [T]), 0);
+  const r = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 11_100n }));
+  assert.equal(r.outcome, "saved", "the reference was not kept by the failed try");
+});
+
+test("D16-01: 'Already entered in Owner money' links the exact entry: company, money out, date and amount; never twice", { skip: !enabled }, async () => {
+  const om = await ownerMoney(T, "OUT", "2026-12-11", "2500.00");
+  const pay = (x) => core.saveChallanCore(pool, user, base({ paidOn: "2026-12-11", amount: 250_000n, paidFrom: "OWNER_MONEY", ...x }));
+  assert.match((await pay({})).message, /Choose which Owner money entry/);
+  assert.match((await pay({ ownerMoneyId: om, amount: 250_001n })).message, /must be the same/, "a paisa different");
+  assert.match((await pay({ ownerMoneyId: om, paidOn: "2026-12-12" })).message, /must be the same/, "another day");
+  const inEntry = await ownerMoney(T, "IN", "2026-12-11", "2500.00");
+  assert.match((await pay({ ownerMoneyId: inEntry })).message, /put in, not taken out/);
+  const elsewhere = await ownerMoney(OTHER, "OUT", "2026-12-11", "2500.00");
+  assert.match((await pay({ ownerMoneyId: elsewhere })).message, /not found/, "another company's entry is never linked");
+  const ok = await pay({ ownerMoneyId: om });
+  assert.equal(ok.outcome, "saved");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE id = ? AND owner_money_id = ? AND paid_from = 'OWNER_MONEY_ENTRY'", [ok.id, om]), 1);
+  assert.match((await pay({ ownerMoneyId: om })).message, /already linked/, "the same entry cannot be linked again");
+  // Two people linking the same entry at the same moment: one link.
+  const om2 = await ownerMoney(T, "OUT", "2026-12-11", "2500.00");
+  const race = await Promise.all([pay({ ownerMoneyId: om2 }), pay({ ownerMoneyId: om2 })]);
+  assert.deepEqual(race.map((r) => r.outcome).sort(), ["refused", "saved"]);
+  // Nothing linked to Owner money is posted again: it is already in the books through Owner money.
+  await autoPostPending(pool, T, { manual: true });
+  assert.equal(await liveTax(ok.id), 0);
+  // Removed: the entry is free to link again.
+  assert.equal((await core.cancelChallanCore(pool, user, ok.id, 2026)).outcome, "cancelled");
+  assert.equal((await pay({ ownerMoneyId: om })).outcome, "saved");
+});
+
+test("D16-01: business money matching an Owner money withdrawal is stopped in both orders; a separate payment is allowed", { skip: !enabled }, async () => {
+  // Owner money first, then the tax from business cash.
+  await ownerMoney(T, "OUT", "2026-12-13", "4000.00");
+  const r1 = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-13", amount: 400_000n }));
+  assert.equal(r1.outcome, "refused");
+  assert.match(r1.message, /same amount on the same day/);
+  assert.equal((await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-13", amount: 400_000n, separate: true }))).outcome, "saved", "ticked separate");
+  // Tax first, then Owner money of the same day and amount (the check the Owner money screen runs, in its lock).
+  const t = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-14", amount: 330_000n }));
+  assert.equal(t.outcome, "saved");
+  const conn = await pool.getConnection();
+  try {
+    assert.equal(await core.businessTaxOnSameDay(conn, T, "2026-12-14", 330_000n), `income tax payment ${t.id}`);
+    assert.equal(await core.businessTaxOnSameDay(conn, T, "2026-12-14", 330_001n), null);
+    assert.equal(await core.businessTaxOnSameDay(conn, OTHER, "2026-12-14", 330_000n), null, "another company");
+  } finally { conn.release(); }
+  await core.cancelChallanCore(pool, user, t.id, 2026);
+  const c2 = await pool.getConnection();
+  try { assert.equal(await core.businessTaxOnSameDay(c2, T, "2026-12-14", 330_000n), null, "a removed payment does not stop it"); } finally { c2.release(); }
+});
+
+test("D16-01: an older payment (no 'paid from') gets the same checks, once", { skip: !enabled }, async () => {
+  const [ins] = await pool.query("INSERT INTO acct_tax_challans (legal_business_id, tax_year, kind, paid_on, amount, created_by) VALUES (?, 2026, 'ADVANCE', '2026-12-15', '900.00', 1)", [T]);
+  const old = ins.insertId;
+  const om = await ownerMoney(T, "OUT", "2026-12-15", "900.00");
+  const set = (x) => core.setPaidFromCore(pool, user, { challanId: old, paidFrom: `CASH:${DRAWER}`, ownerMoneyId: null, separate: false, ...x });
+  assert.match((await set({})).message, /same amount on the same day/, "the duplicate check also runs for older payments");
+  assert.match((await set({ paidFrom: "OWNER_MONEY", ownerMoneyId: await ownerMoney(T, "OUT", "2026-12-15", "901.00") })).message, /must be the same/);
+  assert.equal((await set({ paidFrom: "OWNER_MONEY", ownerMoneyId: om })).outcome, "saved");
+  assert.equal((await set({ paidFrom: "OWN" })).outcome, "already", "recorded once; not changed by a second press");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE id = ? AND owner_money_id = ?", [old, om]), 1);
+});
+
+test("D16-03: removing a payment and automatic posting, in both orders and at once: a removed payment never stays in the books", { skip: !enabled }, async () => {
+  // Order 1: posting first, then removal: the removal reverses it.
+  const a = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-16", amount: 10_100n }));
+  await autoPostPending(pool, T, { manual: true });
+  assert.equal(await liveTax(a.id), 1, "posted from business cash");
+  assert.equal((await core.cancelChallanCore(pool, user, a.id, 2026)).outcome, "cancelled");
+  assert.equal(await liveTax(a.id), 0, "reversed with the removal");
+
+  // Order 2: removal holds the lock when posting starts: the posting waits, then reads it as removed.
+  const b = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-16", amount: 20_200n }));
+  const conn = await pool.getConnection();
+  await conn.beginTransaction();
+  await conn.query("SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE", [T]);
+  const posting = autoPostPending(pool, T, { manual: true });
+  await new Promise((r) => setTimeout(r, 400));
+  await conn.query("UPDATE acct_tax_challans SET status = 'CANCELLED' WHERE id = ?", [b.id]);
+  await conn.commit(); conn.release();
+  await posting;
+  assert.equal(await liveTax(b.id), 0, "the posting did not use an older reading");
+
+  // Order 3: posting holds the lock when the removal starts: the removal waits, then reverses what was posted.
+  const c = await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-16", amount: 30_300n }));
+  const results = await Promise.all([autoPostPending(pool, T, { manual: true }), new Promise((r) => setTimeout(r, 5)).then(() => core.cancelChallanCore(pool, user, c.id, 2026))]);
+  assert.equal(results[1].outcome, "cancelled");
+  assert.equal(await liveTax(c.id), 0);
+
+  // Many at once: every removed payment is out of the books, every kept one is in once.
+  const many = [];
+  for (let i = 0; i < 6; i++) many.push((await core.saveChallanCore(pool, user, base({ paidOn: "2026-12-16", amount: BigInt(40_000 + i) }))).id);
+  await Promise.all([autoPostPending(pool, T, { manual: true }), ...many.filter((_, i) => i % 2 === 0).map((id) => core.cancelChallanCore(pool, user, id, 2026)), autoPostPending(pool, T, { manual: true })]);
+  await autoPostPending(pool, T, { manual: true });
+  for (const [i, id] of many.entries()) assert.equal(await liveTax(id), i % 2 === 0 ? 0 : 1, `payment ${id}`);
+  const { getBooksIntegrity } = await import("../src/lib/ledger/integrity.ts");
+  const rep = await getBooksIntegrity(pool, T, "2026-12-16");
+  for (const k of ["cancelled", "duplicates", "changed", "trial", "mirrors"]) assert.equal(rep.checks.find((x) => x.key === k).ok, true, k);
+});

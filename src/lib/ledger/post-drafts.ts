@@ -118,6 +118,13 @@ export async function postDrafts(
       lineNo += 1;
       const account = chart.get(line.accountCode);
       if (!account) throw new Error(`Account ${line.accountCode} not found`);
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (16 Dec 2026, tracker 1.61 review D16-04): last guard, same for every caller. Before: an account that
+       * is a heading or inactive was refused only if the caller had filtered the builder's problems. Now: refused
+       * here too (the whole post rolls back), so no screen or job can post to one.
+       */
+      if (!account.active || !account.isPosting) throw new Error(`Account ${line.accountCode} cannot be posted to (a heading or inactive)`);
       await conn.execute(
         `INSERT INTO acct_journal_lines
            (journal_entry_id, legal_business_id, line_no, account_id,

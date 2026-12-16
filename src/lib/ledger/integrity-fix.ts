@@ -9,13 +9,14 @@
  * The findings are worked out again here, inside this run, from the database; nothing from the screen or the form
  * is trusted except which check to fix.
  *
- * Fixes:
- *  - reverse-entry       reverse the entry (a duplicate, or an entry whose record was cancelled);
- *  - reverse-and-repost  reverse with an "Edited:" reason, then post the record again from its current figures
- *                        (an entry that does not balance, is outside its year, uses a heading account, or whose record
- *                        changed); a hand-made entry is only reversed;
- *  - remove-draft        delete a draft entry left behind (a draft was never in the books; the database allows
- *                        deleting drafts only);
+ * Fixes (updated 16 Dec 2026 after review D16-04 / D16-05):
+ *  - reverse-entry       reverse exactly the entries named (a duplicate that does not match its record; the entries
+ *                        of a record whose cancellation is confirmed);
+ *  - reverse-and-repost  reverse with an "Edited:" reason, then post the record again from its current figures and
+ *                        check it; all or nothing (an entry that does not balance, is outside its year, uses a
+ *                        heading account, or whose record changed); a hand-made entry is only reversed;
+ *  - remove-draft        delete a SYSTEM draft left behind in an open month (a draft was never in the books; the
+ *                        database allows deleting drafts only); a person's draft is never touched;
  *  - post-now            post a record that is waiting or was reversed by hand;
  *  - counter             move the year's journal counter up to the highest number used.
  * Not fixed automatically: reversals that are not mirrors, and records that cannot be posted (they need a person).
@@ -26,7 +27,9 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { audit } from "@/lib/audit";
 import { buildLedgerDrafts } from "./source-events";
 import { postDrafts } from "./post-drafts";
-import { autoReverseForEdit, reverseJournalInTx } from "./reverse-in-tx";
+import { reverseJournalInTx } from "./reverse-in-tx";
+import { formatMoney } from "./posting-rules";
+import { journalMatchesSource } from "./journal-signature";
 import { getBooksIntegrity } from "./integrity";
 import type { Finding } from "./integrity-rules";
 
@@ -52,64 +55,93 @@ async function inLockedTx<T>(pool: Pool, businessId: number, work: (c: PoolConne
   }
 }
 
-/** Posts one record from its current figures. "already" when it is already in the books. */
+/**
+ * Posts one record from its current figures and checks what was stored. "already" when it is already in the books.
+ * Change (16 Dec 2026, tracker 1.61 review D16-04), Ravi Shanker Vidapalapati: the stored entry is read back and
+ * compared with the record (date, accounts, places, amounts) before the fix counts as done.
+ */
 async function postRecord(conn: PoolConnection, businessId: number, userId: number, sourceType: string, sourceId: number): Promise<"posted" | "already" | string> {
   const built = await buildLedgerDrafts(conn, businessId);
   const draft = built.drafts.find((d) => d.sourceType === sourceType && d.sourceId === sourceId);
-  if (!draft) return "the record cannot be posted as it is (see 'Every record can be posted')";
+  if (!draft) {
+    const why = built.problems.find((p) => p.includes(String(sourceId)));
+    return `the record cannot be posted as it is${why ? ` (${why})` : " (see 'Every record can be posted')"}`;
+  }
+  // Same rule as automatic posting (pickAutoPostable): a record with a problem of its own (an account that is a
+  // heading, inactive or missing; a place missing) is not posted. Found by the D16-04 test, 16 Dec 2026: before, the
+  // fix posted the replacement onto a heading account.
+  const own = built.problems.find((p) => p.startsWith(`${sourceType} ${sourceId} `));
+  if (own) return `the record cannot be posted as it is (${own})`;
   const r = await postDrafts(conn, { businessId, userId, drafts: [draft], chart: built.chart, auditAction: "LEDGER_INTEGRITY_POSTED" });
-  return r.posted.length === 1 ? "posted" : "already";
+  if (r.posted.length !== 1) return "already";
+  const [rows] = await conn.execute<Row[]>(
+    `SELECT a.account_code, CAST(l.debit AS CHAR) AS debit, CAST(l.credit AS CHAR) AS credit, l.division_id, l.branch_id, DATE_FORMAT(j.entry_date, '%Y-%m-%d') AS d
+       FROM acct_journal_lines l JOIN acct_journal_entries j ON j.id = l.journal_entry_id
+       JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
+      WHERE l.journal_entry_id = ? AND l.legal_business_id = ?`, [r.posted[0].journalId, businessId]);
+  const same = journalMatchesSource(
+    { entryDate: draft.entryDate, lines: draft.lines.map((l) => ({ code: l.accountCode, debit: formatMoney(l.debit), credit: formatMoney(l.credit), divisionId: l.divisionId, branchId: l.branchId })) },
+    { entryDate: String(rows[0]?.d ?? ""), lines: rows.map((x) => ({ code: String(x.account_code), debit: String(x.debit), credit: String(x.credit), divisionId: x.division_id == null ? null : Number(x.division_id), branchId: x.branch_id == null ? null : Number(x.branch_id) })) });
+  return same ? "posted" : "the new entry did not match the record when read back";
 }
 
 class Refused extends Error { constructor(readonly kind: "closed" | "failed" | "already", m: string) { super(m); } }
 
+/*
+ * Change (16 Dec 2026, tracker 1.61 review D16-04 / D16-05), Ravi Shanker Vidapalapati:
+ *  - only the entries the finding was judged on are reversed (by their ids). Before: a changed or cancelled record's
+ *    entries were reversed by record, so a second owner pressing at the same moment could reverse the replacement the
+ *    first one had just posted. Now the second finds them already reversed and changes nothing;
+ *  - "reverse and post again" is all or nothing: if the record cannot be posted again (for example an account not
+ *    mapped) or the new entry does not match the record, the whole fix is rolled back and the original entry stays.
+ *    Before: the reversal was kept with only a warning, and the fix was counted as done.
+ */
 async function fixOne(conn: PoolConnection, businessId: number, userId: number, checkTitle: string, f: Finding): Promise<void> {
   const reason = (edited: boolean) => `${edited ? "Edited: " : ""}integrity fix (${checkTitle})`;
-  const reversed = (r: { ok: boolean; reason?: string; journalNo?: string }) => {
-    if (r.ok) return;
-    if (r.reason === "not-live") throw new Refused("already", f.ref);
-    if (r.reason === "period-closed") throw new Refused("closed", r.journalNo ?? f.ref);
-    throw new Refused("failed", `${f.ref}: could not be reversed`);
+  const ids = f.journalIds ?? (f.journalId ? [f.journalId] : []);
+  const reverseAll = async (edited: boolean) => {
+    if (ids.length === 0) throw new Refused("failed", `${f.ref}: no entry named`);
+    for (const journalId of ids) {
+      const r = await reverseJournalInTx(conn, { businessId, userId, journalId, reason: reason(edited) });
+      if (r.ok) continue;
+      if (r.reason === "not-live") throw new Refused("already", f.ref);
+      if (r.reason === "period-closed") throw new Refused("closed", r.journalNo ?? f.ref);
+      throw new Refused("failed", `${f.ref}: could not be reversed`);
+    }
   };
-  const post = async (sourceType: string, sourceId: number) => {
+  const post = async (sourceType: string, sourceId: number, after: string) => {
     const p = await postRecord(conn, businessId, userId, sourceType, sourceId);
     if (p === "already") throw new Refused("already", f.ref);
-    if (p !== "posted") throw new Refused("failed", `${f.ref}: ${p}`);
+    if (p !== "posted") throw new Refused("failed", `${f.ref}: ${after}${p}; nothing was changed`);
   };
   switch (f.fix) {
     case "reverse-entry":
-      if (f.journalId) reversed(await reverseJournalInTx(conn, { businessId, userId, journalId: f.journalId, reason: reason(false) }));
-      else if (f.sourceType && f.sourceId) {
-        const r = await autoReverseForEdit(conn, { businessId, userId, sourceType: f.sourceType, sourceId: f.sourceId, reason: reason(false) });
-        reversed(r);
-        if (r.ok && r.reversed === 0) throw new Refused("already", f.ref);
-      } else throw new Refused("failed", `${f.ref}: nothing to reverse`);
+      await reverseAll(false);
       break;
     case "reverse-and-repost":
-      if (f.journalId) reversed(await reverseJournalInTx(conn, { businessId, userId, journalId: f.journalId, reason: reason(true) }));
-      else if (f.sourceType && f.sourceId) {
-        const r = await autoReverseForEdit(conn, { businessId, userId, sourceType: f.sourceType, sourceId: f.sourceId, reason: reason(true) });
-        reversed(r);
-        if (r.ok && r.reversed === 0) throw new Refused("already", f.ref);
-      }
-      // A hand-made entry has no record to post again; a record is posted from its current figures.
-      if (f.sourceType && f.sourceId && f.sourceType !== "AUDITOR_ADJUSTMENT") {
-        const p = await postRecord(conn, businessId, userId, f.sourceType, f.sourceId);
-        // The reversal stands either way; a record that cannot post now shows under "waiting" or "cannot be posted".
-        if (p !== "posted" && p !== "already") console.warn(`Integrity fix: ${f.ref} reversed; not posted again: ${p}`);
+      await reverseAll(true);
+      // A hand-made entry (or an auditor's adjustment) has no record to post again.
+      if (f.sourceType && f.sourceId && f.sourceType !== "AUDITOR_ADJUSTMENT" && f.sourceType !== "JOURNAL_REVERSAL") {
+        await post(f.sourceType, f.sourceId, "reversed, but it could not be posted again: ");
       }
       break;
     case "post-now":
       if (!f.sourceType || !f.sourceId) throw new Refused("failed", `${f.ref}: no record`);
-      await post(f.sourceType, f.sourceId);
+      await post(f.sourceType, f.sourceId, "");
       break;
     case "remove-draft": {
       if (!f.journalId) throw new Refused("failed", `${f.ref}: no draft`);
-      const [d] = await conn.execute<Row[]>(`SELECT id, journal_no, description FROM acct_journal_entries WHERE id = ? AND legal_business_id = ? AND status = 'DRAFT' FOR UPDATE`, [f.journalId, businessId]);
+      // Only a system draft (with a record type) in an open month; a person's draft is never removed (D16-05A).
+      const [d] = await conn.execute<Row[]>(
+        `SELECT j.id, j.journal_no, j.description FROM acct_journal_entries j
+          WHERE j.id = ? AND j.legal_business_id = ? AND j.status = 'DRAFT' AND j.source_type IS NOT NULL
+            AND EXISTS (SELECT 1 FROM acct_accounting_periods p WHERE p.legal_business_id = j.legal_business_id
+                         AND j.entry_date BETWEEN p.start_date AND p.end_date AND p.status = 'OPEN')
+          FOR UPDATE`, [f.journalId, businessId]);
       if (!d[0]) throw new Refused("already", f.ref);
       await conn.execute(`DELETE FROM acct_journal_lines WHERE journal_entry_id = ? AND legal_business_id = ?`, [f.journalId, businessId]);
       await conn.execute(`DELETE FROM acct_journal_entries WHERE id = ? AND legal_business_id = ? AND status = 'DRAFT'`, [f.journalId, businessId]);
-      await audit(conn, { businessId, userId, action: "JOURNAL_DRAFT_REMOVED", subject: "JOURNAL", subjectId: f.journalId, details: { draft: d[0].journal_no, description: d[0].description, why: "left behind (integrity check)" } });
+      await audit(conn, { businessId, userId, action: "JOURNAL_DRAFT_REMOVED", subject: "JOURNAL", subjectId: f.journalId, details: { draft: d[0].journal_no, description: d[0].description, why: "system draft left behind (integrity check)" } });
       break;
     }
     case "counter": {
@@ -144,7 +176,7 @@ export async function fixCheck(pool: Pool, actor: { id: number; legal_business_i
     try {
       await inLockedTx(pool, actor.legal_business_id, async (conn) => {
         await fixOne(conn, actor.legal_business_id, actor.id, check.title, f);
-        await audit(conn, { businessId: actor.legal_business_id, userId: actor.id, action: "INTEGRITY_FIXED", subject: "JOURNAL", subjectId: f.journalId ?? 0, details: { check: checkKey, finding: f.text, fix: f.fix } });
+        await audit(conn, { businessId: actor.legal_business_id, userId: actor.id, action: "INTEGRITY_FIXED", subject: "JOURNAL", subjectId: f.journalId ?? f.journalIds?.[0] ?? 0, details: { check: checkKey, finding: f.text, fix: f.fix, journalIds: f.journalIds ?? (f.journalId ? [f.journalId] : []) } });
       });
       summary.fixed += 1;
     } catch (e) {

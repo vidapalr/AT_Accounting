@@ -81,3 +81,6 @@ jobs:
           NODE_PATH=tests/stubs node --import tsx --test tests/operation-keys.integration.test.mjs
           # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61): books integrity check with planted faults.
           NODE_PATH=tests/stubs node --import tsx --test tests/books-integrity.integration.test.mjs
+          # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61 review D16-01..05): fixes all-or-nothing, tax payments, posting vs removal.
+          NODE_PATH=tests/stubs node --import tsx --test tests/integrity-fix.integration.test.mjs
+          NODE_PATH=tests/stubs node --import tsx --test tests/tax-challan-save.integration.test.mjs

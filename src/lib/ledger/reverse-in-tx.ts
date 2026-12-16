@@ -18,6 +18,17 @@ export async function autoReverseForEdit(
   conn: PoolConnection,
   o: { businessId: number; userId: number; sourceType: string; sourceId: number; reason: string }
 ): Promise<AutoReverseResult> {
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.61 review D16-03): take the company's posting lock first. Before: a record
+   * cancelled or edited while automatic posting was running could be read by the posting as still valid and posted
+   * after this reversal had found nothing to reverse, leaving a cancelled record in the books. Now: automatic
+   * posting, "Post pending entries" and the integrity fixes hold the same lock from reading the records to saving,
+   * so either the posting finishes first and this reversal sees its entry and reverses it, or this change finishes
+   * first and the posting reads the record as it is now. Same order everywhere (the company row first), so the two
+   * cannot wait on each other.
+   */
+  await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [o.businessId]);
   const [live] = await conn.execute<RowDataPacket[]>(
     `SELECT j.id, j.journal_no, DATE_FORMAT(j.entry_date, '%Y-%m-%d') AS entry_date
        FROM acct_journal_entries j

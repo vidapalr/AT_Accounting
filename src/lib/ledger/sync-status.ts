@@ -16,8 +16,17 @@ export type SyncStatus = {
   changedAfterPosting: string[];
   /** Posted, but the record is no longer valid (voided, deleted, unposted). A reversed journal no longer counts as posted. */
   noLongerValid: string[];
-  /** The same two lists as records, so they can be put right in one press (reversed; a changed one then posts again). */
-  stale: Array<{ sourceType: string; sourceId: number; journalNo: string; changed: boolean }>;
+  /**
+   * The same two lists as records, so they can be put right in one press (reversed; a changed one then posts again).
+   * Change (16 Dec 2026, tracker 1.61 review D16-04 / D16-05C), Ravi Shanker Vidapalapati: each also carries the ids
+   * of the live entries it was judged on (so a fix reverses exactly those, never a replacement made since), and
+   * whether a cancellation is CONFIRMED: a posted record with no draft counts as cancelled only when every record
+   * could be read into the books; if any record could not (for example an account not mapped), that record may be
+   * the one missing, so the cancellation is not confirmed and needs a person.
+   */
+  stale: Array<{ sourceType: string; sourceId: number; journalNo: string; changed: boolean; journalIds: number[]; confirmed: boolean }>;
+  /** Every record's current entry as it would be posted now (for comparing duplicates with the record). */
+  drafts: JournalDraft[];
   /** Records the ledger cannot understand yet. */
   problems: string[];
   warnings: string[];
@@ -67,7 +76,7 @@ export async function getSyncStatus(conn: Queryable, businessId: number): Promis
   }
 
   const status: SyncStatus = {
-    pending: [], changedAfterPosting: [], noLongerValid: [], stale: [],
+    pending: [], changedAfterPosting: [], noLongerValid: [], stale: [], drafts,
     problems: built.problems, warnings: built.warnings, compat: built.compat,
   };
   const seen = new Set<string>();
@@ -93,7 +102,7 @@ export async function getSyncStatus(conn: Queryable, businessId: number): Promis
     }
     if (!journalMatchesSource(want, existing)) {
       status.changedAfterPosting.push(`${existing.journalNo}: ${draft.description}`);
-      status.stale.push({ sourceType: draft.sourceType, sourceId: draft.sourceId, journalNo: existing.journalNo, changed: true });
+      status.stale.push({ sourceType: draft.sourceType, sourceId: draft.sourceId, journalNo: existing.journalNo, changed: true, journalIds: [...existing.journalIds], confirmed: true });
     }
   }
 
@@ -101,7 +110,7 @@ export async function getSyncStatus(conn: Queryable, businessId: number): Promis
     if (seen.has(key)) continue;
     status.noLongerValid.push(`${entry.journalNo} (${key})`);
     const [type, id] = key.split("#");
-    status.stale.push({ sourceType: type, sourceId: Number(id), journalNo: entry.journalNo, changed: false });
+    status.stale.push({ sourceType: type, sourceId: Number(id), journalNo: entry.journalNo, changed: false, journalIds: [...entry.journalIds], confirmed: built.problems.length === 0 });
   }
 
   return status;

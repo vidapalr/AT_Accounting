@@ -9,10 +9,9 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
-import { paymentAccounts } from "@/lib/payment-accounts";
-import { isBusinessMoney, parsePaidFrom } from "@/lib/tax/paid-from";
-import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
+import { isMissingTable } from "@/lib/db-errors";
+import { cancelChallanCore, saveChallanCore, setPaidFromCore } from "@/lib/tax/challan-save";
+import { refreshScreens } from "@/lib/refresh";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { nextCode } from "@/lib/codes";
 import { parseRupees, todayInIndia } from "@/lib/reports/money";
@@ -100,58 +99,33 @@ export async function addChallanAction(form: FormData): Promise<void> {
   if (bsr && !/^\d{7}$/.test(bsr)) go(CHALLANS, { ...back, error: "The BSR code is 7 numbers, printed on the challan." });
   /*
    * Author: Ravi Shanker Vidapalapati
-   * Change (16 Dec 2026, tracker 1.61 part C): "Paid from" is required and kept. Before: a payment was saved with no
-   * account and never reached the books. Now: a business bank account or cash drawer (checked on the server against
-   * this company's active accounts, the same list the screen offers) is posted as the owner's drawings; the owner's
-   * own money is kept as such and not posted. Before migration 137 the payment is still saved, and the screen says
-   * "paid from" could not be kept.
+   * Change (16 Dec 2026, tracker 1.61 review D16-01 / D16-02): the save is saveChallanCore (tax/challan-save.ts):
+   * one transaction with the company lock, the one-time form reference, the "paid from" checks (bank and cash checked
+   * only when chosen; "Already entered in Owner money" names the entry), the Owner money duplicate check, and the
+   * history line. Before: the account check also ran for "Already entered in Owner money" and refused it; there was
+   * no one-time reference (a double click saved twice); the history was written after the save. The receipt is
+   * stored after the payment is saved; its failure is reported without undoing the payment.
    */
-  const from = parsePaidFrom(text(form, "paid_from"));
-  if (!from) go(CHALLANS, { ...back, error: "Choose where the tax was paid from." });
-  if (from!.paidFrom !== "OWNER_OWN") {
-    const allowed = new Set((await paymentAccounts(user.legal_business_id)).map((a) => a.value));
-    const chosen = from!.paidFrom === "BUSINESS_BANK" ? `BANK:${from!.bankAccountId}` : `CASH:${from!.cashAccountId}`;
-    if (!allowed.has(chosen)) go(CHALLANS, { ...back, error: "That bank account or cash drawer is not available. Choose again." });
-  }
-  /*
-   * The same money must not be booked twice: until 16 Dec 2026 this screen told people to enter tax paid from the
-   * business as "Owner money taken out". A business-paid payment matching such an entry (same date and amount) is
-   * refused unless the person ticks that it is a separate payment (genuine identical payments stay possible).
-   */
-  if (isBusinessMoney(from!) && text(form, "separate_payment") !== "1") {
-    const [same] = await db.execute<RowDataPacket[]>(
-      `SELECT entry_no FROM acct_owner_money WHERE legal_business_id = ? AND direction = 'OUT' AND entry_date = ? AND amount = ? LIMIT 1`,
-      [user.legal_business_id, paidOn, rupees(amount!)]).catch((e) => { if (isMissingTable(e)) return [[]] as unknown as [RowDataPacket[]]; throw e; });
-    if (same.length > 0) go(CHALLANS, { ...back, error: `Owner money taken out ${String(same[0].entry_no)} is for the same amount on the same day. If that was this tax, choose "Already entered in Owner money". If it is a different payment, tick "This is a separate payment" and save again.` });
-  }
-  let paidFromKept = true;
-  await on089(CHALLANS, year!, async () => {
-    const values = [user.legal_business_id, year, kind, paidOn, rupees(amount!), bsr || null, serial || null, text(form, "note").slice(0, 250) || null, user.id];
-    let r;
+  const ownerMoneyId = /^[1-9]\d*$/.test(text(form, "owner_money_id")) ? Number(text(form, "owner_money_id")) : null;
+  const saved = await on089(CHALLANS, year!, () => saveChallanCore(db, user, {
+    year: year!, kind, paidOn, amount: amount!, bsr: bsr || null, serial: serial || null, note: text(form, "note").slice(0, 250) || null,
+    paidFrom: text(form, "paid_from"), ownerMoneyId, separate: text(form, "separate_payment") === "1", submitToken: text(form, "submit_token"),
+  }));
+  if (saved.outcome === "refused") go(CHALLANS, { ...back, error: saved.message });
+  if (saved.outcome === "already") { refreshScreens(BASE); go(CHALLANS, { ...back, saved: "This payment was already saved (the form was sent twice); it is saved once." }); }
+  let receiptNote = "";
+  const file = form.get("receipt");
+  if (saved.outcome === "saved" && file instanceof File && file.size > 0) {
     try {
-      [r] = await db.execute(
-        `INSERT INTO acct_tax_challans (legal_business_id, tax_year, kind, paid_on, amount, bsr_code, challan_serial, note, created_by, paid_from, bank_account_id, cash_account_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [...values, from!.paidFrom, from!.bankAccountId, from!.cashAccountId]
-      );
-    } catch (error) {
-      if (!isMissingColumn(error)) throw error;
-      paidFromKept = false; // migration 137 not run yet: saved as before, listed by the integrity check
-      [r] = await db.execute(
-        `INSERT INTO acct_tax_challans (legal_business_id, tax_year, kind, paid_on, amount, bsr_code, challan_serial, note, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, values);
+      const stored = await storePaper(user.legal_business_id, user.id, year!, file, "CHALLAN", `Challan ${paidOn} Rs ${rupees(amount!)}`, { challanId: saved.id });
+      if (typeof stored === "string") receiptNote = ` The receipt was not stored: ${stored}`;
+    } catch (e) {
+      console.error("Tax receipt could not be stored:", e);
+      receiptNote = " The receipt could not be stored; add it again.";
     }
-    const id = Number((r as { insertId: number }).insertId);
-    await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "TAX_CHALLAN_ADDED", subject: "TAX_CHALLAN", subjectId: id, details: { year, kind, paidOn, amount: rupees(amount!), paidFrom: paidFromKept ? from!.paidFrom : "not kept (file 137 not run)" } });
-    const file = form.get("receipt");
-    if (file instanceof File && file.size > 0) {
-      const saved = await storePaper(user.legal_business_id, user.id, year!, file, "CHALLAN", `Challan ${paidOn} Rs ${rupees(amount!)}`, { challanId: id });
-      if (typeof saved === "string") go(CHALLANS, { ...back, error: `Payment saved, but the receipt was not: ${saved}` });
-    }
-  });
-  if (!paidFromKept) go(CHALLANS, { ...back, saved: "Tax payment saved. Where it was paid from could not be kept until database file 137 is run." });
-  revalidatePath(BASE);
-  go(CHALLANS, { ...back, saved: "Tax payment saved." });
+  }
+  refreshScreens(BASE);
+  go(CHALLANS, { ...back, saved: `Tax payment saved.${receiptNote}` });
 }
 
 /**
@@ -165,24 +139,10 @@ export async function cancelChallanAction(form: FormData): Promise<void> {
   const year = yearOf(form) ?? 0;
   const challanId = Number(text(form, "id"));
   let closedMonth: string | null = null;
+  // Change (16 Dec 2026, tracker 1.61 review D16-03): the work is in cancelChallanCore (tested on the database).
   await on089(CHALLANS, year, async () => {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [user.legal_business_id]);
-      const [r] = await conn.execute(`UPDATE acct_tax_challans SET status = 'CANCELLED' WHERE legal_business_id = ? AND id = ? AND status <> 'CANCELLED'`, [user.legal_business_id, challanId]);
-      if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) {
-        const undone = await autoReverseForEdit(conn, { businessId: user.legal_business_id, userId: user.id, sourceType: "TAX_CHALLAN", sourceId: challanId, reason: `Cancelled: income tax payment ${challanId} removed` });
-        if (!undone.ok) { closedMonth = undone.journalNo ?? "its month"; await conn.rollback(); return; }
-        await audit(conn, { businessId: user.legal_business_id, userId: user.id, action: "TAX_CHALLAN_CANCELLED", subject: "TAX_CHALLAN", subjectId: challanId, details: { year, reversed: undone.reversed } });
-      }
-      await conn.commit();
-    } catch (error) {
-      await conn.rollback().catch(() => {});
-      throw error;
-    } finally {
-      conn.release();
-    }
+    const r = await cancelChallanCore(db, user, challanId, year);
+    if (r.outcome === "closed") closedMonth = r.journalNo;
   });
   revalidatePath(BASE);
   if (closedMonth) go(CHALLANS, { year: String(year), error: `Not removed: it is in the books (${closedMonth}) in a month that is closed.` });
@@ -198,27 +158,16 @@ export async function cancelChallanAction(form: FormData): Promise<void> {
 export async function setChallanPaidFromAction(form: FormData): Promise<void> {
   const user = await requireAccess("tax");
   const year = yearOf(form) ?? 0;
-  const challanId = Number(text(form, "id"));
-  const from = parsePaidFrom(text(form, "paid_from"));
-  if (!from) go(CHALLANS, { year: String(year), error: "Choose where the tax was paid from." });
-  if (from!.paidFrom !== "OWNER_OWN") {
-    const allowed = new Set((await paymentAccounts(user.legal_business_id)).map((a) => a.value));
-    if (!allowed.has(from!.paidFrom === "BUSINESS_BANK" ? `BANK:${from!.bankAccountId}` : `CASH:${from!.cashAccountId}`)) go(CHALLANS, { year: String(year), error: "That bank account or cash drawer is not available. Choose again." });
-  }
-  let done = false;
-  try {
-    const [r] = await db.execute(
-      `UPDATE acct_tax_challans SET paid_from = ?, bank_account_id = ?, cash_account_id = ?
-        WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' AND paid_from IS NULL`,
-      [from!.paidFrom, from!.bankAccountId, from!.cashAccountId, user.legal_business_id, challanId]);
-    done = Number((r as { affectedRows?: number }).affectedRows ?? 0) === 1;
-    if (done) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "TAX_CHALLAN_PAID_FROM_SET", subject: "TAX_CHALLAN", subjectId: challanId, details: { paidFrom: from!.paidFrom, bankAccountId: from!.bankAccountId, cashAccountId: from!.cashAccountId } });
-  } catch (error) {
-    if (isMissingColumn(error)) go(CHALLANS, { year: String(year), error: "Database file 137 has not been run yet." });
-    throw error;
-  }
-  revalidatePath(BASE);
-  go(CHALLANS, { year: String(year), ...(done ? { saved: "Saved where it was paid from." } : { error: "Already recorded (or removed)." }) });
+  // Review D16-01 (16 Dec 2026): the same checks as a new payment (setPaidFromCore), including the Owner money
+  // duplicate check and the named Owner money entry. Before: no duplicate check, and "Already in Owner money" refused.
+  const r = await setPaidFromCore(db, user, {
+    challanId: Number(text(form, "id")), paidFrom: text(form, "paid_from"),
+    ownerMoneyId: /^[1-9]\d*$/.test(text(form, "owner_money_id")) ? Number(text(form, "owner_money_id")) : null,
+    separate: text(form, "separate_payment") === "1",
+  });
+  refreshScreens(BASE);
+  if (r.outcome === "refused") go(CHALLANS, { year: String(year), error: r.message });
+  go(CHALLANS, { year: String(year), ...(r.outcome === "saved" ? { saved: "Saved where it was paid from." } : { error: "Already recorded (or removed)." }) });
 }
 
 const STATEMENT = `${BASE}/statement`;

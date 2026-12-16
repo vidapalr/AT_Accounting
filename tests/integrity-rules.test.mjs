@@ -2,7 +2,7 @@
 // Created (16 Dec 2026, tracker 1.61): the books integrity rules, each with a passing and a failing case.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkBooks, balanceSheetDifference, daysBetween, WAIT_DAYS, DRAFT_HOURS } from "../src/lib/ledger/integrity-rules.ts";
+import { checkBooks, balanceSheetDifference, daysBetween, WAIT_DAYS, DRAFT_MINUTES } from "../src/lib/ledger/integrity-rules.ts";
 
 const E = (id, x = {}) => ({
   id, journalNo: `JV-${id}`, entryDate: "2026-12-10", sourceType: "SALES_INVOICE", sourceId: id, lines: 2,
@@ -48,25 +48,47 @@ test("dates: outside the year, outside the month, no year; on the boundaries is 
   assert.equal(d({ yearStart: null, yearEnd: null }).ok, false, "no year");
   assert.equal(d({ periodStart: null, periodEnd: null }).ok, true, "an entry that names no month is checked against the year only");
   assert.equal(d({ entryDate: "2027-04-01", reversed: true }).ok, true, "reversed: put right");
+  // Review D16-06 (16 Dec 2026): a month that is named but does not exist, or none covering the date, is a problem.
+  assert.match(d({ periodStart: null, periodEnd: null, monthMissing: true }).findings[0].text, /no accounting month/);
+
 });
 
-test("duplicates: a second live entry for the same record; reversed ones and reversal entries do not count", () => {
-  const c = check(run({ entries: [E(1, { sourceId: 7 }), E(2, { sourceId: 7 }), E(3, { sourceId: 7, reversed: true }), E(4, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 }), E(5, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 })] }), "duplicates");
-  assert.deepEqual(c.findings.map((f) => f.ref), ["JV-2"], "the first is kept, the later one is the duplicate");
+// Regression test for review D16-05B (16 Dec 2026): the copy that matches the record is kept, not the oldest.
+test("duplicates: the copy that matches the record is kept; if that cannot be told, nothing is offered", () => {
+  const c = check(run({ entries: [E(1, { sourceId: 7, matchesRecord: false }), E(2, { sourceId: 7, matchesRecord: true }), E(3, { sourceId: 7, reversed: true }), E(4, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 }), E(5, { sourceType: "JOURNAL_REVERSAL", sourceId: 1 })] }), "duplicates");
+  assert.deepEqual(c.findings.map((f) => f.ref), ["JV-1"], "the older wrong one (₹5,000) is reversed, the matching one (₹7,000) kept");
   assert.equal(c.findings[0].fix, "reverse-entry");
+  for (const m of [[true, true], [false, false], [null, null]]) {
+    const n = check(run({ entries: [E(1, { sourceId: 7, matchesRecord: m[0] }), E(2, { sourceId: 7, matchesRecord: m[1] })] }), "duplicates");
+    assert.equal(n.ok, false);
+    assert.equal(n.findings.length, 1);
+    assert.equal(n.findings[0].fix, undefined, `matches ${m}: left for a person`);
+    assert.match(n.findings[0].text, /check by hand/);
+  }
   assert.equal(check(run({ entries: [E(1, { sourceId: 7 }), E(2, { sourceId: 7, sourceType: "SALES_RECEIPT" })] }), "duplicates").ok, true, "same id, different kind of record");
   assert.equal(check(run({ entries: [E(1, { sourceType: null, sourceId: null }), E(2, { sourceType: null, sourceId: null })] }), "duplicates").ok, true, "hand-made entries are not records");
 });
 
-test("drafts left behind: only after the limit", () => {
-  const dr = (h) => ({ id: 1, draftNo: "D-1", entryDate: "2026-12-10", ageHours: h, description: "x" });
-  assert.equal(check(run({ drafts: [dr(DRAFT_HOURS)] }), "drafts").ok, true);
-  assert.equal(check(run({ drafts: [dr(DRAFT_HOURS + 1)] }), "drafts").findings[0].fix, "remove-draft");
+// Regression test for review D16-05A (16 Dec 2026): a draft a person saved is never listed or removed.
+test("drafts left behind: only system drafts, from 1,440 minutes, removed only in an open month", () => {
+  const dr = (m, x = {}) => ({ id: 1, draftNo: "D-1", entryDate: "2026-12-10", ageMinutes: m, description: "x", system: true, periodOpen: true, ...x });
+  assert.equal(DRAFT_MINUTES, 1440);
+  assert.equal(check(run({ drafts: [dr(DRAFT_MINUTES - 1)] }), "drafts").ok, true, "23 h 59 min: not yet");
+  assert.equal(check(run({ drafts: [dr(DRAFT_MINUTES)] }), "drafts").findings[0].fix, "remove-draft", "24 h exactly, same as the SQL");
+  assert.equal(check(run({ drafts: [dr(99_999, { system: false })] }), "drafts").ok, true, "a person's draft is never listed");
+  const closed = check(run({ drafts: [dr(DRAFT_MINUTES, { periodOpen: false })] }), "drafts").findings[0];
+  assert.equal(closed.fix, undefined, "a month that is not open: listed, not removed");
+  assert.match(closed.text, /not open/);
 });
 
 test("journal counter behind the highest number", () => {
   assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 9, highest: 10 }] }), "counter").ok, false);
-  assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 11, highest: 10 }] }), "counter").ok, true, "ahead is fine (a number can be skipped by a rolled-back post)");
+  assert.equal(check(run({ counters: [{ yearLabel: "2026-27", counter: 11, highest: 10 }] }), "counter").ok, true, "ahead is fine");
+  // Review D16-06: missing numbers are reported (no automatic fix); behind and gaps are two findings.
+  const g = check(run({ counters: [{ yearLabel: "2026-27", counter: 8, highest: 10, missing: [4, 7] }] }), "counter");
+  assert.equal(g.findings.length, 2);
+  assert.match(g.findings[1].text, /2 number\(s\) missing.*4, 7/);
+  assert.equal(g.findings[1].fix, undefined);
 });
 
 test("waiting: more than WAIT_DAYS days is late; reversed by hand is listed separately", () => {
@@ -91,6 +113,17 @@ test("trial balance and balance sheet: exact, and independent of the reports", (
   assert.equal(balanceSheetDifference([{ accountCode: "?", debit: 5n, credit: 0n }]).difference, 5n, "a line on a missing account is not dropped");
 });
 
+// Review D16-06: a balanced trial balance cannot show an account reported under the wrong heading; this check can.
+test("account types agree with the group their code is reported under", () => {
+  const ok = [{ accountCode: "1100", debit: 5n, credit: 0n, accountType: "ASSET" }, { accountCode: "5200", debit: 0n, credit: 5n, accountType: "EXPENSE" }];
+  assert.equal(check(run({ totals: ok }), "types").ok, true);
+  const bad = check(run({ totals: [{ accountCode: "1300", debit: 9n, credit: 0n, accountType: "EXPENSE" }, { accountCode: "?", debit: 0n, credit: 9n, accountType: null }, { accountCode: "4000", debit: 3n, credit: 3n, accountType: "ASSET" }] }), "types");
+  assert.equal(bad.findings.length, 2, "an account with no balance is not listed");
+  assert.match(bad.findings[0].text, /type is expense.*under assets/);
+  assert.match(bad.findings[1].text, /not in the chart/);
+  assert.equal(check(run({ totals: [{ accountCode: "1100", debit: 5n, credit: 0n }] }), "types").ok, true, "type not read: not judged");
+});
+
 test("daysBetween is plain calendar days (month and year ends, leap day)", () => {
   assert.equal(daysBetween("2026-12-31", "2027-01-01"), 1);
   assert.equal(daysBetween("2028-02-28", "2028-03-01"), 2);
@@ -98,9 +131,14 @@ test("daysBetween is plain calendar days (month and year ends, leap day)", () =>
 });
 
 test("records changed or cancelled after posting, and records that cannot be posted", () => {
-  const r = run({ stale: [{ journalNo: "JV-5", sourceType: "EXPENSE", sourceId: 5, changed: true }, { journalNo: "JV-6", sourceType: "SALES_INVOICE", sourceId: 6, changed: false }], problems: ["Expense payment 9: no bank or cash account recorded"] });
+  const r = run({ stale: [{ journalNo: "JV-5", sourceType: "EXPENSE", sourceId: 5, changed: true, journalIds: [5], confirmed: true }, { journalNo: "JV-6", sourceType: "SALES_INVOICE", sourceId: 6, changed: false, journalIds: [6], confirmed: true }], problems: ["Expense payment 9: no bank or cash account recorded"] });
   assert.equal(check(r, "changed").findings[0].fix, "reverse-and-repost");
+  assert.deepEqual(check(r, "changed").findings[0].journalIds, [5], "the exact entry judged is carried to the fix");
   assert.equal(check(r, "cancelled").findings[0].fix, "reverse-entry");
+  // Regression test for review D16-05C: when some records cannot be built, "cancelled" is not confirmed: no fix.
+  const u = check(run({ stale: [{ journalNo: "JV-6", sourceType: "SALES_INVOICE", sourceId: 6, changed: false, journalIds: [6], confirmed: false }], problems: ["x"] }), "cancelled");
+  assert.equal(u.findings[0].fix, undefined);
+  assert.match(u.findings[0].text, /not confirmed/);
   assert.equal(check(r, "problems").findings.length, 1);
   assert.equal(run({ problems: ["x"] }).empty, false, "a record that cannot be posted means the books are not empty");
 });

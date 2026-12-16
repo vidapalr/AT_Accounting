@@ -118,6 +118,8 @@ async function Content({ searchParams }: Props) {
           )}
           <label>Bank reference (optional)<input name="reference" maxLength={80} style={field} /></label>
           <label>Note (optional)<input name="note" maxLength={300} style={field} /></label>
+          {/* Review D16-01 (16 Dec 2026): money taken out matching an income tax payment already booked from the business. */}
+          <label style={{ display: "block" }}><input type="checkbox" name="separate_payment" value="1" /> Not the income tax already entered under Tax paid (a separate withdrawal)</label>
           <div><SubmitButton label="Save" question="Save this? It goes into the books and changes the account balance." /></div>
         </form>
       </section>
