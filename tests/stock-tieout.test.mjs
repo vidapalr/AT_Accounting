@@ -46,3 +46,16 @@ test("both sides exist but differ is AMOUNT_DIFFERS, and divisions are totalled"
   assert.equal(r.differences[0].reason, "AMOUNT_DIFFERS");
   assert.deepEqual(r.byDivision.map((d) => [d.divisionId, d.stockPaise, d.booksPaise]), [[1, 100000n, 90000n], [2, 30000n, 30000n]]);
 });
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati: value in the wrong division ----
+test("same total, different division: listed; same division: not listed; split the same way: not listed", () => {
+  const r = compareStockToBooks(
+    [{ sourceType: "PURCHASE", sourceId: 1, divisionId: 10, paise: 5000n }, { sourceType: "SALES_INVOICE", sourceId: 2, divisionId: 10, paise: -3000n },
+     { sourceType: "PURCHASE", sourceId: 3, divisionId: 10, paise: 1000n }, { sourceType: "PURCHASE", sourceId: 3, divisionId: 20, paise: 1000n }],
+    [{ sourceType: "PURCHASE_RECEIPT", sourceId: 1, divisionId: 20, paise: 5000n }, { sourceType: "SALES_INVOICE", sourceId: 2, divisionId: 10, paise: -3000n },
+     { sourceType: "PURCHASE_RECEIPT", sourceId: 3, divisionId: 20, paise: 1000n }, { sourceType: "PURCHASE_RECEIPT", sourceId: 3, divisionId: 10, paise: 1000n }]);
+  assert.deepEqual(r.divisionDiffers.map((d) => `${d.kind}#${d.id}`), ["PURCHASE_RECEIPT#1"]);
+  assert.equal(r.differences.length, 0, "totals agree, so no amount difference");
+  const none = compareStockToBooks([{ sourceType: "PURCHASE", sourceId: 1, divisionId: 10, paise: 5000n }], [{ sourceType: "PURCHASE_RECEIPT", sourceId: 1, divisionId: null, paise: 5000n }]);
+  assert.equal(none.divisionDiffers.length, 1, "books with no division count as a different division");
+});

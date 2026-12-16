@@ -89,6 +89,8 @@ test("every money form on screen sends a one-time token, and every money save re
   }
   const lib = (f) => readFileSync(new URL(`../src/lib/${f}`, import.meta.url), "utf8");
   for (const f of ["expense-create.ts", "supplier-pay-create.ts", "staff-advance-actions.ts"]) assert.match(lib(f), /moneyFormKey\(form\)/, f);
-  assert.match(lib("pay-person-actions.ts"), /claimRequiredOperation\(conn, businessId, formRef/);
+  // Review D16c: Pay a person claims the reference with its transfer record (pay-person-transfer.ts).
+  assert.match(lib("pay-person-transfer.ts"), /claimRequiredOperation\(conn, businessId, key, user\.id\)/);
+  assert.match(lib("pay-person-actions.ts"), /runTransfer\(db, user, read\(form, "submit_token"\)/);
   assert.match(lib("shop-spending-actions.ts"), /opKey: formKey\(text\("submit_token"\)\)/);
 });

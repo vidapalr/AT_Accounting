@@ -189,14 +189,33 @@ test("a record held for a person loses every other button: changed, cancelled, b
   assert.equal(check(m, "balanced").findings[0].fix, undefined);
 });
 
-test("numbers and stock: reported, never fixed by a button", () => {
-  const r = run({ badNumbers: [{ id: 1, journalNo: "AG-JV-2025-26-000001", yearLabel: "2026-27", why: "year" }, { id: 2, journalNo: "TJ-1", yearLabel: "2026-27", why: "format" }],
-    stockDiffers: [{ kind: "SALES_INVOICE", id: 5, stockPaise: 10_000n, booksPaise: 9_000n }] });
+test("numbers: reported, never fixed by a button", () => {
+  const r = run({ badNumbers: [{ id: 1, journalNo: "AG-JV-2025-26-000001", yearLabel: "2026-27", why: "year" }, { id: 2, journalNo: "TJ-1", yearLabel: "2026-27", why: "format" }] });
   const n = check(r, "numbers");
   assert.equal(n.findings.length, 2);
   assert.match(n.findings[0].text, /numbered for another year/); assert.match(n.findings[1].text, /not numbered the app's way/);
-  const s = check(r, "stock");
-  assert.equal(s.ok, false); assert.equal(s.findings[0].amountPaise, 1_000n);
-  assert.ok([...n.findings, ...s.findings].every((f) => f.fix === undefined));
-  assert.equal(check(run({}), "numbers").ok, true); assert.equal(check(run({}), "stock").ok, true);
+  assert.ok(n.findings.every((f) => f.fix === undefined));
+  assert.equal(check(run({}), "numbers").ok, true);
+});
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+test("a year with posted entries but no counter is reported on its own, never renumbered", () => {
+  const c = check(run({ counters: [{ yearLabel: "2026-27", counter: 0, highest: 12, missing: [], noCounter: true }] }), "counter");
+  assert.equal(c.ok, false); assert.equal(c.findings.length, 1, "not also 'behind'");
+  assert.match(c.findings[0].text, /no number counter/); assert.equal(c.findings[0].fix, undefined);
+});
+
+test("stock: six separate checks, each red only for its own kind; opening stock only counted", () => {
+  const empty = { unposted: [], booksOnly: [], openingCount: 2, value: [], cancelled: [], division: [], duplicates: [] };
+  const keys = ["stock_unposted", "stock_books_only", "stock_value", "stock_cancelled", "stock_division", "stock_duplicates"];
+  const clean = run({ stock: empty });
+  for (const k of keys) assert.equal(check(clean, k).ok, true, k);
+  assert.match(check(clean, "stock_books_only").note, /2 opening stock entries/);
+  const r = run({ stock: { ...empty,
+    unposted: [{ kind: "STOCK_DAMAGE", id: 1, stockPaise: -100_000n }], booksOnly: [{ kind: "MANUAL", id: 0, booksPaise: 5_000n }],
+    value: [{ kind: "SALES_INVOICE", id: 4, stockPaise: -10_000n, booksPaise: -9_000n }], cancelled: [{ kind: "STOCK_DAMAGE", id: 6, booksPaise: -3_912n }],
+    division: [{ kind: "PURCHASE_RECEIPT", id: 9, text: "stock records in Textiles 100.00; books in no division 100.00" }],
+    duplicates: [{ kind: "SALES_INVOICE", id: 4, line: 2, times: 2 }] } });
+  for (const k of keys) { assert.equal(check(r, k).ok, false, k); assert.equal(check(r, k).findings.length, 1, k); assert.equal(check(r, k).findings[0].fix, undefined, k); }
+  assert.match(check(r, "stock_cancelled").findings[0].text, /cancel out, but the books still carry/);
 });

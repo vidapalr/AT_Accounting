@@ -122,6 +122,14 @@ Order:
   - Owner money: `ownerMoneyMatches` (database search by date and amount), the `/api/tax/owner-money` picker, and the lock taken first in the Owner money save.
   - Integrity: counter ahead; "numbers" check; own-year gaps; "stock" check (from `stock-tieout.ts`, AMOUNT_DIFFERS); duplicates counted once per record.
   - Tests: `tests/auto-post-fair.integration.test.mjs`, plus additions to the tax, integrity and reference tests.
+- **Review D16c fixes (16 Dec 2026, release 2026-12-16-c, migration 139):**
+  - Lifecycle rule: added to ENGINEERING_STANDARDS 13, CLAUDE.md and the checklist.
+  - `fixOne` recheck: under the lock it compares `liveIds` (the full set) and `recordSig` (from `draftSignature`), and checks the kept copy; tests use `fixFindings`.
+  - Approval requests: `sendForApproval` uses `claimRequiredOperation` and returns `already-saved` / `reload-form` / `no-protection`. The actions check the reference before the limit.
+  - Pay a person: `pay-person-transfer.ts` (`runTransfer`, `finishTransfer`, `closeTransfer`, `partKey`); tables `acct_payment_transfers` and `acct_payment_transfer_parts`. The investor payment save accepts `opKey`.
+  - Tax receipts: `attachReceiptCore` uses steps A, B and C with a `ReceiptStore`; plus `recoverReceiptUploads` and the "Finish unfinished uploads" button.
+  - Integrity: the counter check starts from the years (`noCounter`). Six stock checks; `StockTieOut.divisionDiffers`.
+  - Automatic posting: `pickRun` with `RETRY_SHARE` = 30; the timed job adds up failures across rounds.
 
 ## 5. Channels: what is free and what is not
 

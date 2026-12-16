@@ -4,6 +4,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { nextCode } from "@/lib/codes";
+import { claimRequiredOperation, recordOperation, ReferenceRequired } from "@/lib/operation-keys";
 
 export type InvestorPaymentInput = {
   agreementId: number;
@@ -19,6 +20,13 @@ export type InvestorPaymentInput = {
   paidToBankAccountId: number | null;
   /** One bank transfer that paid several things (Pay a person). */
   transferNo: string | null;
+  /**
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.61 review D16c): the reference of this payment (a Pay a person part). Claimed in
+   * the same transaction as the payment, so a retried part finds the payment made before instead of making a second.
+   * Before: no reference, so retrying a transfer could pay an investor part twice.
+   */
+  opKey?: string | null;
 };
 
 /**
@@ -50,6 +58,10 @@ export async function createInvestorPaymentCore(
   let outcome = "pay-failed";
   try {
     await conn.beginTransaction();
+    if (i.opKey !== undefined) {
+      const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
+      if (used) { await conn.rollback(); return { outcome: "pay-created", no: used.recordNo }; } // saved by an earlier try
+    }
     const [ag] = await conn.execute<RowDataPacket[]>(
       `SELECT a.id, a.status FROM acct_funding_agreements a WHERE a.id = ? AND a.legal_business_id = ? FOR UPDATE`, [agreementId, businessId]);
     const [acc] = bank
@@ -97,12 +109,15 @@ export async function createInvestorPaymentCore(
            VALUES (?, ?, 'INVESTOR_PAYMENT_DRAFTED', 'FUNDING_TRANSACTION', 0, ?)`,
           [businessId, user.id, JSON.stringify({ no, kind, treatment: kind === "RETURN_PAID" ? treatment : null })]
         );
+        if (i.opKey !== undefined) await recordOperation(conn, businessId, i.opKey ?? null, { type: "FUNDING_TRANSACTION", id: null, no, link: "/funding/transactions" });
         outcome = "pay-created";
       }
     }
-    await conn.commit();
+    // Review D16c: a refused payment rolls back, so its reference is never left claimed with no payment behind it.
+    if (outcome === "pay-created") await conn.commit(); else await conn.rollback();
   } catch (error) {
     await conn.rollback().catch(() => {});
+    if (error instanceof ReferenceRequired) return { outcome: "pay-no-reference", no: null };
     console.error("Investor payment failed:", error);
     outcome = "pay-failed";
   } finally {

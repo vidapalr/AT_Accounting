@@ -14,6 +14,7 @@ import { CASHIER_SPENDING_LIMIT } from "@/lib/access";
 import { loadLimits } from "@/lib/approval-requests";
 import { needsApproval, shopSpendingLimit } from "@/lib/approval-rules";
 import { sendForApproval } from "@/lib/approval-request-create";
+import { REOPEN_FORM } from "@/lib/operation-keys";
 import { QuickExpenseError } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 
@@ -48,5 +49,9 @@ export async function sendShopSpendingForApproval(user: Asker, r: ShopSpendingRe
     kind: "SHOP_SPENDING", amountPaise: paise, summary: `${kind.label}: ${r.note}${r.payee ? ` · ${r.payee}` : ""}`, payload, formToken: r.formToken, opKey: r.opKey,
   });
   if (sent === "not-set-up") throw new QuickExpenseError("Approvals are not set up yet (database step 081 is missing). Nothing was saved.");
+  // Review D16c (16 Dec 2026): no reference, or no protection, nothing is sent; a form saved directly before says so.
+  if (sent === "reload-form") throw new QuickExpenseError(REOPEN_FORM);
+  if (sent === "no-protection") throw new QuickExpenseError("Duplicate protection is not set up (database file 135). Nothing was sent.");
+  if (sent === "already-saved") throw new QuickExpenseError("This same form was already saved directly earlier, so it is not also sent for approval.");
   return sent === "sent";
 }

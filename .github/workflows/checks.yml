@@ -86,3 +86,5 @@ jobs:
           NODE_PATH=tests/stubs node --import tsx --test tests/tax-challan-save.integration.test.mjs
           # Review D16b (16 Dec 2026): automatic posting with 301 to 1,000 records, some failing.
           NODE_PATH=tests/stubs node --import tsx --test tests/auto-post-fair.integration.test.mjs
+          # Review D16c (16 Dec 2026): Pay a person transfers interrupted before and after every commit.
+          NODE_PATH=tests/stubs node --import tsx --test tests/pay-person-transfer.integration.test.mjs

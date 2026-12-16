@@ -51,9 +51,24 @@ export function detectDocumentType(
   return null;
 }
 
+/**
+ * Change (16 Dec 2026, tracker 1.61 review D16c), Author: Ravi Shanker Vidapalapati: `fixedKey` lets a caller note
+ * the key in the database BEFORE the file is written (tax receipts), so a file can always be traced to its record.
+ */
+export function newDocumentKey(mimeType: AllowedDocumentType): string {
+  return `${randomUUID()}.${mimeType === "application/pdf" ? "pdf" : mimeType === "image/jpeg" ? "jpg" : "png"}`;
+}
+
+/** Whether a stored document exists (a key that is not one of ours: false). */
+export async function privateDocumentExists(storageKey: string): Promise<boolean> {
+  if (!/^[0-9a-f-]{36}\.(pdf|jpg|png)$/.test(storageKey)) return false;
+  try { await readFile(path.join(STORAGE_DIR, storageKey)); return true; } catch { return false; }
+}
+
 export async function savePrivateDocument(
   buffer: Buffer,
-  mimeType: AllowedDocumentType
+  mimeType: AllowedDocumentType,
+  fixedKey?: string
 ) {
   await mkdir(STORAGE_DIR, {
     recursive: true,
@@ -67,7 +82,7 @@ export async function savePrivateDocument(
         ? "jpg"
         : "png";
 
-  const storageKey = `${randomUUID()}.${extension}`;
+  const storageKey = fixedKey && /^[0-9a-f-]{36}\.(pdf|jpg|png)$/.test(fixedKey) ? fixedKey : `${randomUUID()}.${extension}`;
 
   const fullPath = path.join(
     STORAGE_DIR,

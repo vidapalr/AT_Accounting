@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const BASE = 970000 + Math.floor(Math.random() * 2000) * 10;
-let pool, autoPostPending, MAX_PER_RUN, fairOrder;
+let pool, autoPostPending, MAX_PER_RUN, fairOrder, pickRun, RETRY_SHARE;
 let n = 0;
 
 async function company(good, failing, failingFirst = true) {
@@ -51,7 +51,7 @@ before(async () => {
   if (!enabled) return;
   const mysql = (await import("mysql2/promise")).default;
   pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME, password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 4, supportBigNumbers: true, bigNumberStrings: true });
-  ({ autoPostPending, MAX_PER_RUN, fairOrder } = await import("../src/lib/ledger/auto-post.ts"));
+  ({ autoPostPending, MAX_PER_RUN, fairOrder, pickRun, RETRY_SHARE } = await import("../src/lib/ledger/auto-post.ts"));
   await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
 });
 after(async () => { if (enabled) await pool.end(); });
@@ -78,7 +78,7 @@ for (const [good, failing] of [[300, 300], [301, 300], [700, 300]]) {
     do { r = await autoPostPending(pool, C, { manual: true }); runs += 1; } while (runs < 12 && (r.posted > 0 || runs < 2) && ((r.remaining ?? 0) > 0 || r.posted > 0));
     assert.equal(await postedCount(C), good, "every good record is in the books");
     assert.equal(await distinctPosted(C), good, "each exactly once");
-    assert.ok(runs <= Math.ceil(good / 300) + 2, `finished in ${runs} runs`);
+    assert.ok(runs <= Math.ceil(good / 270) + 3, `finished in ${runs} runs`);
     // The failing ones are still waiting, with their reason, and are tried again (attempts grow).
     const r2 = await autoPostPending(pool, C, { manual: true });
     assert.equal(r2.posted, 0);
@@ -99,4 +99,31 @@ test("1,000 records (600 good, 400 failing, mixed through): the good ones all po
   for (let i = 0; i < 6; i++) await autoPostPending(pool, C, { manual: true });
   assert.equal(await postedCount(C), 600);
   assert.equal(await distinctPosted(C), 600);
+});
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+test("places are kept for earlier failures even while new records keep coming", { skip: !enabled }, () => {
+  const d = (id) => ({ sourceType: "X", sourceId: id });
+  const fresh = Array.from({ length: 1000 }, (_, i) => d(i + 1));
+  const failed = new Map(Array.from({ length: 50 }, (_, i) => [`X#${2000 + i}`, i]));
+  const run = pickRun([...fresh, ...Array.from({ length: 50 }, (_, i) => d(2000 + i))], failed, 300);
+  assert.equal(run.length, 300);
+  assert.equal(run.filter((x) => x.sourceId >= 2000).length, RETRY_SHARE, "30 places for earlier failures");
+  assert.deepEqual(run.filter((x) => x.sourceId >= 2000).map((x) => x.sourceId).slice(0, 3), [2000, 2001, 2002], "longest ago first");
+  // Few new: the failures take the rest; none new: all places to failures; none failed: all to new.
+  assert.equal(pickRun([d(1), d(2), ...Array.from({ length: 500 }, (_, i) => d(2000 + i))], new Map(Array.from({ length: 500 }, (_, i) => [`X#${2000 + i}`, i])), 300).length, 300);
+  assert.equal(pickRun(fresh, new Map(), 300).length, 300);
+});
+
+test("a fixed failure is posted in the next run although 1,000 new records keep arriving", { skip: !enabled }, async () => {
+  const C = await company(0, 40, true); // 40 records that fail (closed month)
+  await autoPostPending(pool, C, { manual: true });
+  // The month is opened, and 1,000 new good records arrive before the next run.
+  await pool.query("UPDATE acct_accounting_periods SET status = 'OPEN' WHERE legal_business_id = ? AND start_date = '2026-11-01'", [C]);
+  const rows = Array.from({ length: 1000 }, (_, i) => [C, `OM-NEW-${i}`, "IN", "2026-12-11", 9000 + i, "CASH", C, "CASH", 1]);
+  for (let i = 0; i < rows.length; i += 500) await pool.query("INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, cash_account_id, payment_method, created_by) VALUES ?", [rows.slice(i, i + 500)]);
+  const r = await autoPostPending(pool, C, { manual: true });
+  assert.equal(r.posted, 300);
+  const [[f]] = await pool.query("SELECT COUNT(*) AS n FROM acct_posting_failures WHERE legal_business_id = ? AND resolved_at IS NOT NULL", [C]);
+  assert.equal(Number(f.n), RETRY_SHARE, "30 earlier failures were tried and posted in this run");
 });

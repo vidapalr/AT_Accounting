@@ -6,7 +6,9 @@ import { todayInIndia } from "@/lib/format";
 import { inr } from "@/lib/reports/money";
 import { loadChallans, loadTaxDocuments, taxTablesReady } from "@/lib/tax/data";
 import { parseTaxYear, taxYearLabel, taxYearOf } from "@/lib/tax/tax-year";
-import { addChallanAction, cancelChallanAction, setChallanPaidFromAction, uploadChallanReceiptAction } from "@/lib/tax-actions";
+import { addChallanAction, cancelChallanAction, recoverReceiptUploadsAction, setChallanPaidFromAction, uploadChallanReceiptAction } from "@/lib/tax-actions";
+import { unfinishedReceiptUploads } from "@/lib/tax/challan-save";
+import { db } from "@/lib/db";
 import { paymentAccounts, type PaymentAccount } from "@/lib/payment-accounts";
 import { paidFromWords } from "@/lib/tax/paid-from";
 import OwnerMoneyPicker from "@/components/accounting/OwnerMoneyPicker";
@@ -30,6 +32,7 @@ async function Content({ searchParams }: Props) {
   const docs = await loadTaxDocuments(user.legal_business_id, year);
   const receiptFor = new Map(docs.filter((d) => d.challanId !== null).map((d) => [d.challanId, d.id]));
   const total = challans.reduce((t, c) => t + c.amount, 0n);
+  const unfinished = await unfinishedReceiptUploads(db, user.legal_business_id);
 
   return (
     <main style={{ maxWidth: 1000 }}>
@@ -37,6 +40,16 @@ async function Content({ searchParams }: Props) {
       <TaxPackNav current="/accounting/tax/challans" year={year} thisYear={taxYearOf(today)} />
       <ResultNotice result={q.saved ? "saved" : q.error ? "error" : undefined} messages={{ saved: { tone: "ok", text: q.saved ?? "" }, error: { tone: "error", text: q.error ?? "" } }} />
       {!ready ? <Notice tone="error">Run migration 089 in phpMyAdmin first.</Notice> : null}
+      {/* Review D16c (16 Dec 2026): receipt uploads left in the middle are finished or cleared on request; nothing is deleted while unsure. */}
+      {unfinished > 0 ? (
+        <Notice tone="warn">
+          {unfinished} receipt upload{unfinished === 1 ? " was" : "s were"} not finished.{" "}
+          <form action={recoverReceiptUploadsAction} style={{ display: "inline" }}>
+            <input type="hidden" name="year" value={year} />
+            <SubmitButton label="Finish unfinished uploads" className="btn-link" />
+          </form>
+        </Notice>
+      ) : null}
       {/* Tracker 1.61 part C (16 Dec 2026), Ravi Shanker Vidapalapati. Before: the money had to be entered again in
           Owner money; now "Paid from" books it here, once. */}
       <Notice tone="info">

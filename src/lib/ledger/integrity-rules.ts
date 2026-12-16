@@ -60,12 +60,17 @@ export type EntryRow = {
 export type MirrorProblem = { originalNo: string; reversalNo: string; why: "date" | "lines" | "not-posted" };
 /** system: made by the app (has a record type); a draft a person saved (no record type) is never "left behind". */
 export type DraftRow = { id: number; draftNo: string; entryDate: string; ageMinutes: number; description: string; system: boolean; periodOpen: boolean };
-export type CounterRow = { yearLabel: string; counter: number; highest: number; missing?: number[] };
+export type CounterRow = { yearLabel: string; counter: number; highest: number; missing?: number[]; noCounter?: boolean };
 /** accountType from the chart (ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE); null when the account is missing. */
 export type AccountTotal = { accountCode: string; debit: bigint; credit: bigint; accountType?: string | null };
 export type WaitingRow = { sourceType: string; sourceId: number; description: string; entryDate: string; reversedByHand: boolean };
 
-export type Finding = { ref: string; date?: string; text: string; amountPaise?: bigint; fix?: FixKind; journalId?: number; journalIds?: number[]; sourceType?: string; sourceId?: number };
+/**
+ * liveIds / recordSig (review D16c, 16 Dec 2026): for a finding on a record, every live entry the record had when the
+ * check ran (the kept copy included) and the record's figures then (date, accounts, places, amounts; null = the
+ * record could not be read into the books). The fix compares both again under the lock and stops on any change.
+ */
+export type Finding = { ref: string; date?: string; text: string; amountPaise?: bigint; fix?: FixKind; journalId?: number; journalIds?: number[]; sourceType?: string; sourceId?: number; liveIds?: number[]; recordSig?: string | null };
 /** What a person may press to put a finding right (owner only; each one by reversal, never by editing). */
 export type FixKind = "reverse-entry" | "reverse-and-repost" | "remove-draft" | "post-now" | "counter";
 
@@ -93,8 +98,22 @@ export type IntegrityInput = {
   taxUnrecorded?: Array<{ id: number; paidOn: string; amountPaise: bigint; ownerMoneyEntry: string | null }>;
   /** Posted entries whose number is not "<prefix>-<its year>-NNNNNN" (review D16b): another year's label, or not the app's form. */
   badNumbers?: Array<{ id: number; journalNo: string; yearLabel: string; why: "year" | "format" }>;
-  /** Stock records and the Inventory account disagree for the same record (stock-tieout.ts, AMOUNT_DIFFERS). null: not read. */
-  stockDiffers?: Array<{ kind: string; id: number; stockPaise: bigint; booksPaise: bigint }>;
+  /**
+   * Stock records against the books, sorted by kind of problem (review D16c, 16 Dec 2026; from stock-tieout.ts):
+   *  unposted: stock moved, nothing in the books, and the record is not waiting to be posted;
+   *  booksOnly: the books carry stock value with no stock movement (opening stock counted apart in openingCount);
+   *  value: both exist with different amounts; cancelled: the stock movements cancel out but the books still carry it;
+   *  division: same amount, different divisions; duplicates: one source line moved twice in the same direction.
+   */
+  stock?: {
+    unposted: Array<{ kind: string; id: number; stockPaise: bigint }>;
+    booksOnly: Array<{ kind: string; id: number; booksPaise: bigint }>;
+    openingCount: number;
+    value: Array<{ kind: string; id: number; stockPaise: bigint; booksPaise: bigint }>;
+    cancelled: Array<{ kind: string; id: number; booksPaise: bigint }>;
+    division: Array<{ kind: string; id: number; text: string }>;
+    duplicates: Array<{ kind: string; id: number; line: number; times: number }>;
+  };
 };
 
 export type IntegrityReport = {
@@ -239,12 +258,15 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
    * (check "numbers") a posted entry numbered for another year or not in the app's form. A number used twice is
    * refused by the database itself (unique per company). Gaps count only numbers carrying the entry's own year.
    */
-  const behind = input.counters.filter((c) => c.counter < c.highest);
-  const ahead = input.counters.filter((c) => c.counter > c.highest);
+  // Review D16c: a year with posted entries but no counter row is reported on its own (no renumbering, no fix).
+  const noCounter = input.counters.filter((c) => c.noCounter);
+  const behind = input.counters.filter((c) => !c.noCounter && c.counter < c.highest);
+  const ahead = input.counters.filter((c) => !c.noCounter && c.counter > c.highest);
   const gaps = input.counters.filter((c) => (c.missing ?? []).length > 0);
   checks.push({
-    key: "counter", title: "Journal numbers continue from the highest used, with none missing", ok: behind.length === 0 && gaps.length === 0 && ahead.length === 0,
+    key: "counter", title: "Journal numbers continue from the highest used, with none missing", ok: behind.length === 0 && gaps.length === 0 && ahead.length === 0 && noCounter.length === 0,
     findings: [
+      ...noCounter.map((c) => ({ ref: `${c.yearLabel} no counter`, text: `Year ${c.yearLabel} has posted entries (highest number ${c.highest}) but no number counter: posting would start it again at 1 and the next entry of that year would be refused (its number is taken). Check with your accountant; nothing is renumbered.` })),
       ...ahead.map((c) => ({ ref: `${c.yearLabel} ahead`, text: `Year ${c.yearLabel}: counter at ${c.counter} but the highest posted number is ${c.highest}: number(s) ${c.highest + 1} to ${c.counter} were taken and no posted entry has them` })),
       ...behind.map((c) => ({ ref: c.yearLabel, text: `Year ${c.yearLabel}: counter at ${c.counter}, highest number used ${c.highest}; the next entry would be refused`, fix: "counter" as FixKind })),
       // Review D16-06 (16 Dec 2026): numbers are taken and posted in one transaction, so a gap means an entry is gone.
@@ -259,12 +281,40 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
     note: "Reported only: a posted entry's number cannot be changed. Check with your accountant.",
   });
 
-  // Review D16b: stock records against the books, record by record (an independent source: the stock movements).
-  const stockDiff = input.stockDiffers ?? [];
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16c), Ravi Shanker Vidapalapati: stock against the books in six separate
+   * checks. Before (D16b): one check listed only different amounts, so stock moved but never booked, value booked
+   * with no stock, cancelled stock still in the books, wrong divisions and duplicate movements could all sit behind a
+   * green tick. Opening stock in the books with no movement is expected and only counted. Report only, no buttons.
+   */
+  const st = input.stock;
+  const rec = (k: string, id: number) => ({ ref: `${k}#${id}`, sourceType: k, sourceId: id });
   checks.push({
-    key: "stock", title: "Stock records and the Inventory account agree, record by record", ok: stockDiff.length === 0,
-    findings: stockDiff.map((d) => ({ ref: `${d.kind}#${d.id}`, sourceType: d.kind, sourceId: d.id, text: `${d.kind} ${d.id}: stock records ${rupees(d.stockPaise)}, books ${rupees(d.booksPaise)}`, amountPaise: d.stockPaise - d.booksPaise })),
-    note: "Records not yet in the books, and opening stock, are shown under the stock section of this screen, not here.",
+    key: "stock_unposted", title: "Every stock movement is in the books", ok: (st?.unposted.length ?? 0) === 0,
+    findings: (st?.unposted ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}: stock moved worth ${rupees(d.stockPaise)} but nothing is in the books, and it is not waiting to be posted`, amountPaise: d.stockPaise })),
+    note: "Records still waiting to be posted are under \"waiting\", not here.",
+  });
+  checks.push({
+    key: "stock_books_only", title: "No stock value is in the books without a stock movement (opening stock apart)", ok: (st?.booksOnly.length ?? 0) === 0,
+    findings: (st?.booksOnly ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}: the Inventory account carries ${rupees(d.booksPaise)} with no stock movement`, amountPaise: d.booksPaise })),
+    note: st && st.openingCount > 0 ? `${st.openingCount} opening stock entr${st.openingCount === 1 ? "y is" : "ies are"} in the books without movements, as expected.` : undefined,
+  });
+  checks.push({
+    key: "stock_value", title: "Stock records and the Inventory account agree on each record's value", ok: (st?.value.length ?? 0) === 0,
+    findings: (st?.value ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}: stock records ${rupees(d.stockPaise)}, books ${rupees(d.booksPaise)}`, amountPaise: d.stockPaise - d.booksPaise })),
+  });
+  checks.push({
+    key: "stock_cancelled", title: "Stock cancelled in the records is out of the books too", ok: (st?.cancelled.length ?? 0) === 0,
+    findings: (st?.cancelled ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}: its stock movements cancel out, but the books still carry ${rupees(d.booksPaise)}`, amountPaise: d.booksPaise })),
+  });
+  checks.push({
+    key: "stock_division", title: "Stock value is in the same division in the records and the books", ok: (st?.division.length ?? 0) === 0,
+    findings: (st?.division ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}: ${d.text}` })),
+    note: "A wrong division does not change the total but moves profit between divisions.",
+  });
+  checks.push({
+    key: "stock_duplicates", title: "No stock line is moved twice", ok: (st?.duplicates.length ?? 0) === 0,
+    findings: (st?.duplicates ?? []).map((d) => ({ ...rec(d.kind, d.id), text: `${d.kind} ${d.id}, line ${d.line}: moved ${d.times} times in the same direction` })),
   });
 
   // 7. Waiting and reversed-by-hand records.

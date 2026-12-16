@@ -10,7 +10,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 
 import { formatMoney, parseMoney } from "./posting-rules.ts";
-import { journalMatchesSource, type SignatureLine } from "./journal-signature.ts";
+import { journalMatchesSource, journalSignature, type SignatureLine } from "./journal-signature.ts";
 import { isMissingColumn, isMissingTable } from "../db-errors.ts";
 import { getSyncStatus, type SyncStatus } from "./sync-status.ts";
 import { getStockTieOut } from "./stock-tieout.ts";
@@ -108,10 +108,16 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
 
   // The year's counter against the highest posted number of that year (numbers end in six digits).
   const counterRows = await q(conn,
-    `SELECT y.label, s.last_number
-       FROM acct_journal_post_sequences s
-       JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
-      WHERE s.legal_business_id = ?`, [businessId]);
+    /*
+     * Change (16 Dec 2026, tracker 1.61 review D16c), Ravi Shanker Vidapalapati: starts from the YEARS (those with a
+     * counter or with posted entries), then looks for the counter. Before: it started from the counters, so a year
+     * whose counter row was missing was left out of the check. Now that year is reported (never renumbered).
+     */
+    `SELECT y.label, s.last_number, s.financial_year_id IS NULL AS no_counter
+       FROM acct_financial_years y
+       LEFT JOIN acct_journal_post_sequences s ON s.financial_year_id = y.id AND s.legal_business_id = y.legal_business_id
+      WHERE y.legal_business_id = ?
+        AND (s.financial_year_id IS NOT NULL OR EXISTS (SELECT 1 FROM acct_journal_entries j WHERE j.legal_business_id = y.legal_business_id AND j.financial_year_id = y.id AND j.status = 'POSTED'))`, [businessId]);
   /*
    * Every posted number per year (review D16-06; D16b, 16 Dec 2026): a number counts for gaps only when it carries
    * its own year's label; any other is listed under "numbers" (another year's label, or not the app's form).
@@ -135,7 +141,7 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
     const highest = have.size === 0 ? 0 : Math.max(...have);
     const missing: number[] = [];
     for (let n = 1; n <= highest; n++) if (!have.has(n)) missing.push(n);
-    return { yearLabel: String(r.label), counter: Number(r.last_number), highest, missing };
+    return { yearLabel: String(r.label), counter: Number(r.last_number ?? 0), highest, missing, noCounter: Number(r.no_counter) === 1 };
   });
 
   // Account totals of every posted entry (a reversed entry and its reversal both count, and cancel each other).
@@ -218,6 +224,52 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
   }
   // Review D16b: stock records against the books (the same comparison as the stock section of Health); a failure is an error.
   const tie = await getStockTieOut(conn, businessId);
-  const stockDiffers = tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS").map((d) => ({ kind: d.kind, id: d.id, stockPaise: d.stockPaise, booksPaise: d.booksPaise }));
-  return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded, badNumbers, stockDiffers }), sync };
+  /*
+   * Review D16c (16 Dec 2026): sorted into kinds. A movement whose record is still waiting to be posted (a current
+   * draft with no live entry) is explained, so it is not "unposted". Opening stock booked without movements is
+   * expected and only counted.
+   */
+  const waitingKeys = new Set(waiting.map((w) => `${w.sourceType}#${w.sourceId}`));
+  const OPENING = new Set(["OPENING_BALANCE", "OPENING_STOCK"]);
+  const div = (d: number | null) => (d === null ? "no division" : divNames.get(d) ?? `division ${d}`);
+  const divNames = new Map((await q(conn, `SELECT id, name FROM acct_divisions WHERE legal_business_id = ?`, [businessId])).map((r) => [Number(r.id), String(r.name)]));
+  const dupRows = await q(conn,
+    `SELECT source_type, source_id, source_line_id, COUNT(*) AS n FROM acct_stock_movements
+      WHERE legal_business_id = ? AND movement_type NOT IN ('TRANSFER_OUT','TRANSFER_IN')
+      GROUP BY source_type, source_id, source_line_id, variant_id, batch_key, SIGN(quantity_change) HAVING COUNT(*) > 1`, [businessId]);
+  const stock = {
+    unposted: tie.differences.filter((d) => d.reason === "NOT_POSTED" && !waitingKeys.has(`${d.kind}#${d.id}`)).map((d) => ({ kind: d.kind, id: d.id, stockPaise: d.stockPaise })),
+    booksOnly: tie.differences.filter((d) => d.reason === "BOOKS_ONLY" && !OPENING.has(d.kind)).map((d) => ({ kind: d.kind, id: d.id, booksPaise: d.booksPaise })),
+    openingCount: tie.differences.filter((d) => d.reason === "BOOKS_ONLY" && OPENING.has(d.kind)).length,
+    value: tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS" && d.stockPaise !== 0n).map((d) => ({ kind: d.kind, id: d.id, stockPaise: d.stockPaise, booksPaise: d.booksPaise })),
+    cancelled: tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS" && d.stockPaise === 0n).map((d) => ({ kind: d.kind, id: d.id, booksPaise: d.booksPaise })),
+    division: tie.divisionDiffers.map((d) => ({ kind: d.kind, id: d.id, text: `stock records in ${d.stock.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}; books in ${d.books.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}` })),
+    duplicates: dupRows.map((r) => ({ kind: String(r.source_type), id: Number(r.source_id), line: Number(r.source_line_id), times: Number(r.n) })),
+  };
+  const report = checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded, badNumbers, stock });
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.61 review D16c): every finding on a record carries the full set of the record's
+   * live entries (the kept copy too) and the record's figures as the check saw them. Before: the fix compared only
+   * the entries to reverse and their number, so a swapped kept copy or a record changed in between went unnoticed.
+   */
+  const liveByRecord = new Map<string, number[]>();
+  for (const e of entries) {
+    if (e.reversed || !e.sourceType || e.sourceType === "JOURNAL_REVERSAL" || e.sourceId === null) continue;
+    const k = `${e.sourceType}#${e.sourceId}`;
+    liveByRecord.set(k, [...(liveByRecord.get(k) ?? []), e.id]);
+  }
+  const sigByRecord = new Map(sync.drafts.map((d) => [`${d.sourceType}#${d.sourceId}`, draftSignature(d)]));
+  for (const c of report.checks) for (const f of c.findings) {
+    if (!f.fix || !f.sourceType || !f.sourceId) continue;
+    const k = `${f.sourceType}#${f.sourceId}`;
+    f.liveIds = [...(liveByRecord.get(k) ?? [])].sort((a, b) => a - b);
+    f.recordSig = sigByRecord.get(k) ?? null;
+  }
+  return { ...report, sync };
+}
+
+/** The record's figures as one comparable text: date and every line (account, place, debit, credit). */
+export function draftSignature(d: { entryDate: string; lines: Array<{ accountCode: string; debit: bigint; credit: bigint; divisionId: number | null; branchId: number | null }> }): string {
+  return `${d.entryDate}|${journalSignature(d.lines.map((l) => ({ code: l.accountCode, debit: formatMoney(l.debit), credit: formatMoney(l.credit), divisionId: l.divisionId, branchId: l.branchId })))}`;
 }
