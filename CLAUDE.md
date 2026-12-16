@@ -15,6 +15,39 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
 - **Say what is being built, in plain words (owner, 5 Dec 2026).** Before starting any piece of work, tell him in a few plain lines what will be built or fixed, why, and what he will see on screen. Every delivery starts with "What changed for you": the screens and buttons that are new or different, in plain words, before any detail.
 - Hosting auto-deploys from git. Merging to `main` is going live, and migrations are NOT applied automatically: run them in phpMyAdmin first (see ROADMAP section 7). Keep work on `feat/ledger-dry-run` until he says to go live.
 
+## Engineering standards: think before coding (owner's instruction, 16 Dec 2026)
+
+The full text is `docs/ENGINEERING_STANDARDS.md`: read it before every piece of work. In short:
+- **Before code:** understand the whole business flow end to end, the existing code, every related module, table,
+  report and background job; reuse what exists; list positive, negative, boundary and failure scenarios; think of
+  existing production data and older records; **share missing requirements with the owner before building**.
+- **Data:** missing is never zero; never ignore a database error or skip records silently; check relationships and
+  company / branch / customer / supplier / employee ownership; no duplicates, but genuine identical transactions
+  allowed; no half-saved data; check what was saved against what was asked; never rely on the screen alone.
+- **Money:** right debit and credit accounts, amount, date, method, bank / drawer / funding source; partial and excess
+  payments, cancellations, refunds, reversals, adjustments; effect on stock, cash, bank, dues, P&L, balance sheet,
+  trial balance and ledger; year boundaries and closed periods; rounding and tax; reconcile independently. Money is
+  never duplicated or lost.
+- **Failures:** double clicks, two users at once, lost internet or database, half-done work, saved but screen not
+  refreshed, app stopping midway, retries, a scheduled job running twice, an older operation finishing after a newer
+  one: always recover without wrong or duplicate records.
+- **Rules and security:** check blank / zero / negative / min / max, inactive / cancelled / deleted records, dates,
+  time zones, month and year ends, settings or limits changing mid-way; no bypass through another screen; same rule
+  everywhere; permissions on the server; company and branch separation; approval authority; full audit history.
+- **Reports:** dashboards, reports, database and Excel agree; never silently cut by paging or limits; check
+  calculations independently; opening + transactions = closing; history stays right after corrections; large volumes.
+- **Code:** reuse, no duplicates, no hidden errors, comments that match the code, existing architecture.
+- **Tests before "done":** positive, negative, boundary, database, integration, end to end, concurrent users, duplicate
+  and retry, failure and recovery, regression, role access, financial reconciliation, older data, migration and
+  rollback. Every fixed defect gets a permanent regression test.
+- **Before delivery:** review every changed line and the related unchanged code; look for the same issue elsewhere and
+  fix it within scope; migrations and rollback checked; documents and release records updated; say clearly what could
+  not be tested; never claim "fully fixed" without evidence. No unrelated changes without asking.
+- **Every delivery includes the completion report** (after "What changed for you", before the three-step block):
+  1 what was requested, 2 what was implemented, 3 additional issues found, 4 related modules reviewed, 5 business
+  rules validated, 6 edge cases, 7 testing done, 8 regression testing, 9 database changes, 10 remaining risks and
+  limitations, 11 what to verify after deployment.
+
 ## Code comments: author and change of logic (owner's instruction, 14 Dec 2026)
 
 From 14 Dec 2026 every change or enhancement carries a comment in the code, following the coding procedure:
