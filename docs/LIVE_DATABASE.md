@@ -163,13 +163,14 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 134 | 134_quality_documents.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
 | 135 | 135_operation_keys.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
 | 136 | 136_approval_post_attempt.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
-| 137 | 137_tax_challan_paid_from.sql | Unknown |  |  |  | Needed by release 2026-12-16 (live since its merge). Run `scripts/verify-migrations.sql`: Present → Verified; Missing → Pending, then run it (16 Dec 2026, review D16-07) |
-| 138 | 138_tax_challan_owner_money_link.sql | Unknown |  |  |  | Needed by release 2026-12-16-b (after 137). Not yet run on live when written; confirm with `scripts/verify-migrations.sql` |
+| 137 | 137_tax_challan_paid_from.sql | Verified | by 16 Dec 2026 | Owner | Present (live check 16 Dec 2026) | [live-checks/2026-12-16-after-138.md](live-checks/2026-12-16-after-138.md) |
+| 138 | 138_tax_challan_owner_money_link.sql | Verified | 16 Dec 2026 | Owner | Present (live check 16 Dec 2026) | [live-checks/2026-12-16-after-138.md](live-checks/2026-12-16-after-138.md) |
 
 ## Evidence (live checks)
 
 - [2026-12-14-partial](live-checks/2026-12-14-partial.md)
 - [2026-12-15-full](live-checks/2026-12-15-full.md)
+- [2026-12-16-after-138](live-checks/2026-12-16-after-138.md)
 - [2026-12-16-books-integrity](live-checks/2026-12-16-books-integrity.md)
 
 ## Notes kept as written
