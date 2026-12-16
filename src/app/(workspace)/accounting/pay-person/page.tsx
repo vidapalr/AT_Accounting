@@ -10,12 +10,12 @@ import { cell, box, field, muted, bigButton, formGrid } from "@/lib/ui/styles";
 import { EmptyState, Field, Notice, PageHeader, Section } from "@/components/ui";
 import { loadSupplierBills } from "@/lib/party-link";
 import { loadLinkedSuppliers, loadPersonAccounts, personLinksReady } from "@/lib/person-data";
-import { finishTransferAction, payPersonAction } from "@/lib/pay-person-actions";
+import { closeTransferAction, finishTransferAction, payPersonAction } from "@/lib/pay-person-actions";
 import { unfinishedTransfers } from "@/lib/pay-person-transfer";
 import SubmitButton from "@/components/SubmitButton";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
-type Props = { searchParams: Promise<{ party?: string; error?: string }> };
+type Props = { searchParams: Promise<{ party?: string; error?: string; saved?: string }> };
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
 
 /**
@@ -85,6 +85,7 @@ async function Content({ searchParams }: Props) {
         intro="One bank transfer that pays several things for this person. Type how much of the transfer goes to each part; each part is saved as its own draft payment with one transfer number, so the supplier account and each investment stay separate."
       />
       <p className="no-print"><Link href={`/accounting/money-by-place?tab=statement&person=p${partyId}`}>Back to {name}&rsquo;s statement</Link></p>
+      {q.saved && <Notice tone="ok">{q.saved.slice(0, 400)}</Notice>}
       {q.error && <Notice tone="error">Not done: {q.error.slice(0, 400)}</Notice>}
       {/* Review D16c (16 Dec 2026), Ravi Shanker Vidapalapati: transfers not fully saved, with what is missing and a button
           that makes only the missing parts (each part has its own reference, so nothing is made twice). */}
@@ -93,11 +94,16 @@ async function Content({ searchParams }: Props) {
           {unfinished.map((t) => (
             <div key={t.id} style={{ marginBottom: 8 }}>
               <strong>Transfer {t.transferNo} is not fully saved.</strong>{" "}
-              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : "not tried yet"}`).join("; ")}.
+              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : "not tried yet"}`).join("; ")}.
               <form action={finishTransferAction} style={{ display: "inline", marginLeft: 8 }}>
                 <input type="hidden" name="transfer_id" value={t.id} />
                 <input type="hidden" name="party_id" value={partyId} />
                 <SubmitButton label="Finish this transfer" question="Make the parts that are still missing? Parts already saved are not made again." />
+              </form>
+              <form action={closeTransferAction} style={{ display: "inline", marginLeft: 8 }}>
+                <input type="hidden" name="transfer_id" value={t.id} />
+                <input type="hidden" name="party_id" value={partyId} />
+                <SubmitButton label="Close: do not make the missing parts" className="btn-link" question="Close this transfer? The parts not saved will not be made; the saved parts stay." />
               </form>
             </div>
           ))}

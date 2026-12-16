@@ -31,9 +31,9 @@ export type TransferStart = {
 };
 export type PartRow = {
   partNo: number; kind: "SUPPLIER" | "CAPITAL" | "PROFIT"; supplierId: number | null; divisionId: number | null; agreementId: number | null;
-  treatment: string | null; amountPaise: bigint; status: "PENDING" | "SAVED" | "FAILED"; recordNo: string | null; lastError: string | null; attempts: number;
+  treatment: string | null; amountPaise: bigint; status: "PENDING" | "SAVED" | "FAILED" | "CANCELLED"; recordNo: string | null; lastError: string | null; attempts: number;
 };
-export type TransferState = { id: number; transferNo: string; partyId: number; status: "STARTED" | "PARTLY_SAVED" | "SAVED"; totalPaise: bigint; parts: PartRow[] };
+export type TransferState = { id: number; transferNo: string; partyId: number; status: "STARTED" | "PARTLY_SAVED" | "SAVED" | "CLOSED"; totalPaise: bigint; parts: PartRow[] };
 /** What a part maker reports: made (or found already made, `no` = what it is), or not made with the reason. */
 export type PartResult = { ok: true; no: string; type: string } | { ok: false; reason: string };
 export type PartDeps = {
@@ -140,8 +140,9 @@ export async function finishTransfer(pool: Pool, user: User, transferId: number,
   const businessId = user.legal_business_id;
   const t = await readTransfer(pool, businessId, { id: transferId });
   if (!t) return { outcome: "refused", message: "That transfer was not found." };
+  if (t.status === "CLOSED") return { outcome: "refused", message: `Transfer ${t.transferNo} was closed; its missing parts are not made.`, transfer: t };
   for (const p of t.parts) {
-    if (p.status === "SAVED") continue;
+    if (p.status === "SAVED" || p.status === "CANCELLED") continue;
     await deps.hook?.("before-part", p.partNo);
     const opKey = partKey(businessId, t.head.opKey, p.partNo);
     let r: PartResult;
@@ -154,7 +155,7 @@ export async function finishTransfer(pool: Pool, user: User, transferId: number,
     // The part's state is written only if it is still the one read (a second press at the same moment is told apart).
     await pool.execute(
       `UPDATE acct_payment_transfer_parts SET status = ?, record_type = ?, record_no = ?, last_error = ?, attempts = attempts + 1
-        WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status <> 'SAVED'`,
+        WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status IN ('PENDING', 'FAILED')`,
       [r.ok ? "SAVED" : "FAILED", r.ok ? r.type : null, r.ok ? r.no : null, r.ok ? null : r.reason, businessId, transferId, p.partNo]);
     await history(pool, businessId, user.id, r.ok ? "PAYMENT_TRANSFER_PART_SAVED" : "PAYMENT_TRANSFER_PART_FAILED", transferId,
       { transferNo: t.transferNo, part: p.partNo, kind: p.kind, amount: rupees(p.amountPaise), ...(r.ok ? { record: r.no } : { reason: r.reason }), attempt: p.attempts + 1 });
@@ -178,9 +179,37 @@ export async function finishTransfer(pool: Pool, user: User, transferId: number,
 export async function unfinishedTransfers(pool: Pool, businessId: number, partyId: number): Promise<TransferState[]> {
   let rows: Row[];
   try {
-    [rows] = await pool.execute<Row[]>(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND party_id = ? AND status <> 'SAVED' ORDER BY id`, [businessId, partyId]);
+    [rows] = await pool.execute<Row[]>(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND party_id = ? AND status IN ('STARTED', 'PARTLY_SAVED') ORDER BY id`, [businessId, partyId]);
   } catch (e) { if (isMissingTable(e)) return []; throw e; }
   const out: TransferState[] = [];
   for (const r of rows) { const t = await readTransfer(pool, businessId, { id: Number(r.id) }); if (t) out.push(t); }
   return out;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.61 review D16c): the owner closes a transfer whose missing parts should not be
+ * made (for example the amount was wrong). Under the company lock: parts not saved become CANCELLED, the saved ones
+ * stay as they are, the transfer is CLOSED, and the history says who and why. A part being made at that moment is
+ * marked only if still PENDING or FAILED, so a part made just before stays SAVED.
+ */
+export async function closeTransfer(pool: Pool, user: User, transferId: number, reason: string): Promise<TransferOutcome> {
+  const businessId = user.legal_business_id;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    const t = await readTransfer(conn, businessId, { id: transferId });
+    if (!t || t.status === "SAVED" || t.status === "CLOSED") { await conn.rollback(); return { outcome: "refused", message: !t ? "That transfer was not found." : `Transfer ${t.transferNo} is already ${t.status === "SAVED" ? "fully saved" : "closed"}.` }; }
+    const [u] = await conn.execute<ResultSetHeader>(`UPDATE acct_payment_transfer_parts SET status = 'CANCELLED' WHERE legal_business_id = ? AND transfer_id = ? AND status IN ('PENDING', 'FAILED')`, [businessId, transferId]);
+    await conn.execute(`UPDATE acct_payment_transfers SET status = 'CLOSED' WHERE legal_business_id = ? AND id = ?`, [businessId, transferId]);
+    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSED", transferId, { transferNo: t.transferNo, partsCancelled: u.affectedRows, reason: reason.slice(0, 300) });
+    await conn.commit();
+    return { outcome: "done", message: `Transfer ${t.transferNo} closed: ${u.affectedRows} missing part(s) will not be made; the saved parts are kept.`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
 }

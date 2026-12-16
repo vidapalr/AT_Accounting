@@ -9,7 +9,8 @@
 -- transfer that saved some parts kept no record of which. Now: the reference, the transfer and all its parts are
 -- saved together first; each part then records SAVED (with what it made) or FAILED (with why) and its attempts, and a
 -- retry finishes only the parts still missing. Receipts: an upload is noted first (UPLOADING), the file stored, then
--- made ACTIVE; an upload left in the middle is found and finished or cleared, so no saved receipt points to a missing
+-- made ACTIVE. A person may close a transfer whose remaining parts should not be made (CLOSED; those parts
+-- CANCELLED, the saved ones kept). An upload left in the middle is found and finished or cleared, so no saved receipt points to a missing
 -- file and no file is deleted while its outcome is unknown.
 
 CREATE TABLE IF NOT EXISTS acct_payment_transfers (
@@ -25,7 +26,7 @@ CREATE TABLE IF NOT EXISTS acct_payment_transfers (
   payment_reference VARCHAR(120) NULL,
   remarks VARCHAR(400) NULL,
   total_amount DECIMAL(15,2) NOT NULL,
-  status ENUM('STARTED','PARTLY_SAVED','SAVED') NOT NULL DEFAULT 'STARTED',
+  status ENUM('STARTED','PARTLY_SAVED','SAVED','CLOSED') NOT NULL DEFAULT 'STARTED',
   attempts INT UNSIGNED NOT NULL DEFAULT 0,
   created_by BIGINT UNSIGNED NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS acct_payment_transfer_parts (
   agreement_id BIGINT UNSIGNED NULL,
   treatment VARCHAR(20) NULL,
   amount DECIMAL(15,2) NOT NULL,
-  status ENUM('PENDING','SAVED','FAILED') NOT NULL DEFAULT 'PENDING',
+  status ENUM('PENDING','SAVED','FAILED','CANCELLED') NOT NULL DEFAULT 'PENDING',
   record_type VARCHAR(40) NULL,
   record_no VARCHAR(40) NULL,
   last_error VARCHAR(400) NULL,

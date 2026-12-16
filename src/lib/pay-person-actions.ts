@@ -9,7 +9,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
 import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
 import { splitParts, type TransferLine } from "@/lib/pay-person";
-import { finishTransfer, runTransfer, type PartDeps, type TransferOutcome } from "@/lib/pay-person-transfer";
+import { closeTransfer, finishTransfer, runTransfer, type PartDeps, type TransferOutcome } from "@/lib/pay-person-transfer";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -76,6 +76,16 @@ export async function finishTransferAction(form: FormData): Promise<void> {
   if (!Number.isSafeInteger(transferId) || transferId <= 0) redirect(`/accounting/pay-person?party=${partyId}&error=${encodeURIComponent("That transfer was not found.")}`);
   const r = await finishTransfer(db, user, transferId, realParts);
   done(r.transfer?.partyId ?? partyId, r);
+}
+
+/** "Close: do not make the missing parts" (owner only, review D16c). */
+export async function closeTransferAction(form: FormData): Promise<void> {
+  const user = await requireGroupOwner();
+  const transferId = Number(read(form, "transfer_id"));
+  const partyId = Number(read(form, "party_id"));
+  const r = await closeTransfer(db, user, transferId, read(form, "reason") || "closed by the owner");
+  revalidatePath("/accounting/pay-person");
+  redirect(`/accounting/pay-person?party=${partyId}&${r.outcome === "done" ? "saved" : "error"}=${encodeURIComponent(r.message)}`);
 }
 
 function done(partyId: number, r: TransferOutcome): never {

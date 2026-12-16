@@ -172,3 +172,18 @@ test("investor payment save: a refused payment does not keep its reference; a re
   assert.equal(a.outcome, "pay-created"); assert.equal(b.no, a.no);
   assert.equal((await createInvestorPaymentCore(user, { ...inp, opKey: null })).outcome, "pay-no-reference");
 });
+
+test("closing a transfer: missing parts are never made afterwards; saved parts stay; a second close changes nothing", { skip: !enabled }, async () => {
+  await pool.query("UPDATE acct_funding_agreements SET status = 'CLOSED' WHERE id = ?", [AG2]);
+  const r = await core.runTransfer(pool, user, randomUUID(), start(), deps());
+  assert.equal(r.outcome, "partly");
+  await pool.query("UPDATE acct_funding_agreements SET status = 'ACTIVE' WHERE id = ?", [AG2]);
+  const f0 = await funding();
+  const c = await core.closeTransfer(pool, user, r.transfer.id, "amount was wrong");
+  assert.equal(c.outcome, "done");
+  assert.deepEqual(c.transfer.parts.map((p) => p.status), ["SAVED", "SAVED", "CANCELLED"]);
+  assert.equal((await core.finishTransfer(pool, user, r.transfer.id, deps())).outcome, "refused", "closed: Finish does nothing");
+  assert.equal(await funding(), f0, "the cancelled part was not made");
+  assert.equal((await core.closeTransfer(pool, user, r.transfer.id, "again")).outcome, "refused");
+  assert.equal((await core.unfinishedTransfers(pool, P, PARTY)).some((t) => t.id === r.transfer.id), false);
+});
