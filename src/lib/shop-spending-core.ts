@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { canUseBranch } from "@/lib/scope";
 import { QuickExpenseError, recordQuickExpense } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
-import { claimOperation, recordOperation } from "@/lib/operation-keys";
+import { claimRequiredOperation, ReferenceRequired, REOPEN_FORM, recordOperation } from "@/lib/operation-keys";
 
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
@@ -29,7 +29,7 @@ export type ShopSpendResult = { id: number; expenseNo: string; duplicate: boolea
  * double-tap check does not cover a later retry, and approvals skip it). Now: the reference is claimed in the same
  * transaction as the expense; a second try returns the first expense (duplicate: true). Why: no double booking.
  */
-export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { skipDuplicateCheck?: boolean; opKey?: string | null; guard?: (conn: PoolConnection) => Promise<void> } = {}): Promise<ShopSpendResult> {
+export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInput, opts: { opKey?: string | null; guard?: (conn: PoolConnection) => Promise<void> } = {}): Promise<ShopSpendResult> {
   const businessId = user.legal_business_id;
   const kind = SPENDING_KINDS[input.kind];
   if (!kind) throw new QuickExpenseError("Choose what the money was spent on.");
@@ -54,36 +54,26 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
     // It runs BEFORE the reference is claimed, so every posting locks the request first, then the reference (the same
     // order as the final result step): two attempts wait for each other instead of deadlocking.
     if (opts.guard) await opts.guard(conn);
-    let unguarded = !opts.opKey;
-    const used = await claimOperation(conn, businessId, opts.opKey ?? null, user.id, () => { unguarded = true; });
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.61 review D16b "missing form reference"): the reference is REQUIRED (form token,
+     * approval or assistant draft). Before: with no reference, or before database file 135, a "same words and amount
+     * within a minute" rule was used instead, which both missed a repeat after a minute and merged two real entries.
+     * Now: no reference, or no protection table, is refused and nothing is saved ("reopen the form").
+     */
+    let used;
+    try {
+      used = await claimRequiredOperation(conn, businessId, opts.opKey ?? null, user.id);
+    } catch (e) {
+      if (e instanceof ReferenceRequired) throw new QuickExpenseError(REOPEN_FORM);
+      throw e;
+    }
     if (used) {
       await conn.rollback();
       // Change (14 Dec 2026, tracker 1.59 part 2, review 3.1): the same reference was used to send this for approval,
       // so it is never also saved directly; the approval will post it.
       if (used.recordType === "APPROVAL_REQUEST") throw new QuickExpenseError("This was already sent for approval, so it is not saved directly. The approval will post it.");
       return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
-    }
-
-
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (14 Dec 2026, tracker 1.55, review finding 07): the double-tap guard.
-     * Before: the same person, amount and words within a minute counted as a double tap, so two real ₹250 auto
-     * fares a minute apart were saved as one. Now: a form carries a one-time reference (opKey, claimed above), so a
-     * double tap is caught by the reference and two real entries both save. The time rule stays only when there is
-     * no reference (an old form) or the reference table is not there yet (135 not run).
-     */
-    if (!opts.skipDuplicateCheck && unguarded) {
-      const [dup] = await conn.execute<RowDataPacket[]>(
-        `SELECT id FROM acct_expenses
-         WHERE legal_business_id = ? AND created_by = ? AND amount = ? AND description = ?
-           AND created_at > (NOW() - INTERVAL 60 SECOND) LIMIT 1`,
-        [businessId, user.id, input.amount, `${kind.label}: ${input.note}`.slice(0, 500)]
-      );
-      if (dup.length > 0) {
-        await conn.rollback();
-        return { id: Number(dup[0].id), expenseNo: "", duplicate: true };
-      }
     }
 
     const saved = await recordQuickExpense(conn, {

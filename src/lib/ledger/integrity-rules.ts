@@ -91,6 +91,10 @@ export type IntegrityInput = {
   problems?: string[];
   /** Income tax payments that do not say where they were paid from (part C), with a matching Owner money entry if any. */
   taxUnrecorded?: Array<{ id: number; paidOn: string; amountPaise: bigint; ownerMoneyEntry: string | null }>;
+  /** Posted entries whose number is not "<prefix>-<its year>-NNNNNN" (review D16b): another year's label, or not the app's form. */
+  badNumbers?: Array<{ id: number; journalNo: string; yearLabel: string; why: "year" | "format" }>;
+  /** Stock records and the Inventory account disagree for the same record (stock-tieout.ts, AMOUNT_DIFFERS). null: not read. */
+  stockDiffers?: Array<{ kind: string; id: number; stockPaise: bigint; booksPaise: bigint }>;
 };
 
 export type IntegrityReport = {
@@ -193,17 +197,24 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
    * for reversal; if none or more than one matches (or the record cannot be read now), nothing is offered: a person
    * decides.
    */
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16b), Ravi Shanker Vidapalapati: ONE finding per record (before: one
+   * per extra copy), so the screen and the SQL count the same thing (records), also for three or more copies. The
+   * finding names every copy to reverse (journalIds) and the one kept.
+   */
   const dupes = [...byRecord.values()].filter((list) => list.length > 1);
   checks.push({
     key: "duplicates", title: "No record is in the books twice", ok: dupes.length === 0,
     findings: dupes.map((list) => {
       const sorted = [...list].sort((a, b) => a.id - b.id);
       const matching = sorted.filter((e) => e.matchesRecord === true);
+      const nos = sorted.map((e) => e.journalNo).join(", ");
       if (matching.length !== 1) {
-        return [{ ...base(sorted[0]), text: `${sorted.map((e) => e.journalNo).join(", ")} are all live for the same record; ${matching.length === 0 ? "none matches" : "more than one matches"} the record's figures now: check by hand which to keep` }];
+        return { ...base(sorted[0]), journalIds: sorted.map((e) => e.id), text: `${nos} are all live for the same record (${sorted.length} copies); ${matching.length === 0 ? "none matches" : "more than one matches"} the record's figures now: check by hand which to keep. Until then no button changes this record.` };
       }
-      return sorted.filter((e) => e !== matching[0]).map((e) => ({ ...base(e), text: `${entry(e)} duplicates ${matching[0].journalNo} (which matches the record and is kept)`, amountPaise: e.debitPaise, fix: "reverse-entry" as FixKind }));
-    }).flat(),
+      const extra = sorted.filter((e) => e !== matching[0]);
+      return { ...base(extra[0]), journalIds: extra.map((e) => e.id), text: `${nos} are live for the same record: ${matching[0].journalNo} matches the record and is kept; ${extra.map((e) => e.journalNo).join(", ")} ${extra.length === 1 ? "is" : "are"} reversed`, amountPaise: extra.reduce((t, e) => t + e.debitPaise, 0n), fix: "reverse-entry" as FixKind };
+    }),
   });
 
   // 5. Drafts left behind.
@@ -221,15 +232,39 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
   });
 
   // 6. Journal counter.
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16b "journal sequence validation is incomplete"), Ravi Shanker
+   * Vidapalapati: also a counter AHEAD of the highest number used (numbers were taken but no posted entry has them: an
+   * entry is gone from the end; numbers are taken and posted in one transaction, so this should never happen), and
+   * (check "numbers") a posted entry numbered for another year or not in the app's form. A number used twice is
+   * refused by the database itself (unique per company). Gaps count only numbers carrying the entry's own year.
+   */
   const behind = input.counters.filter((c) => c.counter < c.highest);
+  const ahead = input.counters.filter((c) => c.counter > c.highest);
   const gaps = input.counters.filter((c) => (c.missing ?? []).length > 0);
   checks.push({
-    key: "counter", title: "Journal numbers continue from the highest used, with none missing", ok: behind.length === 0 && gaps.length === 0,
+    key: "counter", title: "Journal numbers continue from the highest used, with none missing", ok: behind.length === 0 && gaps.length === 0 && ahead.length === 0,
     findings: [
+      ...ahead.map((c) => ({ ref: `${c.yearLabel} ahead`, text: `Year ${c.yearLabel}: counter at ${c.counter} but the highest posted number is ${c.highest}: number(s) ${c.highest + 1} to ${c.counter} were taken and no posted entry has them` })),
       ...behind.map((c) => ({ ref: c.yearLabel, text: `Year ${c.yearLabel}: counter at ${c.counter}, highest number used ${c.highest}; the next entry would be refused`, fix: "counter" as FixKind })),
       // Review D16-06 (16 Dec 2026): numbers are taken and posted in one transaction, so a gap means an entry is gone.
       ...gaps.map((c) => ({ ref: `${c.yearLabel} gaps`, text: `Year ${c.yearLabel}: ${c.missing!.length} number(s) missing between 1 and ${c.highest}: ${c.missing!.slice(0, 20).join(", ")}${c.missing!.length > 20 ? " …" : ""}` })),
     ],
+  });
+
+  const badNos = input.badNumbers ?? [];
+  checks.push({
+    key: "numbers", title: "Every posted entry is numbered for its own year, in the app's form", ok: badNos.length === 0,
+    findings: badNos.map((b) => ({ ref: b.journalNo, journalId: b.id, text: b.why === "year" ? `${b.journalNo} is in year ${b.yearLabel} but numbered for another year` : `${b.journalNo} (year ${b.yearLabel}) is not numbered the app's way (<letters>-<year>-6 digits): entered by hand or brought in` })),
+    note: "Reported only: a posted entry's number cannot be changed. Check with your accountant.",
+  });
+
+  // Review D16b: stock records against the books, record by record (an independent source: the stock movements).
+  const stockDiff = input.stockDiffers ?? [];
+  checks.push({
+    key: "stock", title: "Stock records and the Inventory account agree, record by record", ok: stockDiff.length === 0,
+    findings: stockDiff.map((d) => ({ ref: `${d.kind}#${d.id}`, sourceType: d.kind, sourceId: d.id, text: `${d.kind} ${d.id}: stock records ${rupees(d.stockPaise)}, books ${rupees(d.booksPaise)}`, amountPaise: d.stockPaise - d.booksPaise })),
+    note: "Records not yet in the books, and opening stock, are shown under the stock section of this screen, not here.",
   });
 
   // 7. Waiting and reversed-by-hand records.
@@ -306,6 +341,24 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
     key: "sheet", title: "The balance sheet balances", ok: sheet.difference === 0n,
     findings: sheet.difference === 0n ? [] : [{ ref: "Balance sheet", text: `Assets ${rupees(sheet.assets)}; liabilities, capital and profit ${rupees(sheet.liabilitiesCapitalProfit)}: difference ${rupees(sheet.difference)}`, amountPaise: sheet.difference }],
   });
+
+  /*
+   * Change (16 Dec 2026, tracker 1.61 review D16b): a record held for a person stays held everywhere. A record with
+   * more than one live entry is put right only under "duplicates" (and not at all when the right copy cannot be
+   * told); a record whose cancellation is not confirmed is not touched. Before: the same record could still be
+   * reversed or posted again by "changed", "cancelled", "accounts", "lines", "balanced", "dates" or the older
+   * button. Now every other finding on such a record loses its button and says why.
+   */
+  const held = new Map<string, string>();
+  for (const list of dupes) held.set(`${list[0].sourceType}#${list[0].sourceId}`, "it is in the books more than once: put right under \"No record is in the books twice\" first");
+  for (const x of stale) if (x.confirmed === false) held.set(`${x.sourceType}#${x.sourceId}`, "its cancellation is not confirmed");
+  for (const c of checks) {
+    if (c.key === "duplicates") continue;
+    for (const f of c.findings) {
+      const why = f.fix && f.sourceType && f.sourceId ? held.get(`${f.sourceType}#${f.sourceId}`) : undefined;
+      if (why) { f.fix = undefined; f.text += ` (held: ${why})`; }
+    }
+  }
 
   return {
     checks,

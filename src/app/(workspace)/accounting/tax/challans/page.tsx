@@ -6,11 +6,10 @@ import { todayInIndia } from "@/lib/format";
 import { inr } from "@/lib/reports/money";
 import { loadChallans, loadTaxDocuments, taxTablesReady } from "@/lib/tax/data";
 import { parseTaxYear, taxYearLabel, taxYearOf } from "@/lib/tax/tax-year";
-import { addChallanAction, cancelChallanAction, setChallanPaidFromAction } from "@/lib/tax-actions";
+import { addChallanAction, cancelChallanAction, setChallanPaidFromAction, uploadChallanReceiptAction } from "@/lib/tax-actions";
 import { paymentAccounts, type PaymentAccount } from "@/lib/payment-accounts";
 import { paidFromWords } from "@/lib/tax/paid-from";
-import { ownerMoneyChoices } from "@/lib/tax/challan-save";
-import { db } from "@/lib/db";
+import OwnerMoneyPicker from "@/components/accounting/OwnerMoneyPicker";
 import { randomUUID } from "node:crypto";
 import TaxPackNav from "@/components/accounting/TaxPackNav";
 import SubmitButton from "@/components/SubmitButton";
@@ -28,7 +27,6 @@ async function Content({ searchParams }: Props) {
   const ready = await taxTablesReady();
   const challans = await loadChallans(user.legal_business_id, year);
   const accounts = await paymentAccounts(user.legal_business_id);
-  const ownerChoices = await ownerMoneyChoices(db, user.legal_business_id);
   const docs = await loadTaxDocuments(user.legal_business_id, year);
   const receiptFor = new Map(docs.filter((d) => d.challanId !== null).map((d) => [d.challanId, d.id]));
   const total = challans.reduce((t, c) => t + c.amount, 0n);
@@ -66,8 +64,8 @@ async function Content({ searchParams }: Props) {
             <Field label="Paid from">
               <PaidFromSelect accounts={accounts} />
             </Field>
-            <Field label="If already entered in Owner money: which entry" hint="Same date and amount as this payment.">
-              <OwnerMoneySelect choices={ownerChoices} />
+            <Field label="If already entered in Owner money: which entry" hint="Withdrawals of the same date and amount, searched over all dates.">
+              <OwnerMoneyPicker style={fieldFull} />
             </Field>
           </div>
           <label style={{ display: "block", margin: "8px 0" }}><input type="checkbox" name="separate_payment" value="1" /> This is a separate payment (not one already entered in Owner money)</label>
@@ -92,7 +90,17 @@ async function Content({ searchParams }: Props) {
                     <td style={cell}>{KIND_WORDS[c.kind] ?? c.kind}{c.note ? <span style={{ ...muted, display: "block" }}>{c.note}</span> : null}</td>
                     <td style={{ ...cell, textAlign: "right" }}>{inr(c.amount)}</td>
                     <td style={cell}>{c.bsrCode ?? "—"} / {c.serial ?? "—"}</td>
-                    <td style={cell}>{receipt ? <a href={`/api/tax/document/${receipt}`}>Open</a> : "—"}</td>
+                    <td style={cell}>
+                      {receipt ? <a href={`/api/tax/document/${receipt}`}>Open</a> : "—"}
+                      {/* Review D16b (16 Dec 2026): add a receipt later (after a failed upload), or replace it; kept in the history. */}
+                      <form action={uploadChallanReceiptAction} encType="multipart/form-data" style={{ marginTop: 6 }}>
+                        <input type="hidden" name="year" value={year} />
+                        <input type="hidden" name="challan_id" value={c.id} />
+                        {receipt ? <input type="hidden" name="replace" value="1" /> : null}
+                        <input type="file" name="receipt" required accept="application/pdf,image/jpeg,image/png" style={{ maxWidth: 180 }} />
+                        <SubmitButton label={receipt ? "Replace receipt" : "Upload receipt"} className="btn-link" />
+                      </form>
+                    </td>
                     <td style={cell}>
                       {paidFromWords(c.paidFrom, c.paidFromLabel)}
                       {c.paidFrom === null && (
@@ -100,8 +108,8 @@ async function Content({ searchParams }: Props) {
                           <input type="hidden" name="year" value={year} />
                           <input type="hidden" name="id" value={c.id} />
                           <PaidFromSelect accounts={accounts} />
-                          {/* Review D16-01: only Owner money entries of this payment's date and amount are offered. */}
-                          <OwnerMoneySelect choices={ownerChoices.filter((o) => o.date === c.paidOn && o.amount === (Number(c.amount) / 100).toFixed(2))} />
+                          {/* Review D16b: searched in the database for this payment's date and amount (all dates, no 500 limit). */}
+                          <OwnerMoneyPicker date={c.paidOn} amount={(Number(c.amount) / 100).toFixed(2)} style={fieldFull} />
                           <label style={{ display: "block" }}><input type="checkbox" name="separate_payment" value="1" /> A separate payment</label>
                           <SubmitButton label="Save" className="btn-link" />
                         </form>
@@ -124,16 +132,6 @@ async function Content({ searchParams }: Props) {
         )}
       </Section>
     </main>
-  );
-}
-
-/** Review D16-01: the Owner money entry a payment was already entered as (only needed for that choice). */
-function OwnerMoneySelect({ choices }: { choices: Array<{ id: number; label: string }> }) {
-  return (
-    <select name="owner_money_id" defaultValue="" style={fieldFull}>
-      <option value="">{choices.length ? "Not needed / choose…" : "No Owner money entry to link"}</option>
-      {choices.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-    </select>
   );
 }
 

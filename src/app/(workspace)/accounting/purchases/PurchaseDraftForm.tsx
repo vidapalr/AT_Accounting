@@ -116,6 +116,9 @@ export default function PurchaseDraftForm({
   const [newFor, setNewFor] = useState<number | null>(null);
   const [newItem, setNewItem] = useState({ productName: "", categoryId: categories[0]?.id ?? 0, size: "", color: "", unit: "PCS" as "PCS" | "SET" | "METER" });
   const [newError, setNewError] = useState("");
+  // Review D16b (16 Dec 2026), Ravi Shanker Vidapalapati: one-time reference for a new purchase, so a double tap
+  // makes one draft (before: only an assistant draft had a reference).
+  const [submitToken] = useState(() => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : ""));
   const [saving, startSaving] = useTransition();
   const pick = (index: number, id: string) => {
     setChosen((c) => c.map((v, i) => (i === index ? id : v)));
@@ -160,6 +163,7 @@ export default function PurchaseDraftForm({
       }
       className={styles.purchaseForm}
     >
+      {!draft && !opening && submitToken ? <input type="hidden" name="submit_token" value={submitToken} /> : null}
       {prefill && (
         <>
           <input type="hidden" name="report_ids" value={prefill.reportIds.join(",")} />

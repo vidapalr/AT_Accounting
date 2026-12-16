@@ -13,6 +13,7 @@ import { formatMoney, parseMoney } from "./posting-rules.ts";
 import { journalMatchesSource, type SignatureLine } from "./journal-signature.ts";
 import { isMissingColumn, isMissingTable } from "../db-errors.ts";
 import { getSyncStatus, type SyncStatus } from "./sync-status.ts";
+import { getStockTieOut } from "./stock-tieout.ts";
 import type { Queryable } from "./source-events.ts";
 import { checkBooks, type IntegrityReport, type EntryRow, type MirrorProblem, type DraftRow, type CounterRow, type AccountTotal, type WaitingRow } from "./integrity-rules.ts";
 
@@ -107,23 +108,31 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
 
   // The year's counter against the highest posted number of that year (numbers end in six digits).
   const counterRows = await q(conn,
-    `SELECT y.label, s.last_number,
-            (SELECT MAX(CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED)) FROM acct_journal_entries j
-              WHERE j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
-                AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$') AS highest
+    `SELECT y.label, s.last_number
        FROM acct_journal_post_sequences s
        JOIN acct_financial_years y ON y.id = s.financial_year_id AND y.legal_business_id = s.legal_business_id
       WHERE s.legal_business_id = ?`, [businessId]);
-  // Every number used per year, to find the missing ones (review D16-06).
+  /*
+   * Every posted number per year (review D16-06; D16b, 16 Dec 2026): a number counts for gaps only when it carries
+   * its own year's label; any other is listed under "numbers" (another year's label, or not the app's form).
+   */
   const numberRows = await q(conn,
-    `SELECT y.label, CAST(SUBSTRING_INDEX(j.journal_no, '-', -1) AS UNSIGNED) AS n
-       FROM acct_journal_entries j JOIN acct_financial_years y ON y.id = j.financial_year_id AND y.legal_business_id = j.legal_business_id
-      WHERE j.legal_business_id = ? AND j.status = 'POSTED' AND j.journal_no REGEXP '-[0-9]{6}$'`, [businessId]);
+    `SELECT j.id, j.journal_no, y.label FROM acct_journal_entries j
+       JOIN acct_financial_years y ON y.id = j.financial_year_id AND y.legal_business_id = j.legal_business_id
+      WHERE j.legal_business_id = ? AND j.status = 'POSTED'`, [businessId]);
   const used = new Map<string, Set<number>>();
-  for (const r of numberRows) { const k = String(r.label); if (!used.has(k)) used.set(k, new Set()); used.get(k)!.add(Number(r.n)); }
+  const badNumbers: Array<{ id: number; journalNo: string; yearLabel: string; why: "year" | "format" }> = [];
+  for (const r of numberRows) {
+    const label = String(r.label), no = String(r.journal_no);
+    const m = /^[A-Z]+-[A-Z]+-(\d{4}-\d{2})-(\d{6})$/i.exec(no);
+    if (!m) { badNumbers.push({ id: Number(r.id), journalNo: no, yearLabel: label, why: "format" }); continue; }
+    if (m[1] !== label) { badNumbers.push({ id: Number(r.id), journalNo: no, yearLabel: label, why: "year" }); continue; }
+    if (!used.has(label)) used.set(label, new Set());
+    used.get(label)!.add(Number(m[2]));
+  }
   const counters: CounterRow[] = counterRows.map((r) => {
-    const highest = r.highest === null ? 0 : Number(r.highest);
     const have = used.get(String(r.label)) ?? new Set<number>();
+    const highest = have.size === 0 ? 0 : Math.max(...have);
     const missing: number[] = [];
     for (let n = 1; n <= highest; n++) if (!have.has(n)) missing.push(n);
     return { yearLabel: String(r.label), counter: Number(r.last_number), highest, missing };
@@ -207,5 +216,8 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
         { entryDate: e.entryDate, lines: linesOf.get(e.id) ?? [] });
     }
   }
-  return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded }), sync };
+  // Review D16b: stock records against the books (the same comparison as the stock section of Health); a failure is an error.
+  const tie = await getStockTieOut(conn, businessId);
+  const stockDiffers = tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS").map((d) => ({ kind: d.kind, id: d.id, stockPaise: d.stockPaise, booksPaise: d.booksPaise }));
+  return { ...checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded, badNumbers, stockDiffers }), sync };
 }

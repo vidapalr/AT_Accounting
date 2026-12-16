@@ -42,6 +42,8 @@ const messages: Record<string, string> = {
   "cash-notes": "Not saved: the counted notes do not add up to the amount paid. Check the notes and the change (in notes or by UPI).",
   "sent-for-approval": "This is above your approval limit, so it was not posted. It has been sent for approval. Follow it on the Approvals page.",
   "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
+  // Review D16b (16 Dec 2026): a form with no valid one-time reference is refused.
+  "reload-form": "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
 };
 

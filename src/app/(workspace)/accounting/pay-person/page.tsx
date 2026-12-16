@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -87,6 +88,8 @@ async function Content({ searchParams }: Props) {
 
       <form action={payPersonAction}>
         <input type="hidden" name="party_id" value={partyId} />
+        {/* Review D16b (16 Dec 2026): one-time reference; the transfer is saved once even if sent twice. */}
+        <input type="hidden" name="submit_token" value={randomUUID()} />
         <Section title="1. The transfer">
           <div style={{ ...box, ...formGrid }}>
             <Field label="Date"><input type="date" name="payment_date" required defaultValue={todayInIndia()} max={todayInIndia()} style={field} /></Field>

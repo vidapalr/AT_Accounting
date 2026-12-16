@@ -104,7 +104,7 @@ export async function replayRequest(
           kind: String(payload.kind ?? ""), note: String(payload.note ?? "").slice(0, 200 - tag.length) + tag, payee: String(payload.payee ?? ""),
           amount: String(payload.amount ?? ""), drawerId: Number(payload.drawer), cashNotes: String(payload.cash_notes ?? ""),
         },
-        { skipDuplicateCheck: true, opKey, guard }
+        { opKey, guard }
       );
       return { ok: true, id: saved.id, no: saved.expenseNo ?? null, note: saved.duplicate ? `Already posted${saved.expenseNo ? ` as ${saved.expenseNo}` : ""}; nothing was added twice.` : `Posted as ${saved.expenseNo}.` };
     } catch (e) {

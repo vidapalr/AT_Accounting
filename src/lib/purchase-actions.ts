@@ -4,7 +4,7 @@
 import { branchOfLocation, nextPaperNumber } from "@/lib/doc-numbers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
+import { claimOperation, moneyFormKey, recordOperation } from "@/lib/operation-keys";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
@@ -108,7 +108,9 @@ async function savePurchaseDraft(
    * Before: approving the same draft again after a timeout made a second purchase. Now: the reference is claimed
    * with the purchase in one transaction; a second try opens the purchase made the first time. Why: no duplicates.
    */
-  const opKey = purchaseId === undefined ? opKeyOf(form.get("op_key")) : null;
+  // Change (16 Dec 2026, tracker 1.61 review D16b): also the screen form's one-time token (a draft, so not refused
+  // without one: nothing is posted until the goods are received and confirmed).
+  const opKey = purchaseId === undefined ? moneyFormKey(form) : null;
   const conn = await db.getConnection();
 
   let outcome = "failed";

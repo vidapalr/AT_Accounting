@@ -114,6 +114,14 @@ Order:
   - Fixes: by exact journal ids; reverse-and-repost is one transaction and the replacement is read back and compared; `postDrafts` refuses heading or inactive accounts.
   - Rules: system drafts only (1,440 minutes, open month); duplicates keep the matching copy; cancellations confirmed; line-by-line mirrors (later dates allowed); missing month; number gaps; account types vs report grouping. SQL and screen agree on count and journals (tested).
   - Tests: `tests/integrity-fix.integration.test.mjs`, `tests/tax-challan-save.integration.test.mjs`. Rollback step 10 (tax postings).
+- **Review D16b fixes (16 Dec 2026, release 2026-12-16-c, no migration):**
+  - One correction path: the old Health "Put these right" button is removed, and `reverseStaleEntriesAction` calls `fixCheck`. Held records (ambiguous duplicates, unconfirmed cancellations, any record with 2+ live entries) lose every other fix. `fixOne` re-reads the record's live entries under the lock.
+  - Automatic posting: `fairOrder` puts never-failed records first, then failed ones (oldest failure first). `remaining` is reported. The timed job loops while it is making progress.
+  - Required references (`claimRequiredOperation`, `moneyFormKey`, `REOPEN_FORM`) on tax, expense, supplier payment (and pay a person), shop spending and staff advance. Purchase drafts get a token (not required).
+  - Tax receipt: `attachReceiptCore` (with history) and an "Upload receipt" button on each row.
+  - Owner money: `ownerMoneyMatches` (database search by date and amount), the `/api/tax/owner-money` picker, and the lock taken first in the Owner money save.
+  - Integrity: counter ahead; "numbers" check; own-year gaps; "stock" check (from `stock-tieout.ts`, AMOUNT_DIFFERS); duplicates counted once per record.
+  - Tests: `tests/auto-post-fair.integration.test.mjs`, plus additions to the tax, integrity and reference tests.
 
 ## 5. Channels: what is free and what is not
 

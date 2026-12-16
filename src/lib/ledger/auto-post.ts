@@ -14,6 +14,7 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 import { postDrafts } from "./post-drafts.ts";
 import { buildLedgerDrafts } from "./source-events.ts";
 import type { JournalDraft } from "./posting-rules.ts";
+import { isMissingTable } from "../db-errors.ts";
 
 type Row = RowDataPacket & Record<string, unknown>;
 
@@ -23,7 +24,23 @@ export const MAX_PER_RUN = 300;
 const THROTTLE_MS = 45_000;
 const lastRun = new Map<number, number>();
 
-export type AutoPostSummary = { enabled: boolean; posted: number; skipped: number; ran: boolean; failed?: number; busy?: boolean };
+/** remaining: records that could be posted but were left for the next run (over MAX_PER_RUN), review D16b. */
+export type AutoPostSummary = { enabled: boolean; posted: number; skipped: number; ran: boolean; failed?: number; busy?: boolean; remaining?: number };
+
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (16 Dec 2026, tracker 1.61 review D16b): fair order. Before: every run took the first 300 records again, so
+ * 300 records that kept failing (a closed month, an account not mapped) stopped every record after them from ever
+ * being posted. Now: records that have never failed go first (in date order); records that failed before go last,
+ * the one tried longest ago first, so each run moves on, failures take turns, and a failing record never blocks a
+ * good one. Pure, so it is tested without a database.
+ */
+export function fairOrder(eligible: JournalDraft[], lastFailed: Map<string, number>): JournalDraft[] {
+  const key = (d: JournalDraft) => `${d.sourceType}#${d.sourceId}`;
+  const fresh = eligible.filter((d) => !lastFailed.has(key(d)));
+  const retry = eligible.filter((d) => lastFailed.has(key(d))).sort((a, b) => lastFailed.get(key(a))! - lastFailed.get(key(b))!);
+  return [...fresh, ...retry];
+}
 
 /** Remember why a record could not be posted (ignored before migration 051). */
 async function noteFailure(pool: Pool, businessId: number, d: JournalDraft, reason: string) {
@@ -32,7 +49,7 @@ async function noteFailure(pool: Pool, businessId: number, d: JournalDraft, reas
      VALUES (?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE reason = VALUES(reason), attempts = attempts + 1, last_failed_at = CURRENT_TIMESTAMP, resolved_at = NULL`,
     [businessId, d.sourceType, d.sourceId, reason.slice(0, 400)]
-  ).catch(() => undefined);
+  ).catch((e) => { if (!isMissingTable(e)) throw e; }); // review D16b: only a missing table (before 051) is ignored
 }
 
 async function noteSuccess(pool: Pool, businessId: number, d: JournalDraft) {
@@ -40,7 +57,7 @@ async function noteSuccess(pool: Pool, businessId: number, d: JournalDraft) {
     `UPDATE acct_posting_failures SET resolved_at = CURRENT_TIMESTAMP
       WHERE legal_business_id = ? AND source_type = ? AND source_id = ? AND resolved_at IS NULL`,
     [businessId, d.sourceType, d.sourceId]
-  ).catch(() => undefined);
+  ).catch((e) => { if (!isMissingTable(e)) throw e; });
 }
 
 export async function isAutoPostOn(pool: Pool, businessId: number): Promise<boolean> {
@@ -86,6 +103,7 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
   let posted = 0;
   let skipped = 0;
   let failed = 0;
+  let remaining = 0;
   const lockName = `autopost_${businessId}`;
   let locked = false;
   try {
@@ -114,7 +132,16 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
       [businessId]
     );
     const everJournalled = new Set(done.map((r) => `${r.source_type}#${r.source_id}`));
-    const todo = pickAutoPostable(built.drafts, built.problems, everJournalled).slice(0, MAX_PER_RUN);
+    const eligible = pickAutoPostable(built.drafts, built.problems, everJournalled);
+    const lastFailed = new Map<string, number>();
+    try {
+      const [f] = await conn.execute<Row[]>(
+        `SELECT source_type, source_id, UNIX_TIMESTAMP(last_failed_at) AS t FROM acct_posting_failures
+          WHERE legal_business_id = ? AND resolved_at IS NULL`, [businessId]);
+      for (const r of f) lastFailed.set(`${r.source_type}#${r.source_id}`, Number(r.t));
+    } catch (e) { if (!isMissingTable(e)) throw e; }
+    const todo = fairOrder(eligible, lastFailed).slice(0, MAX_PER_RUN);
+    remaining = eligible.length - todo.length;
     skipped = built.drafts.filter((d) => d.sourceType !== "OPENING_BALANCE").length - todo.length;
 
     const failures: Array<{ draft: JournalDraft; reason: string }> = [];
@@ -147,5 +174,5 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
     if (locked) await conn.query("SELECT RELEASE_LOCK(?)", [lockName]).catch(() => undefined);
     conn.release();
   }
-  return { enabled: true, posted, skipped, ran: true, failed };
+  return { enabled: true, posted, skipped, ran: true, failed, remaining };
 }

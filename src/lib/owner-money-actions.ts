@@ -50,6 +50,14 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
   let target = `${PAGE}?error=${encodeURIComponent("It could not be saved. Nothing was changed.")}`;
   try {
     await conn.beginTransaction();
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.61 review D16b): the company lock is the FIRST statement of the save. Before: the
+     * account was read first and the lock taken later, so the database's view of the data was fixed before the lock
+     * and the tax check below could miss a tax payment saved meanwhile. Now: lock first; the check also reads the
+     * newest saved data (a locking read in businessTaxOnSameDay).
+     */
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     let bankId: number | null = null;
     let cashId: number | null = null;
     if (kind === "CASH") {
@@ -88,7 +96,6 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
      * ticks that it is a separate withdrawal. Read under the company lock, so it cannot cross a tax save.
      */
     if (direction === "OUT" && text("separate_payment") !== "1") {
-      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
       const clash = await businessTaxOnSameDay(conn, businessId, date, amount);
       if (clash) throw new Stop(`An ${clash} of the same amount on the same day is already in the books from the business (Tax > Tax paid). Do not enter it again here. If this is a different withdrawal, tick "Not the income tax" and save again.`);
     }

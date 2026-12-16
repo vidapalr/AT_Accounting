@@ -28,8 +28,9 @@ test("two real entries from two drawn forms have different references; a double 
   const a = formKey("11111111-1111-4111-8111-111111111111"), b = formKey("22222222-2222-4222-8222-222222222222");
   assert.notEqual(a, b);
   assert.equal(a, formKey("11111111-1111-4111-8111-111111111111"));
-  // The time rule (same words and amount within a minute) is only the fallback without a reference.
-  assert.match(read("lib/shop-spending-core.ts"), /if \(!opts\.skipDuplicateCheck && unguarded\)/);
+  // Review D16b (16 Dec 2026): the reference is required; the old one-minute fallback is gone.
+  assert.match(read("lib/shop-spending-core.ts"), /claimRequiredOperation\(conn, businessId, opts\.opKey \?\? null, user\.id\)/);
+  assert.doesNotMatch(read("lib/shop-spending-core.ts"), /INTERVAL 60 SECOND/);
 });
 
 test("issueStamp: same problem same stamp; any change on screen gives a different stamp", () => {

@@ -93,6 +93,8 @@ test("every planted fault is found where it is, and another company's faults nev
   await entry(A, { no: "A-OUT-OF-MONTH", date: "2026-11-30", lines: [["1100", "1.00", "0.00"], ["4000", "0.00", "1.00"]] });
   await entry(A, { no: "A-DUP-1", source: "SALES_INVOICE", sourceId: 77, lines: [["1100", "50.00", "0.00"], ["4000", "0.00", "50.00"]] });
   await entry(A, { no: "A-DUP-2", source: "SALES_INVOICE", sourceId: 77, lines: [["1100", "50.00", "0.00"], ["4000", "0.00", "50.00"]] });
+  // Review D16b: a THIRD copy of the same record; SQL and screen must both count one record.
+  await entry(A, { no: "A-DUP-3", source: "SALES_INVOICE", sourceId: 77, lines: [["1100", "50.00", "0.00"], ["4000", "0.00", "50.00"]] });
   // A reversal that is not a mirror: original 30, "reversal" 20.
   const orig = await entry(A, { no: "A-ORIG", lines: [["1100", "30.00", "0.00"], ["4000", "0.00", "30.00"]] });
   const rev = await entry(A, { no: "A-REV", source: "JOURNAL_REVERSAL", sourceId: orig, lines: [["1100", "0.00", "20.00"], ["4000", "20.00", "0.00"]] });
@@ -135,18 +137,22 @@ export async function sqlAgreesWithScreen() {
   for (const biz of [A, B]) {
     const report = await getBooksIntegrity(pool, biz, "2026-12-16");
     const mine = rows.filter((r) => Number(r.company) === biz);
-    assert.equal(mine.length, 11, "eleven checks per company");
+    assert.equal(mine.length, 12, "twelve checks per company");
     for (const r of mine) {
       const c = ok(report, r.check_name);
       const where = `${biz} ${r.check_name}`;
       assert.ok(c, r.check_name);
       assert.equal(r.result === "OK", c.ok, `${where}: SQL ${r.result}, screen ${c.ok ? "OK" : "PROBLEM"}`);
       const sqlNos = String(r.detail ?? "").split(/, |; /).filter(Boolean).map((x) => x.replace(/ \(.*\)$/, "").replace(/^.*: /, ""));
-      if (["balanced", "lines", "accounts", "dates", "drafts", "mirrors"].includes(r.check_name)) {
+      if (["balanced", "lines", "accounts", "dates", "drafts", "mirrors", "numbers"].includes(r.check_name)) {
         assert.equal(Number(r.how_many), c.findings.length, `${where}: how many`);
-        assert.deepEqual([...new Set(sqlNos)].sort(), [...new Set(c.findings.map((f) => f.ref))].sort(), `${where}: which journals`);
+        // The SQL's detail column keeps its first 500 characters: a full list is compared whole, a cut one name by name.
+        const screen = new Set(c.findings.map((f) => f.ref));
+        const listed = [...new Set(sqlNos)];
+        if (listed.length >= Number(r.how_many)) assert.deepEqual(listed.sort(), [...screen].sort(), `${where}: which journals`);
+        else for (const no of listed.slice(0, -1)) assert.ok(screen.has(no), `${where}: ${no} on the screen`);
       }
-      if (r.check_name === "counter" || r.check_name === "types") assert.equal(Number(r.how_many), c.findings.length, `${where}: how many`);
+      if (["counter", "types", "duplicates"].includes(r.check_name)) assert.equal(Number(r.how_many), c.findings.length, `${where}: how many`);
       if (r.check_name === "balanced") assert.equal(BigInt(Math.round(Number(r.amount_rupees) * 100)), c.findings.reduce((t, f) => t + (f.amountPaise ?? 0n), 0n), `${where}: amount`);
       if (r.check_name === "duplicates") {
         // SQL lists every journal of each record in the books twice; the screen names them in its text.
@@ -185,7 +191,7 @@ test("put right: duplicates that cannot be matched to their record are left for 
   const owner = { id: 1, legal_business_id: A };
   const both = await Promise.all([fixCheck(pool, owner, "duplicates", "2026-12-16"), fixCheck(pool, owner, "duplicates", "2026-12-16")]);
   assert.equal(both[0].fixed + both[1].fixed, 0, "nothing reversed");
-  const [[n]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE o.journal_no IN ('A-DUP-1', 'A-DUP-2') AND r.legal_business_id = ?", [A]);
+  const [[n]] = await pool.query("SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE o.journal_no IN ('A-DUP-1', 'A-DUP-2', 'A-DUP-3') AND r.legal_business_id = ?", [A]);
   assert.equal(Number(n.n), 0);
 });
 

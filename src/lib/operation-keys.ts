@@ -110,6 +110,27 @@ export async function findOperation(conn: Q, businessId: number, keys: string[])
   };
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.61 review D16b "missing form reference"): money saves REQUIRE their reference.
+ * Before: a form with no reference (an old page left open, a damaged or hand-made request) or a database without the
+ * reference table was treated as a fresh save, so the same payment sent twice was saved twice. Now: a money save
+ * with no valid reference, or when the protection is not available, is refused and nothing is saved; the person is
+ * asked to reopen the form. Two real payments still both save: each opened form has its own reference.
+ */
+export class ReferenceRequired extends Error {
+  readonly why: "missing" | "no-table";
+  constructor(why: "missing" | "no-table") { super(why === "missing" ? "Form reference missing or not valid" : "Duplicate protection (database file 135) is not available"); this.why = why; }
+}
+export const REOPEN_FORM = "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.";
+/** The reference of a money form: the app's own (approval, assistant draft) or the form's one-time token. */
+export const moneyFormKey = (form: FormData): string | null => opKeyOf(form.get("op_key")) ?? formKey(form.get("submit_token"));
+/** claimOperation for a money save: no key, or no reference table, throws ReferenceRequired (nothing saved). */
+export async function claimRequiredOperation(conn: Q, businessId: number, key: string | null, userId: number): Promise<UsedOperation | null> {
+  if (!key) throw new ReferenceRequired("missing");
+  return claimOperation(conn, businessId, key, userId, () => { throw new ReferenceRequired("no-table"); });
+}
+
 /** Notes what the claimed reference made, in the same transaction as the record. */
 export async function recordOperation(conn: Q, businessId: number, key: string | null, rec: { type: string; id: number | null; no?: string | null; link: string | null }): Promise<void> {
   if (!key) return;

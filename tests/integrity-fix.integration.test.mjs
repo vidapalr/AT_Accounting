@@ -18,6 +18,9 @@ let pool, getBooksIntegrity, fixCheck, buildLedgerDrafts, postDrafts;
 const owner = { id: 1, legal_business_id: C };
 const today = "2026-12-16";
 const ok = (r, key) => r.checks.find((c) => c.key === key);
+const count2 = async (sql, args) => Number((await pool.query(sql, args))[0][0].n);
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 
 async function live(sourceId) {
   const [rows] = await pool.query(
@@ -162,4 +165,52 @@ test("D16-05C: a record that cannot be read now is not treated as cancelled; a c
   r = await getBooksIntegrity(pool, C, today);
   assert.equal(ok(r, "trial").ok, true);
   assert.equal(ok(r, "mirrors").ok, true);
+});
+
+// ---- Review D16b (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+test("D16b: a record in the books twice that cannot be matched is held: no check or button changes it", { skip: !enabled }, async () => {
+  const id = await ownerMoney("400.00");
+  await postNow();
+  const [[e]] = await pool.query("SELECT financial_year_id, accounting_period_id FROM acct_journal_entries WHERE legal_business_id = ? AND source_id = ? LIMIT 1", [C, id]);
+  const [ins] = await pool.query(
+    `INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, source_type, source_id, status, created_by)
+     VALUES (?, ?, ?, 'DUP-400', '2026-12-10', 'second copy', 'OWNER_MONEY', ?, 'DRAFT', 1)`, [C, e.financial_year_id, e.accounting_period_id, id]);
+  await pool.query("INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, debit, credit) VALUES (?, ?, 1, ?, '400.00', '0.00'), (?, ?, 2, ?, '0.00', '400.00')",
+    [ins.insertId, C, ACC.cash, ins.insertId, C, ACC.capital]);
+  await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [ins.insertId]);
+  // The record changes: now neither copy matches it, and it also shows as "changed".
+  await pool.query("UPDATE acct_owner_money SET amount = '450.00' WHERE id = ?", [id]);
+  const r = await getBooksIntegrity(pool, C, today);
+  const dup = ok(r, "duplicates").findings.find((f) => f.sourceId === id);
+  assert.ok(dup); assert.equal(dup.fix, undefined);
+  for (const f of ["changed", "cancelled", "balanced", "lines", "accounts", "dates"].flatMap((k) => ok(r, k).findings.filter((x) => x.sourceId === id))) {
+    assert.equal(f.fix, undefined, f.text);
+  }
+  // Every button, including the one the older "Put these right" now runs (changed, then cancelled), by two owners at once.
+  const results = await Promise.all(["duplicates", "changed", "cancelled", "balanced", "changed", "duplicates"].map((k) => fixCheck(pool, owner, k, today)));
+  assert.equal(await count2(`SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE r.legal_business_id = ? AND o.source_id = ? AND o.source_type = 'OWNER_MONEY'`, [C, id]), 0, JSON.stringify(results));
+  assert.equal((await live(id)).length, 2, "both copies untouched until a person decides");
+  // A person reverses the wrong copy by hand (here: the older one); then the record is no longer held and "changed" works.
+  const { reverseJournalInTx } = await import("../src/lib/ledger/reverse-in-tx.ts");
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[first]] = await conn.query("SELECT id FROM acct_journal_entries WHERE legal_business_id = ? AND source_type = 'OWNER_MONEY' AND source_id = ? ORDER BY id LIMIT 1", [C, id]);
+    assert.equal((await reverseJournalInTx(conn, { businessId: C, userId: 1, journalId: Number(first.id), reason: "Duplicate removed by hand" })).ok, true);
+    await conn.commit();
+  } finally { conn.release(); }
+  assert.equal((await fixCheck(pool, owner, "changed", today)).fixed, 1);
+  assert.deepEqual((await live(id)).map((x) => x.amount), ["450.00"]);
+});
+
+test("D16b: one correction path: the older button runs the shared routine and is no longer on the Health screen", () => {
+  const { readFileSync } = require("node:fs");
+  const lib = readFileSync(new URL("../src/lib/posting-retry-actions.ts", import.meta.url), "utf8");
+  const action = lib.slice(lib.indexOf("export async function reverseStaleEntriesAction"));
+  assert.match(action, /fixCheck\(db, user, "changed", today\)/);
+  assert.match(action, /fixCheck\(db, user, "cancelled", today\)/);
+  assert.doesNotMatch(lib, /autoReverseForEdit|getSyncStatus/, "no second implementation left");
+  const page = readFileSync(new URL("../src/app/(workspace)/accounting/health/page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /reverseStaleEntriesAction/);
+  assert.match(page, /href="#integrity"/);
 });

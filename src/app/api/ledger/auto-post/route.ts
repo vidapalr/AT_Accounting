@@ -29,7 +29,19 @@ async function handle(request: Request) {
   const failed: number[] = [];
   for (const businessId of ids) {
     try {
-      results[businessId] = await autoPostPending(db, businessId, { force: true });
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (16 Dec 2026, tracker 1.61 review D16b): keep going while records are left over the 300-per-run limit
+       * and the last run posted something (at most 10 runs per call). Before: one run per call, 300 records.
+       * Records that keep failing go last in each run (fairOrder), so they cannot keep the others waiting.
+       */
+      let r = await autoPostPending(db, businessId, { force: true });
+      let total = r.posted, rounds = 1;
+      while ((r.remaining ?? 0) > 0 && r.posted > 0 && rounds < 10) {
+        r = await autoPostPending(db, businessId, { force: true });
+        total += r.posted; rounds += 1;
+      }
+      results[businessId] = { ...r, posted: total, rounds };
     } catch (error) {
       console.error("Auto-post failed for company", businessId, error);
       results[businessId] = { error: "failed; will be tried again on the next run" };
