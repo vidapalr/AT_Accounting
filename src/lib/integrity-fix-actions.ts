@@ -15,12 +15,16 @@ import { fixCheck } from "@/lib/ledger/integrity-fix";
 export async function fixIntegrityCheckAction(form: FormData): Promise<void> {
   const user = await requireGroupOwner();
   const check = String(form.get("check") ?? "");
+  // Review D16d (16 Dec 2026): the stamp of the findings the owner saw; required, and compared on the server.
+  const reviewed = String(form.get("stamp") ?? "");
+  if (!reviewed) redirect("/accounting/health?changed=reopen#integrity");
   let q: string;
   try {
-    const s = await fixCheck(db, user, check, todayInIndia());
+    const s = await fixCheck(db, user, check, todayInIndia(), reviewed);
     q = `fixed=${s.fixed}&already=${s.already}&closedn=${s.closed.length}&failedn=${s.failed.length}` +
       (s.closed.length ? `&closedlist=${encodeURIComponent(s.closed.join(", ").slice(0, 300))}` : "") +
       (s.failed.length ? `&failedlist=${encodeURIComponent(s.failed.join("; ").slice(0, 400))}` : "");
+    if (s.changed !== undefined) q = `changed=${s.changed}`;
   } catch (e) {
     console.error("Integrity fix could not run:", e);
     q = "fixerror=1";

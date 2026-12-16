@@ -2,7 +2,7 @@
 // Created (16 Dec 2026, tracker 1.61): the books integrity rules, each with a passing and a failing case.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkBooks, balanceSheetDifference, daysBetween, WAIT_DAYS, DRAFT_MINUTES } from "../src/lib/ledger/integrity-rules.ts";
+import { checkBooks, balanceSheetDifference, daysBetween, WAIT_DAYS, DRAFT_MINUTES, findingsStamp } from "../src/lib/ledger/integrity-rules.ts";
 
 const E = (id, x = {}) => ({
   id, journalNo: `JV-${id}`, entryDate: "2026-12-10", sourceType: "SALES_INVOICE", sourceId: id, lines: 2,
@@ -218,4 +218,14 @@ test("stock: six separate checks, each red only for its own kind; opening stock 
     duplicates: [{ kind: "SALES_INVOICE", id: 4, line: 2, times: 2 }] } });
   for (const k of keys) { assert.equal(check(r, k).ok, false, k); assert.equal(check(r, k).findings.length, 1, k); assert.equal(check(r, k).findings[0].fix, undefined, k); }
   assert.match(check(r, "stock_cancelled").findings[0].text, /cancel out, but the books still carry/);
+});
+
+// Review D16d (16 Dec 2026): the stamp of what the owner reviewed.
+test("findings stamp: same findings in any order give the same stamp; a new or changed finding gives another", () => {
+  const f = (ref, x = {}) => ({ ref, text: ref, fix: "reverse-entry", journalIds: [1], liveIds: [1, 2], recordSig: "s", ...x });
+  assert.equal(findingsStamp([f("A"), f("B")]), findingsStamp([f("B"), f("A")]));
+  assert.notEqual(findingsStamp([f("A")]), findingsStamp([f("A"), f("B")]));
+  assert.notEqual(findingsStamp([f("A")]), findingsStamp([f("A", { recordSig: "t" })]), "the record's figures changed");
+  assert.notEqual(findingsStamp([f("A")]), findingsStamp([f("A", { liveIds: [1, 2, 3] })]), "another entry appeared");
+  assert.equal(findingsStamp([f("A"), { ref: "N", text: "no fix" }]), findingsStamp([f("A")]), "findings with no button do not count");
 });

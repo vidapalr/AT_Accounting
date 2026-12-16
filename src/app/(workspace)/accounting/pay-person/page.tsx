@@ -94,7 +94,7 @@ async function Content({ searchParams }: Props) {
           {unfinished.map((t) => (
             <div key={t.id} style={{ marginBottom: 8 }}>
               <strong>Transfer {t.transferNo} is not fully saved.</strong>{" "}
-              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : "not tried yet"}`).join("; ")}.
+              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : x.status === "NEEDS_CHECK" ? `NEEDS CHECKING, not made again: ${x.lastError ?? ""}` : x.status === "MAKING" ? "being made" : "not tried yet"}`).join("; ")}.
               <form action={finishTransferAction} style={{ display: "inline", marginLeft: 8 }}>
                 <input type="hidden" name="transfer_id" value={t.id} />
                 <input type="hidden" name="party_id" value={partyId} />

@@ -1,9 +1,6 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { fixCheck } from "@/lib/ledger/integrity-fix";
-import { todayInIndia } from "@/lib/reports/money";
-import { refreshScreens } from "@/lib/refresh";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
@@ -31,28 +28,16 @@ export async function retryPostingAction(): Promise<void> {
  */
 /**
  * Author: Ravi Shanker Vidapalapati
- * Change (16 Dec 2026, tracker 1.61 review D16b): the older "Put these right" button now runs the SAME tested
- * routine as the "Put right" buttons of Books integrity (fixCheck for "changed" then "cancelled"). Before: it had its
- * own loop that reversed every entry of each record by record (not by the entries judged), reversed records whose
- * cancellation was not confirmed, committed reversals even when the record could not be posted again, and touched
- * records held for a person. Now there is one way to correct the books. The Health screen links to Books integrity
- * instead of showing this button; the action stays only for a page opened before the update.
+ * Change (16 Dec 2026, tracker 1.61 review D16b, then D16d): the older "Put these right" button. Before (until
+ * D16b): its own loop reversed entries record by record, reversed unconfirmed cancellations, and kept reversals when
+ * the record could not be posted again. D16b: it ran the shared Books integrity routine. Now (D16d): it changes
+ * nothing, because a page opened before the update cannot say which findings the owner reviewed; it asks to reopen
+ * Health, where every "Put right" carries the findings that were on the screen. The Health screen no longer shows it.
  */
 export async function reverseStaleEntriesAction(): Promise<void> {
-  const user = await requireGroupOwner();
-  const today = todayInIndia();
-  let q: string;
-  try {
-    const a = await fixCheck(db, user, "changed", today);
-    const b = await fixCheck(db, user, "cancelled", today);
-    const closed = [...a.closed, ...b.closed], failed = [...a.failed, ...b.failed];
-    q = `fixed=${a.fixed + b.fixed}&already=${a.already + b.already}&closedn=${closed.length}&failedn=${failed.length}` +
-      (closed.length ? `&closedlist=${encodeURIComponent(closed.join(", ").slice(0, 300))}` : "") +
-      (failed.length ? `&failedlist=${encodeURIComponent(failed.join("; ").slice(0, 400))}` : "");
-  } catch (e) {
-    console.error("Putting changed and cancelled entries right could not run:", e);
-    q = "fixerror=1";
-  }
-  refreshScreens("/accounting/health", "/accounting/reports");
-  redirect(`/accounting/health?${q}#integrity`);
+  await requireGroupOwner();
+  // Review D16d (16 Dec 2026): this button came from a page opened before the update and carries no record of what was
+  // reviewed, so it changes nothing and asks to reopen Health (where each "Put right" carries its reviewed findings).
+  redirect("/accounting/health?changed=reopen#integrity");
 }
+

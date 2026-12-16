@@ -31,10 +31,11 @@ import { reverseJournalInTx } from "./reverse-in-tx";
 import { formatMoney } from "./posting-rules";
 import { journalMatchesSource } from "./journal-signature";
 import { draftSignature, getBooksIntegrity } from "./integrity";
-import type { Finding } from "./integrity-rules";
+import { findingsStamp, type Finding } from "./integrity-rules";
 
 type Row = RowDataPacket & Record<string, unknown>;
-export type FixSummary = { fixed: number; already: number; closed: string[]; failed: string[] };
+/** changed: the findings differ from what the owner reviewed (review D16d); nothing was done. */
+export type FixSummary = { fixed: number; already: number; closed: string[]; failed: string[]; changed?: number };
 
 /** Checks whose findings can be put right by pressing a button. */
 export const FIXABLE_CHECKS = ["balanced", "lines", "accounts", "dates", "duplicates", "drafts", "counter", "waiting", "reversed", "changed", "cancelled"] as const;
@@ -214,11 +215,20 @@ async function fixOne(conn: PoolConnection, businessId: number, userId: number, 
  * Fixes every finding of one check for one company. The owner rule is checked by the caller (server action).
  * Returns what happened; never throws for a single finding (it is counted), only when the books cannot be read.
  */
-export async function fixCheck(pool: Pool, actor: { id: number; legal_business_id: number }, checkKey: string, today: string): Promise<FixSummary> {
+/**
+ * `reviewed`: the stamp of the findings the owner saw on the screen (findingsStamp). Change (16 Dec 2026, tracker
+ * 1.61 review D16d), Ravi Shanker Vidapalapati: when given and the findings now differ, nothing is put right and
+ * `changed` says how many there are now. Before: the whole check was read again and everything in it put right,
+ * including findings that appeared after the screen was opened.
+ */
+export async function fixCheck(pool: Pool, actor: { id: number; legal_business_id: number }, checkKey: string, today: string, reviewed?: string): Promise<FixSummary> {
   const summary: FixSummary = { fixed: 0, already: 0, closed: [], failed: [] };
   if (!(FIXABLE_CHECKS as readonly string[]).includes(checkKey)) { summary.failed.push("This check has no automatic fix."); return summary; }
   const report = await getBooksIntegrity(pool, actor.legal_business_id, today);
   const check = report.checks.find((c) => c.key === checkKey);
+  if (reviewed !== undefined && findingsStamp(check?.findings ?? []) !== reviewed) {
+    return { ...summary, changed: (check?.findings ?? []).filter((f) => f.fix).length };
+  }
   if (!check || check.ok) return summary;
   return fixFindings(pool, actor, check, check.findings);
 }

@@ -22,6 +22,10 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql
 import { claimRequiredOperation, formKey, recordOperation, ReferenceRequired, REOPEN_FORM, uuidFromKey } from "@/lib/operation-keys";
 import { isMissingTable } from "@/lib/db-errors";
 import { nextAfter, type TransferLine } from "@/lib/pay-person";
+import { verifyFundingPayment, verifySupplierBatch, type Verified } from "@/lib/payment-verify";
+import { db } from "@/lib/db";
+import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
+import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
 
 type Row = RowDataPacket & Record<string, unknown>;
 type User = { id: number; legal_business_id: number };
@@ -31,7 +35,7 @@ export type TransferStart = {
 };
 export type PartRow = {
   partNo: number; kind: "SUPPLIER" | "CAPITAL" | "PROFIT"; supplierId: number | null; divisionId: number | null; agreementId: number | null;
-  treatment: string | null; amountPaise: bigint; status: "PENDING" | "SAVED" | "FAILED" | "CANCELLED"; recordNo: string | null; lastError: string | null; attempts: number;
+  treatment: string | null; amountPaise: bigint; status: "PENDING" | "MAKING" | "SAVED" | "FAILED" | "CANCELLED" | "NEEDS_CHECK"; recordNo: string | null; lastError: string | null; attempts: number;
 };
 export type TransferState = { id: number; transferNo: string; partyId: number; status: "STARTED" | "PARTLY_SAVED" | "SAVED" | "CLOSED"; totalPaise: bigint; parts: PartRow[] };
 /** What a part maker reports: made (or found already made, `no` = what it is), or not made with the reason. */
@@ -135,44 +139,144 @@ export async function runTransfer(pool: Pool, user: User, formToken: unknown, st
   return finishTransfer(pool, user, transferId, deps);
 }
 
-/** Makes every part of a saved transfer that is not SAVED yet, then sets the transfer's status. Safe to repeat. */
+/**
+ * Makes every part of a saved transfer that is still to be made, then sets the transfer's status. Safe to repeat.
+ * Change (16 Dec 2026, tracker 1.61 review D16d), Ravi Shanker Vidapalapati:
+ *  - a part is first CLAIMED under the transfer's row lock (status MAKING, making_since now), only if the transfer is
+ *    not CLOSED and the part is PENDING, FAILED or MAKING (a try that stopped, or another Finish at this moment:
+ *    making it again is safe because the part's reference finds the payment already made). Close takes the same lock
+ *    and refuses while a part has been MAKING for less than STALE_MINUTES, so Finish and Close cannot contradict;
+ *  - before a part is made, every check of the start is repeated (their account, the supplier's link to them, the
+ *    agreement is theirs, the account money leaves from) against the records as they are now;
+ *  - a payment reported made (new or found by its reference) is read back and compared (payment-verify.ts); any
+ *    difference puts the part under NEEDS_CHECK with the reason, and it is never made again automatically;
+ *  - the history is written only when the part's status really changed (before: also when the update changed nothing).
+ */
+export const STALE_MINUTES = 5;
 export async function finishTransfer(pool: Pool, user: User, transferId: number, deps: PartDeps): Promise<TransferOutcome> {
   const businessId = user.legal_business_id;
-  const t = await readTransfer(pool, businessId, { id: transferId });
-  if (!t) return { outcome: "refused", message: "That transfer was not found." };
-  if (t.status === "CLOSED") return { outcome: "refused", message: `Transfer ${t.transferNo} was closed; its missing parts are not made.`, transfer: t };
-  for (const p of t.parts) {
-    if (p.status === "SAVED" || p.status === "CANCELLED") continue;
+  const t0 = await readTransfer(pool, businessId, { id: transferId });
+  if (!t0) return { outcome: "refused", message: "That transfer was not found." };
+  if (t0.status === "CLOSED") return { outcome: "refused", message: `Transfer ${t0.transferNo} was closed; its missing parts are not made.`, transfer: t0 };
+  for (const part of t0.parts) {
+    if (!["PENDING", "FAILED", "MAKING"].includes(part.status)) continue;
+    // 1. Claim the part under the lock (or skip: closed, made or being made by someone else just now).
+    const claimed = await claimPart(pool, businessId, transferId, part.partNo);
+    if (!claimed) continue;
+    const t = claimed.transfer;
+    const p = claimed.part;
     await deps.hook?.("before-part", p.partNo);
-    const opKey = partKey(businessId, t.head.opKey, p.partNo);
+    // 2. The start's checks, again, on the records as they are now.
+    const linkProblem = await checkLinks(pool, businessId, t.partyId, t.head, p);
     let r: PartResult;
-    try {
-      r = p.kind === "SUPPLIER" ? await deps.supplier(user, p, t.head, opKey) : await deps.investor(user, p, t.head, opKey);
-    } catch (e) {
-      r = { ok: false, reason: e instanceof Error ? e.message.slice(0, 300) : "could not be saved" };
+    if (linkProblem) r = { ok: false, reason: linkProblem };
+    else {
+      try {
+        r = p.kind === "SUPPLIER" ? await deps.supplier(user, p, t.head, partKey(businessId, t.head.opKey, p.partNo)) : await deps.investor(user, p, t.head, partKey(businessId, t.head.opKey, p.partNo));
+      } catch (e) {
+        r = { ok: false, reason: e instanceof Error ? e.message.slice(0, 300) : "could not be saved" };
+      }
     }
     await deps.hook?.("after-part-made", p.partNo);
-    // The part's state is written only if it is still the one read (a second press at the same moment is told apart).
-    await pool.execute(
-      `UPDATE acct_payment_transfer_parts SET status = ?, record_type = ?, record_no = ?, last_error = ?, attempts = attempts + 1
-        WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status IN ('PENDING', 'FAILED')`,
-      [r.ok ? "SAVED" : "FAILED", r.ok ? r.type : null, r.ok ? r.no : null, r.ok ? null : r.reason, businessId, transferId, p.partNo]);
-    await history(pool, businessId, user.id, r.ok ? "PAYMENT_TRANSFER_PART_SAVED" : "PAYMENT_TRANSFER_PART_FAILED", transferId,
-      { transferNo: t.transferNo, part: p.partNo, kind: p.kind, amount: rupees(p.amountPaise), ...(r.ok ? { record: r.no } : { reason: r.reason }), attempt: p.attempts + 1 });
+    // 3. A payment reported made is read back and compared before it counts as saved.
+    let status: "SAVED" | "FAILED" | "NEEDS_CHECK" = r.ok ? "SAVED" : "FAILED";
+    let reason = r.ok ? null : r.reason;
+    if (r.ok) {
+      const v = await verifyPart(pool, businessId, t, p, r.no);
+      if (!v.ok) { status = "NEEDS_CHECK"; reason = v.reason; }
+    }
+    // 4. Mark it, only if it is still this try's MAKING; history only when it changed.
+    const [u] = await pool.execute<ResultSetHeader>(
+      `UPDATE acct_payment_transfer_parts SET status = ?, record_type = ?, record_no = ?, last_error = ?, making_since = NULL
+        WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status = 'MAKING'`,
+      [status, r.ok ? r.type : null, r.ok ? r.no : null, reason, businessId, transferId, p.partNo]);
+    if (u.affectedRows === 1) {
+      await history(pool, businessId, user.id, status === "SAVED" ? "PAYMENT_TRANSFER_PART_SAVED" : status === "NEEDS_CHECK" ? "PAYMENT_TRANSFER_PART_NEEDS_CHECK" : "PAYMENT_TRANSFER_PART_FAILED", transferId,
+        { transferNo: t.transferNo, part: p.partNo, kind: p.kind, amount: rupees(p.amountPaise), ...(r.ok ? { record: r.no } : {}), ...(reason ? { reason } : {}), attempt: p.attempts });
+    }
     await deps.hook?.("after-part-marked", p.partNo);
   }
-  const after = (await readTransfer(pool, businessId, { id: transferId }))!;
-  const all = after.parts.every((p) => p.status === "SAVED");
-  await pool.execute(`UPDATE acct_payment_transfers SET status = ?, attempts = attempts + 1 WHERE legal_business_id = ? AND id = ?`, [all ? "SAVED" : "PARTLY_SAVED", businessId, transferId]);
-  after.status = all ? "SAVED" : "PARTLY_SAVED";
+  return settle(pool, businessId, transferId);
+}
+
+/** Sets the transfer's status from its parts (under its lock) and words the result. */
+async function settle(pool: Pool, businessId: number, transferId: number): Promise<TransferOutcome> {
+  const conn = await pool.getConnection();
+  let after: TransferState & { head: TransferHead };
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, transferId]);
+    after = (await readTransfer(conn, businessId, { id: transferId }))!;
+    if (after.status !== "CLOSED") {
+      const all = after.parts.every((p) => p.status === "SAVED");
+      await conn.execute(`UPDATE acct_payment_transfers SET status = ?, attempts = attempts + 1 WHERE legal_business_id = ? AND id = ?`, [all ? "SAVED" : "PARTLY_SAVED", businessId, transferId]);
+      after.status = all ? "SAVED" : "PARTLY_SAVED";
+    }
+    await conn.commit();
+  } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
   const words = (p: PartRow) => `${p.kind === "SUPPLIER" ? "supplier bills" : p.kind === "CAPITAL" ? "capital back" : "profit"} ${rupees(p.amountPaise)}`;
-  const saved = after.parts.filter((p) => p.status === "SAVED"), notSaved = after.parts.filter((p) => p.status !== "SAVED");
+  const saved = after.parts.filter((p) => p.status === "SAVED");
+  const held = after.parts.filter((p) => p.status === "NEEDS_CHECK");
+  const notSaved = after.parts.filter((p) => !["SAVED", "NEEDS_CHECK", "CANCELLED"].includes(p.status));
+  const done = after.status === "SAVED";
   return {
-    outcome: all ? "done" : "partly", transfer: after,
-    message: all
+    outcome: done ? "done" : "partly", transfer: after,
+    message: done
       ? `Transfer ${after.transferNo} saved as drafts: ${saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ")}. Confirm each against the bank statement.`
-      : `Transfer ${after.transferNo}: saved ${saved.length ? saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ") : "nothing yet"}. NOT saved: ${notSaved.map((p) => `${words(p)}: ${p.lastError ?? "not tried"}`).join("; ")}. Fix the reason, then press "Finish this transfer": only the missing parts are made.`,
+      : `Transfer ${after.transferNo}: saved ${saved.length ? saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ") : "nothing yet"}.` +
+        (held.length ? ` NEEDS CHECKING (not made again): ${held.map((p) => `${words(p)}: ${p.lastError}`).join("; ")}.` : "") +
+        (notSaved.length ? ` NOT saved: ${notSaved.map((p) => `${words(p)}: ${p.status === "MAKING" ? "being made by another try at this moment (look again shortly)" : p.lastError ?? "not tried"}`).join("; ")}. Fix the reason, then press "Finish this transfer": only the missing parts are made.` : ""),
   };
+}
+
+/** Claims one part for making, under the transfer's lock. null: not to be made now (closed, saved, held, being made). */
+async function claimPart(pool: Pool, businessId: number, transferId: number, partNo: number): Promise<{ transfer: TransferState & { head: TransferHead }; part: PartRow } | null> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, transferId]);
+    const t = await readTransfer(conn, businessId, { id: transferId });
+    const [row] = await conn.execute<Row[]>(
+      `SELECT status FROM acct_payment_transfer_parts WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? FOR UPDATE`, [businessId, transferId, partNo]);
+    const st = String(row[0]?.status ?? "");
+    // MAKING is taken again too (a try that stopped, or another Finish now): safe, because the part's own reference
+    // makes a second making find the first payment instead of making another. Only Close waits for MAKING.
+    const ok = t && t.status !== "CLOSED" && (st === "PENDING" || st === "FAILED" || st === "MAKING");
+    if (!ok) { await conn.rollback(); return null; }
+    await conn.execute(
+      `UPDATE acct_payment_transfer_parts SET status = 'MAKING', making_since = NOW(), attempts = attempts + 1
+        WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`, [businessId, transferId, partNo]);
+    await conn.commit();
+    const part = t!.parts.find((x) => x.partNo === partNo)!;
+    return { transfer: t!, part: { ...part, status: "MAKING", attempts: part.attempts + 1 } };
+  } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+}
+
+/**
+ * The start's checks, on the records as they are now (review D16d): the account money leaves from is the company's,
+ * active and checked; their account is theirs and active; a supplier part's supplier is linked to them; an investor
+ * part's agreement is theirs. null when all hold, otherwise the reason (the part is not made).
+ */
+export async function checkLinks(q: Pick<PoolConnection, "execute">, businessId: number, partyId: number, h: TransferHead, p: PartRow): Promise<string | null> {
+  const [src] = await q.execute<Row[]>(`SELECT id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED'`, [businessId, h.bankId]);
+  if (src.length !== 1) return "the account the money left from is not an active, checked company account";
+  const [to] = await q.execute<Row[]>(`SELECT id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND ownership_type = 'INVESTOR' AND funding_party_id = ? AND status = 'ACTIVE'`, [businessId, h.paidTo, partyId]);
+  if (to.length !== 1) return "the 'paid to' account is no longer one of this person's active accounts";
+  if (p.kind === "SUPPLIER") {
+    const [sp] = await q.execute<Row[]>(`SELECT id FROM acct_suppliers WHERE legal_business_id = ? AND id = ? AND funding_party_id = ?`, [businessId, p.supplierId ?? 0, partyId]);
+    if (sp.length !== 1) return "the supplier is no longer linked to this person";
+  } else {
+    const [ag] = await q.execute<Row[]>(`SELECT id FROM acct_funding_agreements WHERE legal_business_id = ? AND id = ? AND party_id = ?`, [businessId, p.agreementId ?? 0, partyId]);
+    if (ag.length !== 1) return "the agreement is not this person's";
+  }
+  return null;
+}
+
+/** Reads the payment a part made and compares it with the part (payment-verify.ts). */
+async function verifyPart(q: Pick<PoolConnection, "execute">, businessId: number, t: TransferState & { head: TransferHead }, p: PartRow, no: string): Promise<Verified> {
+  return p.kind === "SUPPLIER"
+    ? verifySupplierBatch(q, businessId, no, { supplierId: p.supplierId ?? 0, divisionId: p.divisionId, amountPaise: p.amountPaise, bankId: t.head.bankId, paidTo: t.head.paidTo, transferNo: t.transferNo })
+    : verifyFundingPayment(q, businessId, no, { agreementId: p.agreementId ?? 0, kind: p.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", amountPaise: p.amountPaise, bankId: t.head.bankId, paidTo: t.head.paidTo, transferNo: t.transferNo });
 }
 
 /** Transfers of a person that are not fully saved, for the "Finish this transfer" list. Missing table: none. */
@@ -188,24 +292,43 @@ export async function unfinishedTransfers(pool: Pool, businessId: number, partyI
 
 /**
  * Author: Ravi Shanker Vidapalapati
- * Created (16 Dec 2026, tracker 1.61 review D16c): the owner closes a transfer whose missing parts should not be
- * made (for example the amount was wrong). Under the company lock: parts not saved become CANCELLED, the saved ones
- * stay as they are, the transfer is CLOSED, and the history says who and why. A part being made at that moment is
- * marked only if still PENDING or FAILED, so a part made just before stays SAVED.
+ * Created (16 Dec 2026, tracker 1.61 review D16c): the owner closes a transfer whose missing parts should not be made.
+ * Change (16 Dec 2026, review D16d): Close and Finish take the same lock. A part being made right now (MAKING, less
+ * than STALE_MINUTES) makes Close refuse ("try again in a minute"). For every other part not saved, the part's
+ * reference is looked up first: a payment already made for it is read back and compared, and the part becomes SAVED
+ * (it matches) or NEEDS_CHECK (it does not), never CANCELLED; only a part with nothing made becomes CANCELLED.
+ * Before: a part being made at that moment could be marked CANCELLED while its payment was saved.
  */
 export async function closeTransfer(pool: Pool, user: User, transferId: number, reason: string): Promise<TransferOutcome> {
   const businessId = user.legal_business_id;
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    await conn.execute(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, transferId]);
     const t = await readTransfer(conn, businessId, { id: transferId });
     if (!t || t.status === "SAVED" || t.status === "CLOSED") { await conn.rollback(); return { outcome: "refused", message: !t ? "That transfer was not found." : `Transfer ${t.transferNo} is already ${t.status === "SAVED" ? "fully saved" : "closed"}.` }; }
-    const [u] = await conn.execute<ResultSetHeader>(`UPDATE acct_payment_transfer_parts SET status = 'CANCELLED' WHERE legal_business_id = ? AND transfer_id = ? AND status IN ('PENDING', 'FAILED')`, [businessId, transferId]);
+    const [busy] = await conn.execute<Row[]>(
+      `SELECT part_no FROM acct_payment_transfer_parts WHERE legal_business_id = ? AND transfer_id = ? AND status = 'MAKING' AND making_since > NOW() - INTERVAL ? MINUTE FOR UPDATE`,
+      [businessId, transferId, STALE_MINUTES]);
+    if (busy.length > 0) { await conn.rollback(); return { outcome: "refused", message: `Part ${busy.map((b) => b.part_no).join(", ")} of transfer ${t.transferNo} is being made right now. Try again in a minute.`, transfer: t }; }
+    let cancelled = 0, savedNow = 0, held = 0;
+    for (const p of t.parts) {
+      if (!["PENDING", "FAILED", "MAKING"].includes(p.status)) continue;
+      const [k] = await conn.execute<Row[]>(`SELECT record_no FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ? LOCK IN SHARE MODE`, [businessId, partKey(businessId, t.head.opKey, p.partNo)]);
+      if (k[0]?.record_no) {
+        const v = await verifyPart(conn, businessId, t, p, String(k[0].record_no));
+        await conn.execute(`UPDATE acct_payment_transfer_parts SET status = ?, record_no = ?, last_error = ?, making_since = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`,
+          [v.ok ? "SAVED" : "NEEDS_CHECK", String(k[0].record_no), v.ok ? null : v.reason, businessId, transferId, p.partNo]);
+        if (v.ok) savedNow += 1; else held += 1;
+      } else {
+        await conn.execute(`UPDATE acct_payment_transfer_parts SET status = 'CANCELLED', making_since = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`, [businessId, transferId, p.partNo]);
+        cancelled += 1;
+      }
+    }
     await conn.execute(`UPDATE acct_payment_transfers SET status = 'CLOSED' WHERE legal_business_id = ? AND id = ?`, [businessId, transferId]);
-    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSED", transferId, { transferNo: t.transferNo, partsCancelled: u.affectedRows, reason: reason.slice(0, 300) });
+    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSED", transferId, { transferNo: t.transferNo, partsCancelled: cancelled, foundMadeAndSaved: savedNow, foundMadeNeedsCheck: held, reason: reason.slice(0, 300) });
     await conn.commit();
-    return { outcome: "done", message: `Transfer ${t.transferNo} closed: ${u.affectedRows} missing part(s) will not be made; the saved parts are kept.`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
+    return { outcome: "done", message: `Transfer ${t.transferNo} closed: ${cancelled} missing part(s) will not be made; the saved parts are kept.${savedNow ? ` ${savedNow} part(s) had in fact been made and are kept as saved.` : ""}${held ? ` ${held} part(s) had been made but differ: under "needs checking".` : ""}`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
@@ -213,3 +336,50 @@ export async function closeTransfer(pool: Pool, user: User, transferId: number, 
     conn.release();
   }
 }
+
+const rupeesPart = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
+
+/**
+ * The real part makers: the supplier payment and investor payment saves, each with the part's own reference.
+ * Moved here from pay-person-actions.ts (16 Dec 2026, review D16d) so the tests run the real routines. The transfer
+ * number is written on a supplier batch only where it has none or the same one (before: written over any).
+ */
+export const realParts: PartDeps = {
+  async supplier(user, p, t, opKey) {
+    const f = new FormData();
+    f.set("supplier_id", String(p.supplierId));
+    f.set("payment_date", t.date);
+    f.set("amount", rupeesPart(p.amountPaise));
+    f.set("payment_method", t.method);
+    f.set("payment_source", "BUSINESS_BANK");
+    f.set("source_bank_account_id", String(t.bankId));
+    f.set("payment_reference", t.reference);
+    f.set("remarks", `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`);
+    f.set("op_key", opKey);
+    let url = "";
+    try {
+      await paySupplierCore(user, f, { activeDivisionId: p.divisionId ?? 0 });
+    } catch (e) {
+      if (!(e instanceof SupplierPayOutcome)) throw e;
+      url = e.url;
+    }
+    const batch = /\/accounting\/pay-supplier\/([^/?]+)\?result=created/.exec(url)?.[1];
+    if (!batch) return { ok: false, reason: /result=([a-z-]+)/.exec(url)?.[1] ?? "not saved" };
+    // Also when found already made: the transfer number and their account are written again (same values).
+    await db.execute(
+      `UPDATE acct_purchase_payments SET transfer_no = ?, paid_to_bank_account_id = ?
+        WHERE legal_business_id = ? AND batch_no = ? AND (transfer_no IS NULL OR transfer_no = ?)`,
+      [t.transferNo, t.paidTo, user.legal_business_id, decodeURIComponent(batch), t.transferNo]);
+    return { ok: true, no: decodeURIComponent(batch), type: "SUPPLIER_PAYMENT_BATCH" };
+  },
+  async investor(user, p, t, opKey) {
+    const r = await createInvestorPaymentCore(user, {
+      agreementId: p.agreementId ?? 0, kind: p.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", treatment: p.treatment ?? "PROFIT_SHARE",
+      date: t.date, amount: p.amountPaise, method: t.method, account: `BANK:${t.bankId}`, reference: t.reference,
+      remarks: `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`, paidToBankAccountId: t.paidTo, transferNo: t.transferNo, opKey,
+    });
+    // A payment found that differs ("pay-needs-check") is handed back with its number: finishTransfer reads it back
+    // and holds the part under NEEDS_CHECK (never made again).
+    return r.no ? { ok: true, no: r.no, type: "FUNDING_TRANSACTION" } : { ok: false, reason: r.outcome };
+  },
+};

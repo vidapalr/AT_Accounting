@@ -93,11 +93,21 @@ export function compareStockToBooks(moves: StockMove[], books: BookLine[]): Stoc
   differences.sort((a, b) => a.kind.localeCompare(b.kind) || a.id - b.id);
 
   const divisionDiffers: StockTieOut["divisionDiffers"] = [];
+  /*
+   * Change (16 Dec 2026, review D16d): also when the amounts differ. Before: only records whose totals agreed were
+   * compared by division, so a record with BOTH a wrong amount and a wrong division showed only the amount. Now: same
+   * total -> the split must be the same; different total -> the divisions used must be the same (the amount itself
+   * is reported under "value"). Both problems are reported, each in its own check.
+   */
   for (const key of stock.keys()) {
-    if (!booked.has(key) || stock.get(key) !== booked.get(key)) continue;
+    if (!booked.has(key)) continue;
     const sd = [...(stockDiv.get(key) ?? new Map<number, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => a[0] - b[0]);
     const bd = [...(booksDiv.get(key) ?? new Map<number | null, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => (a[0] ?? -1) - (b[0] ?? -1));
-    if (JSON.stringify(sd.map(([d, v]) => [d, String(v)])) !== JSON.stringify(bd.map(([d, v]) => [d, String(v)]))) {
+    const sameTotal = stock.get(key) === booked.get(key);
+    const differs = sameTotal
+      ? JSON.stringify(sd.map(([d, v]) => [d, String(v)])) !== JSON.stringify(bd.map(([d, v]) => [d, String(v)]))
+      : JSON.stringify(sd.map(([d]) => d)) !== JSON.stringify(bd.map(([d]) => d));
+    if (differs) {
       const [kind, id] = key.split("#");
       divisionDiffers.push({ kind, id: Number(id), stock: sd, books: bd });
     }

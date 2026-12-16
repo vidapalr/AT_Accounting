@@ -150,8 +150,9 @@ export async function uploadChallanReceiptAction(form: FormData): Promise<void> 
   const challanId = Number(text(form, "challan_id"));
   const file = form.get("receipt");
   if (!Number.isSafeInteger(challanId) || challanId <= 0) go(CHALLANS, { ...back, error: "That tax payment was not found." });
-  if (!(file instanceof File) || file.size === 0) go(CHALLANS, { ...back, error: "Choose the receipt file." });
-  const r = await attachReceiptCore(db, user, { challanId, bytes: Buffer.from(await (file as File).arrayBuffer()), replace: text(form, "replace") === "1" });
+  // Review D16d (16 Dec 2026): an empty or missing file also goes through attachReceiptCore, so it is in the history.
+  const bytes = file instanceof File ? Buffer.from(await file.arrayBuffer()) : Buffer.alloc(0);
+  const r = await attachReceiptCore(db, user, { challanId, bytes, replace: text(form, "replace") === "1" });
   refreshScreens(BASE);
   if (r.outcome === "refused") go(CHALLANS, { ...back, error: r.message });
   if (r.outcome === "has-one") go(CHALLANS, { ...back, saved: "That payment already has a receipt. Use \"Replace\" to change it." });

@@ -5,6 +5,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { nextCode } from "@/lib/codes";
 import { claimRequiredOperation, recordOperation, ReferenceRequired } from "@/lib/operation-keys";
+import { verifyFundingPayment } from "@/lib/payment-verify";
 
 export type InvestorPaymentInput = {
   agreementId: number;
@@ -37,7 +38,7 @@ export type InvestorPaymentInput = {
 export async function createInvestorPaymentCore(
   user: { id: number; legal_business_id: number },
   i: InvestorPaymentInput
-): Promise<{ outcome: string; no: string | null }> {
+): Promise<{ outcome: string; no: string | null; reason?: string }> {
   const businessId = user.legal_business_id;
   const { agreementId, kind, treatment, date, amount, method, account, reference, remarks } = i;
   const bank = /^BANK:([1-9]\d*)$/.exec(account);
@@ -60,7 +61,19 @@ export async function createInvestorPaymentCore(
     await conn.beginTransaction();
     if (i.opKey !== undefined) {
       const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
-      if (used) { await conn.rollback(); return { outcome: "pay-created", no: used.recordNo }; } // saved by an earlier try
+      if (used) {
+        /*
+         * Change (16 Dec 2026, tracker 1.61 review D16d), Ravi Shanker Vidapalapati: a payment found by its reference
+         * is read back and compared (payment-verify.ts) before it is reported. Before: the reference alone was taken
+         * as proof. Now: different agreement, type, amount, account, their account, transfer, or void ->
+         * "pay-needs-check" with the reason; nothing is made again.
+         */
+        const v = used.recordNo
+          ? await verifyFundingPayment(conn, businessId, used.recordNo, { agreementId, kind: kind as "PRINCIPAL_REPAID" | "RETURN_PAID", amountPaise: amount, bankId: bank ? Number(bank[1]) : null, cashId: cash ? Number(cash[1]) : null, paidTo: i.paidToBankAccountId, transferNo: i.transferNo })
+          : { ok: false as const, reason: "the earlier try left no payment number" };
+        await conn.rollback();
+        return v.ok ? { outcome: "pay-created", no: used.recordNo } : { outcome: "pay-needs-check", no: used.recordNo, reason: v.reason };
+      }
     }
     const [ag] = await conn.execute<RowDataPacket[]>(
       `SELECT a.id, a.status FROM acct_funding_agreements a WHERE a.id = ? AND a.legal_business_id = ? FOR UPDATE`, [agreementId, businessId]);

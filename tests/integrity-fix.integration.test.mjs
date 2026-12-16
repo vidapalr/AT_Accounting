@@ -207,9 +207,9 @@ test("D16b: one correction path: the older button runs the shared routine and is
   const { readFileSync } = require("node:fs");
   const lib = readFileSync(new URL("../src/lib/posting-retry-actions.ts", import.meta.url), "utf8");
   const action = lib.slice(lib.indexOf("export async function reverseStaleEntriesAction"));
-  assert.match(action, /fixCheck\(db, user, "changed", today\)/);
-  assert.match(action, /fixCheck\(db, user, "cancelled", today\)/);
-  assert.doesNotMatch(lib, /autoReverseForEdit|getSyncStatus/, "no second implementation left");
+  // Review D16d: an old page's button carries no reviewed findings, so it changes nothing and asks to reopen Health.
+  assert.match(action, /redirect\("\/accounting\/health\?changed=reopen#integrity"\)/);
+  assert.doesNotMatch(lib, /autoReverseForEdit|getSyncStatus|fixCheck/, "no second implementation left");
   const page = readFileSync(new URL("../src/app/(workspace)/accounting/health/page.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /reverseStaleEntriesAction/);
   assert.match(page, /href="#integrity"/);
@@ -287,4 +287,30 @@ test("D16c: a changed record edited again between the check and the press is not
   assert.deepEqual((await live(id)).map((x) => x.amount), ["800.00"], "untouched");
   assert.ok((await fixCheck(pool, owner, "changed", today)).fixed >= 1, "a fresh check puts it right");
   assert.deepEqual((await live(id)).map((x) => x.amount), ["820.00"]);
+});
+
+// ---- Review D16d (16 Dec 2026), Author: Ravi Shanker Vidapalapati: only what the owner reviewed is put right ----
+test("D16d: a finding that appears after the screen was opened is never put right unseen; the new list must be confirmed", { skip: !enabled }, async () => {
+  const { findingsStamp } = await import("../src/lib/ledger/integrity-rules.ts");
+  const a = await ownerMoney("130.00"); await postNow();
+  await pool.query("UPDATE acct_owner_money SET amount = '131.00' WHERE id = ?", [a]);
+  // The owner opens Health: one changed record.
+  const seen = ok(await getBooksIntegrity(pool, C, today), "changed");
+  const stamp = findingsStamp(seen.findings);
+  // While the screen is open, another record changes.
+  const b = await ownerMoney("140.00"); await postNow();
+  await pool.query("UPDATE acct_owner_money SET amount = '141.00' WHERE id = ?", [b]);
+  const s = await fixCheck(pool, owner, "changed", today, stamp);
+  assert.ok(s.changed >= 2, JSON.stringify(s)); assert.equal(s.fixed, 0);
+  assert.deepEqual((await live(a)).map((x) => x.amount), ["130.00"], "the reviewed one is not changed either");
+  assert.deepEqual((await live(b)).map((x) => x.amount), ["140.00"], "the unseen one is not changed");
+  // The owner looks again and confirms the new list: both are put right.
+  const again = ok(await getBooksIntegrity(pool, C, today), "changed");
+  const s2 = await fixCheck(pool, owner, "changed", today, findingsStamp(again.findings));
+  assert.ok(s2.fixed >= 2);
+  assert.deepEqual((await live(a)).map((x) => x.amount), ["131.00"]); assert.deepEqual((await live(b)).map((x) => x.amount), ["141.00"]);
+  // The screen action requires the stamp and the page sends it.
+  const { readFileSync } = require("node:fs");
+  assert.match(readFileSync(new URL("../src/lib/integrity-fix-actions.ts", import.meta.url), "utf8"), /if \(!reviewed\) redirect/);
+  assert.match(readFileSync(new URL("../src/app/(workspace)/accounting/health/page.tsx", import.meta.url), "utf8"), /name="stamp" value=\{findingsStamp\(c\.findings\)\}/);
 });

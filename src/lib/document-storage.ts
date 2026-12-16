@@ -2,7 +2,7 @@
 import { PRIVATE_ROOT as PRIVATE_BASE } from "@/lib/private-root";
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
   readFile,
@@ -59,10 +59,20 @@ export function newDocumentKey(mimeType: AllowedDocumentType): string {
   return `${randomUUID()}.${mimeType === "application/pdf" ? "pdf" : mimeType === "image/jpeg" ? "jpg" : "png"}`;
 }
 
-/** Whether a stored document exists (a key that is not one of ours: false). */
-export async function privateDocumentExists(storageKey: string): Promise<boolean> {
-  if (!/^[0-9a-f-]{36}\.(pdf|jpg|png)$/.test(storageKey)) return false;
-  try { await readFile(path.join(STORAGE_DIR, storageKey)); return true; } catch { return false; }
+/**
+ * Change (16 Dec 2026, tracker 1.61 review D16d), Author: Ravi Shanker Vidapalapati: checks a stored document against
+ * its saved size and SHA-256 fingerprint. "ok": the whole file is there; "missing": no such file; "different": a file
+ * is there but cut off or changed; "unknown": the storage could not be read just now (never taken as "missing").
+ * Before: a file of that name counted as there, even a cut-off one, and any read error counted as missing.
+ */
+export async function checkPrivateDocument(storageKey: string, size: number, sha256: string | null): Promise<"ok" | "missing" | "different" | "unknown"> {
+  if (!/^[0-9a-f-]{36}\.(pdf|jpg|png)$/.test(storageKey)) return "missing";
+  let buf: Buffer;
+  try { buf = await readFile(path.join(STORAGE_DIR, storageKey)); }
+  catch (e) { return (e as { code?: string }).code === "ENOENT" ? "missing" : "unknown"; }
+  if (buf.length !== size) return "different";
+  if (sha256 && createHash("sha256").update(buf).digest("hex") !== sha256) return "different";
+  return "ok";
 }
 
 export async function savePrivateDocument(

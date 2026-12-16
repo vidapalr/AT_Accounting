@@ -21,7 +21,8 @@ import "server-only";
 import type { Pool, PoolConnection, RowDataPacket, ResultSetHeader } from "mysql2/promise";
 
 import { claimRequiredOperation, formKey, recordOperation, ReferenceRequired, REOPEN_FORM } from "@/lib/operation-keys";
-import { detectDocumentType, deletePrivateDocument, MAX_DOCUMENT_SIZE, newDocumentKey, privateDocumentExists, savePrivateDocument, type AllowedDocumentType } from "@/lib/document-storage";
+import { checkPrivateDocument, detectDocumentType, deletePrivateDocument, MAX_DOCUMENT_SIZE, newDocumentKey, savePrivateDocument, type AllowedDocumentType } from "@/lib/document-storage";
+import { createHash } from "node:crypto";
 import { isMissingColumn } from "@/lib/db-errors";
 import { parsePaidFrom, isBusinessMoney, type PaidFrom } from "@/lib/tax/paid-from";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
@@ -158,10 +159,12 @@ export async function saveChallanCore(pool: Pool, user: { id: number; legal_busi
  * `store` is the file storage (passed in so the tests can make it fail); `hook` lets the tests interrupt a step.
  */
 export type ReceiptResult = { outcome: "added" | "replaced"; documentId: number } | { outcome: "has-one" } | { outcome: "refused"; message: string };
-export type ReceiptStore = { save: (b: Buffer, m: AllowedDocumentType, key: string) => Promise<string>; exists: (key: string) => Promise<boolean>; remove: (key: string) => Promise<void> };
+/** check: "ok" (whole file there), "missing", "different" (cut off or changed), "unknown" (storage not readable now). */
+export type FileState = "ok" | "missing" | "different" | "unknown";
+export type ReceiptStore = { save: (b: Buffer, m: AllowedDocumentType, key: string) => Promise<string>; check: (key: string, size: number, sha256: string) => Promise<FileState>; remove: (key: string) => Promise<void> };
 export const realReceiptStore: ReceiptStore = {
   save: (b, m, key) => savePrivateDocument(b, m, key),
-  exists: (key) => privateDocumentExists(key),
+  check: (key, size, sha) => checkPrivateDocument(key, size, sha),
   remove: (key) => deletePrivateDocument(key),
 };
 type ReceiptHook = (step: "after-a" | "before-c-commit" | "after-c-commit") => void | Promise<void>;
@@ -187,7 +190,7 @@ export async function attachReceiptCore(
   hook?: ReceiptHook,
 ): Promise<ReceiptResult> {
   const st: ReceiptStore = typeof store === "function"
-    ? { save: (b, m) => store(b, m), exists: async () => true, remove: async () => undefined } // older test form: save only
+    ? { save: (b, m) => store(b, m), check: async () => "ok" as const, remove: async () => undefined } // older test form: save only
     : store;
   const businessId = user.legal_business_id;
   const refuse = async (message: string, reason: string, extra: Record<string, unknown> = {}): Promise<ReceiptResult> => {
@@ -202,6 +205,7 @@ export async function attachReceiptCore(
 
   // A: note the upload (UPLOADING) with its key, under the payment's row lock.
   const key = newDocumentKey(mime);
+  const sha = createHash("sha256").update(r.bytes).digest("hex"); // review D16d: the file's fingerprint, saved with its row
   let docId: number;
   {
     const conn = await pool.getConnection();
@@ -214,9 +218,9 @@ export async function attachReceiptCore(
       const [old] = await conn.execute<Row[]>(`SELECT id FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? AND status = 'ACTIVE'`, [businessId, r.challanId]);
       if (old.length > 0 && !r.replace) { await conn.rollback(); return { outcome: "has-one" }; }
       const [ins] = await conn.execute<ResultSetHeader>(
-        `INSERT INTO acct_tax_documents (legal_business_id, tax_year, doc_kind, title, storage_key, mime_type, file_size, challan_id, uploaded_by, status)
-         VALUES (?, ?, 'CHALLAN', ?, ?, ?, ?, ?, ?, 'UPLOADING')`,
-        [businessId, c[0].tax_year, `Challan ${c[0].d} Rs ${c[0].amt}`.slice(0, 150), key, mime, r.bytes.length, r.challanId, user.id]);
+        `INSERT INTO acct_tax_documents (legal_business_id, tax_year, doc_kind, title, storage_key, mime_type, file_size, challan_id, uploaded_by, status, file_sha256)
+         VALUES (?, ?, 'CHALLAN', ?, ?, ?, ?, ?, ?, 'UPLOADING', ?)`,
+        [businessId, c[0].tax_year, `Challan ${c[0].d} Rs ${c[0].amt}`.slice(0, 150), key, mime, r.bytes.length, r.challanId, user.id, sha]);
       docId = ins.insertId;
       await conn.execute(
         `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'TAX_RECEIPT_UPLOAD_STARTED', 'TAX_CHALLAN', ?, ?)`,
@@ -228,6 +232,7 @@ export async function attachReceiptCore(
       if ((e as { errno?: number }).errno === 1265 || /Data truncated for column 'status'/.test(String((e as Error).message))) {
         return refuse("Database file 139 has not been run yet, so a receipt cannot be added safely. Nothing was saved.", "needs-139");
       }
+      if (isMissingColumn(e)) return refuse("Database file 140 has not been run yet, so a receipt cannot be added safely. Nothing was saved.", "needs-140");
       // Nothing is stored yet, so nothing can be lost; the history says it failed.
       await receiptHistory(pool, businessId, user.id, r.challanId, "TAX_RECEIPT_UPLOAD_FAILED", { reason: "database (step A)", size: r.bytes.length }).catch(() => undefined);
       throw e;
@@ -240,6 +245,9 @@ export async function attachReceiptCore(
   // B: store the file under the noted key.
   try {
     await st.save(r.bytes, mime, key);
+    // Review D16d: the stored file must be whole (size and fingerprint) before it can become the receipt.
+    const stored = await st.check(key, r.bytes.length, sha);
+    if (stored !== "ok") throw new Error(`stored file is ${stored}`);
   } catch (e) {
     console.error("Tax receipt could not be stored:", e);
     // The row is certainly not ACTIVE: mark it FAILED, then remove any part of the file.
@@ -280,6 +288,19 @@ async function activateReceipt(pool: Pool, businessId: number, userId: number, c
       return { outcome: "refused", message: !c[0] ? "That tax payment was removed meanwhile; the receipt was not added." : "This upload was already finished or cleared." };
     }
     const [old] = await conn.execute<Row[]>(`SELECT id FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? AND status = 'ACTIVE' FOR UPDATE`, [businessId, challanId]);
+    /*
+     * Review D16d (16 Dec 2026): an older attempt never replaces a newer receipt. If the active receipt was started
+     * AFTER this one (higher number), this one is cleared, whatever it asked. Before: recovery could make an older,
+     * unfinished upload the receipt over a newer one that had succeeded.
+     */
+    if (old.some((o) => Number(o.id) > docId)) {
+      await conn.execute(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ?`, [businessId, docId]);
+      await conn.execute(
+        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'TAX_RECEIPT_UPLOAD_CLEARED', 'TAX_CHALLAN', ?, ?)`,
+        [businessId, userId, challanId, JSON.stringify({ documentId: docId, reason: "a newer receipt was added meanwhile", recovered })]);
+      await conn.commit();
+      return { outcome: "refused", message: "A newer receipt was added meanwhile; this older upload was not used." };
+    }
     if (old.length > 0 && !replace) {
       await conn.execute(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ?`, [businessId, docId]);
       await conn.commit();
@@ -318,7 +339,7 @@ export async function recoverReceiptUploads(pool: Pool, businessId: number, user
   let rows: Row[];
   try {
     [rows] = await pool.execute<Row[]>(
-      `SELECT d.id, d.challan_id, d.storage_key,
+      `SELECT d.id, d.challan_id, d.storage_key, d.file_size, d.file_sha256,
               (SELECT JSON_VALUE(a.details_json, '$.replace') FROM acct_audit_events a
                 WHERE a.legal_business_id = d.legal_business_id AND a.action = 'TAX_RECEIPT_UPLOAD_STARTED' AND a.subject_id = d.challan_id
                   AND JSON_VALUE(a.details_json, '$.documentId') = d.id ORDER BY a.id DESC LIMIT 1) AS want_replace
@@ -333,20 +354,34 @@ export async function recoverReceiptUploads(pool: Pool, businessId: number, user
   let finished = 0, cleared = 0;
   for (const r of rows) {
     const id = Number(r.id), challanId = Number(r.challan_id), key = String(r.storage_key);
-    if (await st.exists(key)) {
+    /*
+     * Review D16d (16 Dec 2026): the file must be whole (saved size and SHA-256 fingerprint) to be used. A storage that
+     * cannot be read now ("unknown") leaves the upload as it is for a later run: never taken as "missing". A cut-off
+     * or changed file ("different") or no file ("missing") clears the upload. Before: any file of that name counted,
+     * and a read error counted as missing.
+     */
+    const state = await st.check(key, Number(r.file_size), r.file_sha256 === null ? "" : String(r.file_sha256));
+    if (state === "unknown") continue;
+    if (state === "ok") {
       const done = await activateReceipt(pool, businessId, userId, challanId, id, ["1", "true"].includes(String(r.want_replace)), undefined, true); // JSON true reads back as "1" (MariaDB)
       if (done !== "unknown" && (done.outcome === "added" || done.outcome === "replaced")) { finished += 1; continue; }
-      if (done !== "unknown" && done.outcome === "refused") {
-        // The payment was removed, or the row is no longer UPLOADING: clear it only if it is still UPLOADING.
-        const [u] = await pool.execute<ResultSetHeader>(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ? AND status = 'UPLOADING'`, [businessId, id]);
-        if (u.affectedRows === 1) { await st.remove(key).catch(() => undefined); cleared += 1; }
+      if (done !== "unknown") {
+        // Not used (a newer receipt, the payment removed, or already handled): remove its file only if it is FAILED now.
+        const [f] = await pool.execute<Row[]>(`SELECT status FROM acct_tax_documents WHERE legal_business_id = ? AND id = ?`, [businessId, id]);
+        if (f[0]?.status === "UPLOADING") {
+          const [u] = await pool.execute<ResultSetHeader>(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ? AND status = 'UPLOADING'`, [businessId, id]);
+          if (u.affectedRows === 1) cleared += 1;
+        } else if (f[0]?.status === "FAILED") cleared += 1;
+        const [g] = await pool.execute<Row[]>(`SELECT status FROM acct_tax_documents WHERE legal_business_id = ? AND id = ?`, [businessId, id]);
+        if (g[0]?.status === "FAILED") await st.remove(key).catch(() => undefined);
       }
       continue;
     }
     const [u] = await pool.execute<ResultSetHeader>(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ? AND status = 'UPLOADING'`, [businessId, id]);
     if (u.affectedRows === 1) {
       cleared += 1;
-      await receiptHistory(pool, businessId, userId, challanId, "TAX_RECEIPT_UPLOAD_CLEARED", { documentId: id, reason: "file missing" }).catch(() => undefined);
+      if (state === "different") await st.remove(key).catch(() => undefined);
+      await receiptHistory(pool, businessId, userId, challanId, "TAX_RECEIPT_UPLOAD_CLEARED", { documentId: id, reason: state === "missing" ? "file missing" : "file cut off or changed" }).catch(() => undefined);
     }
   }
   return { finished, cleared };

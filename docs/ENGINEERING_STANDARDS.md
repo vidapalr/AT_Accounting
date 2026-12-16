@@ -139,6 +139,14 @@ How this is applied in the code (Author: Ravi Shanker Vidapalapati, 16 Dec 2026)
   what was seen before; if anything differs it stops and says so.
 - Tests cover a stop just before the commit, just after it, and a lost commit confirmation.
 
+14. Every way a financial transaction can go (owner's instruction, 16 Dec 2026, 19:03)
+Before implementing any financial feature, identify every way the transaction can be created, approved, interrupted, retried, cancelled, reversed, replaced or closed. Verify the actual saved transaction before reporting success. A reference number alone is insufficient. Test conflicting actions happening simultaneously, including Save versus Cancel, Finish versus Close, and an older attempt versus a newer successful attempt. Verify that transaction records, accounting entries, supporting documents, history and screen messages always agree. Test through the actual application actions and real database routines. Every defect fixed must have a permanent regression test covering the original failure.
+
+How this is applied (Author: Ravi Shanker Vidapalapati, 16 Dec 2026): a saved payment is read back and compared
+(company, type, party, amount, from and to accounts, transfer number, not cancelled) by one shared routine
+(src/lib/payment-verify.ts) before any screen says "saved"; a difference puts it under "Needs checking" and it is
+never made again automatically. Conflicting actions take the same lock and re-read the state they act on.
+
 12. Most important instruction
 Think like a business owner, accountant, developer, database administrator, QA lead, auditor and end user before completing any functionality.
 
