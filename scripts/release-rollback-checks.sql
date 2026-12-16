@@ -14,6 +14,8 @@
 -- result (Export > CSV, or a screenshot) with the release record, OUTSIDE the code (for example in the master
 -- tracker or a dated folder), so the evidence survives the undo. Steps 1 to 5 only read. Step 6 changes drafts.
 -- Step 9 only reads (held approvals; run it before AND after the undo).
+-- Step 10 only reads (income tax payments in the books; run it before AND after an undo of release 2026-12-16 or
+-- later). Added 16 Dec 2026, tracker 1.61 review D16-07.
 -- Change (15 Dec 2026, tracker 1.60, review D10-02): step 9 added. Why: versions before 1.60 do not know the states
 -- NEEDS_CHECK ("Needs checking") and CHECKED; after an undo they list such requests among the latest 100 finished ones
 -- with no status words, so an unresolved difference in the books could drop out of sight.
@@ -131,3 +133,18 @@ SELECT r.legal_business_id AS company, b.legal_name, r.id AS request_no, r.kind,
   LEFT JOIN acct_app_users q ON q.id = r.requested_by
  WHERE r.status IN ('NEEDS_CHECK', 'CHECKED')
  ORDER BY r.legal_business_id, FIELD(r.status, 'NEEDS_CHECK', 'CHECKED'), r.id;
+
+-- STEP 10 (reads only; tracker 1.61, review D16-07, 16 Dec 2026, Ravi Shanker Vidapalapati). From release 2026-12-16
+-- on, an income tax payment paid from business bank or cash is in the books (owner's drawings), and removing the
+-- payment reverses that entry. Versions BEFORE 2026-12-16 do not: after an undo, removing such a payment would leave
+-- its entry in the books. So, while the code is undone: do NOT remove tax payments; if one must go, reverse its entry
+-- by hand on Accounting > Journal (Reverse) and write it on the "Unresolved items" list. Run this BEFORE the undo
+-- (export it outside the code) and AFTER: the same rows must still be there. A row with challan_status CANCELLED and
+-- entry_live = 1 is a removed payment still in the books: reverse it by hand.
+SELECT c.legal_business_id AS company, c.id AS tax_payment, c.status AS challan_status, c.paid_from,
+       DATE_FORMAT(c.paid_on, '%Y-%m-%d') AS paid_on, c.amount, j.journal_no,
+       IF(j.id IS NULL, NULL, NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id)) AS entry_live
+  FROM acct_tax_challans c
+  LEFT JOIN acct_journal_entries j ON j.legal_business_id = c.legal_business_id AND j.source_type = 'TAX_CHALLAN' AND j.source_id = c.id AND j.status = 'POSTED'
+ WHERE c.paid_from IN ('BUSINESS_BANK', 'BUSINESS_CASH') OR j.id IS NOT NULL
+ ORDER BY c.legal_business_id, c.paid_on, c.id, j.id;

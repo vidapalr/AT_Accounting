@@ -108,6 +108,12 @@ Order:
 - **Live SQL:** `scripts/books-integrity-check.sql`.
 - **Root cause fixed:** "Put these right" on a changed record now uses an "Edited:" reason, so it is posted again.
 - **Income tax (migration 137):** "Paid from" on challans. Business money posts as drawings (`TAX_CHALLAN`), and removal reverses it. A new payment matching an Owner money entry must be confirmed. Older payments without "paid from" are listed by the integrity check.
+- **Review D16 fixes (16 Dec 2026, release 2026-12-16-b, migration 138):**
+  - Tax payments: saved by `src/lib/tax/challan-save.ts` (`saveChallanCore`, `setPaidFromCore`, `cancelChallanCore`); one-time form reference; Owner money link `owner_money_id` (unique per company); duplicate warning in both orders.
+  - Posting lock: automatic posting, "Post pending entries", integrity fixes and `autoReverseForEdit` take the company row lock first, so posting and removal take turns.
+  - Fixes: by exact journal ids; reverse-and-repost is one transaction and the replacement is read back and compared; `postDrafts` refuses heading or inactive accounts.
+  - Rules: system drafts only (1,440 minutes, open month); duplicates keep the matching copy; cancellations confirmed; line-by-line mirrors (later dates allowed); missing month; number gaps; account types vs report grouping. SQL and screen agree on count and journals (tested).
+  - Tests: `tests/integrity-fix.integration.test.mjs`, `tests/tax-challan-save.integration.test.mjs`. Rollback step 10 (tax postings).
 
 ## 5. Channels: what is free and what is not
 
