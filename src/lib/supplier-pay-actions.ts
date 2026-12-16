@@ -12,12 +12,15 @@ import { paySupplierCore, SupplierPayOutcome, field, paiseOf } from "@/lib/suppl
 import { loadLimits } from "@/lib/approval-requests";
 import { needsApproval } from "@/lib/approval-rules";
 import { sendForApproval } from "@/lib/approval-request-create";
+import { moneyFormKey } from "@/lib/operation-keys";
 
 const BASE = "/accounting/pay-supplier";
 
 /** Records one payment to a supplier. Above the limit it is not recorded: it waits for a check and a final approval. */
 export async function paySupplierAction(form: FormData): Promise<void> {
   const user = await requireAccess("purchases");
+  // Review D16c (16 Dec 2026), Ravi Shanker Vidapalapati: the reference first, whatever the amount (see expense-actions).
+  if (!moneyFormKey(form)) redirect(`${BASE}?result=reload-form`);
   const activeDivisionId = await getActiveDivisionId(user);
 
   const amount = paiseOf(field(form, "amount"));
@@ -39,7 +42,7 @@ export async function paySupplierAction(form: FormData): Promise<void> {
       const sent = await sendForApproval(user, { kind: "SUPPLIER_PAYMENT", amountPaise: amount, summary, payload, formToken: form.get("submit_token") });
       if (sent === "not-set-up") redirect(`${BASE}?result=approval-setup`);
       // Change (14 Dec 2026, tracker 1.59): a repeat of the same form says so (same words as Shop spending).
-      redirect(`${BASE}?result=${sent === "already" ? "already-sent" : "sent-for-approval"}`);
+      redirect(`${BASE}?result=${sent === "already" ? "already-sent" : sent === "sent" ? "sent-for-approval" : sent}`);
     }
   }
 

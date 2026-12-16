@@ -35,13 +35,14 @@ async function handle(request: Request) {
        * and the last run posted something (at most 10 runs per call). Before: one run per call, 300 records.
        * Records that keep failing go last in each run (fairOrder), so they cannot keep the others waiting.
        */
+      // Review D16c (16 Dec 2026): failures are added up over all rounds too (before: only the last round's were kept).
       let r = await autoPostPending(db, businessId, { force: true });
-      let total = r.posted, rounds = 1;
+      let total = r.posted, failedTotal = r.failed ?? 0, rounds = 1;
       while ((r.remaining ?? 0) > 0 && r.posted > 0 && rounds < 10) {
         r = await autoPostPending(db, businessId, { force: true });
-        total += r.posted; rounds += 1;
+        total += r.posted; failedTotal += r.failed ?? 0; rounds += 1;
       }
-      results[businessId] = { ...r, posted: total, rounds };
+      results[businessId] = { ...r, posted: total, failed: failedTotal, rounds };
     } catch (error) {
       console.error("Auto-post failed for company", businessId, error);
       results[businessId] = { error: "failed; will be tried again on the next run" };

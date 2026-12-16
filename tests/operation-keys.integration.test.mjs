@@ -9,6 +9,8 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const BIZ = 900005;
@@ -132,7 +134,8 @@ test("assistant: saved directly, then the limit goes down: the retry keeps the s
   await inTx(async (c) => { await ops.claimOperation(c, BIZ, key, 1); await ops.recordOperation(c, BIZ, key, { type: "EXPENSE", id: 5, no: "EXP-0005", link: "/accounting/expenses" }); });
   const done = await ops.findOperation(pool, BIZ, [key]);
   assert.equal(spendingRoute(done, () => true), "already-saved");
-  assert.equal(await sendForApproval({ id: 1, legal_business_id: BIZ, role: "CASHIER" }, { kind: "SHOP_SPENDING", amountPaise: 1n, summary: "x", payload: {}, opKey: key }), "already");
+  // Review D16c (16 Dec 2026): answered "already saved" (it was saved directly), not "already sent".
+  assert.equal(await sendForApproval({ id: 1, legal_business_id: BIZ, role: "CASHIER" }, { kind: "SHOP_SPENDING", amountPaise: 1n, summary: "x", payload: {}, opKey: key }), "already-saved");
 });
 
 test("the same reference in two companies is two separate things", { skip: !enabled }, async () => {
@@ -1105,4 +1108,79 @@ test("approve: the screen refresh fails AFTER the money is committed → the out
     assert.equal((await w.request()).status, "APPROVED");
     assert.equal((await w.expenses()).length, 1);
   } finally { await w.cleanupWorld(); }
+});
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati: the reference before the approval limit ----
+const requestsNow = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_approval_requests WHERE legal_business_id = ?", [BIZ]))[0][0].n);
+
+test("D16c: sending for approval with a missing, empty or invalid reference sends nothing", { skip: !enabled }, async () => {
+  const user = { id: 1, legal_business_id: BIZ, role: "CASHIER" };
+  const before = await requestsNow();
+  for (const formToken of [undefined, "", "not-a-uuid", "11111111-1111-4111-8111-11111111111Z"]) {
+    for (const kind of ["EXPENSE", "SUPPLIER_PAYMENT", "SHOP_SPENDING"]) {
+      assert.equal(await sendForApproval(user, { kind, amountPaise: 900000n, summary: "no ref", payload: {}, formToken }), "reload-form", `${kind} ${formToken}`);
+    }
+  }
+  assert.equal(await requestsNow(), before, "no request made");
+});
+
+test("D16c: reference table unavailable: nothing is sent (told why)", { skip: !enabled }, async () => {
+  await pool.query("RENAME TABLE acct_operation_keys TO acct_operation_keys_hidden");
+  try {
+    const before = await requestsNow();
+    assert.equal(await sendForApproval({ id: 1, legal_business_id: BIZ, role: "CASHIER" }, { kind: "EXPENSE", amountPaise: 900000n, summary: "x", payload: {}, formToken: randomUUID() }), "no-protection");
+    assert.equal(await requestsNow(), before);
+    // The direct save is refused the same way (expense and supplier payment cores).
+    const { createExpenseCore, ExpenseOutcome } = await import("../src/lib/expense-create.ts");
+    const f = new FormData(); f.set("submit_token", randomUUID()); f.set("amount", "10"); f.set("expense_date", "2026-12-10"); f.set("category", "TRANSPORT"); f.set("description", "x"); f.set("payee_name", "Auto"); f.set("allocation_level", "BRANCH"); f.set("division_id", "1"); f.set("branch_id", "1"); f.set("mode", "DRAFT");
+    const url = await createExpenseCore({ id: 1, legal_business_id: BIZ, role: "GROUP_OWNER" }, f, { activeDivisionId: 1 }).then(() => "", (e) => (e instanceof ExpenseOutcome ? e.url : `threw ${e.message}`));
+    assert.match(url, /result=reload-form/);
+  } finally {
+    await pool.query("RENAME TABLE acct_operation_keys_hidden TO acct_operation_keys");
+  }
+});
+
+test("D16c: two submissions of one form at the same moment: one request", { skip: !enabled }, async () => {
+  const user = { id: 1, legal_business_id: BIZ, role: "CASHIER" };
+  const formToken = randomUUID();
+  const before = await requestsNow();
+  const r = await Promise.all([1, 2, 3].map(() => sendForApproval(user, { kind: "EXPENSE", amountPaise: 900000n, summary: "twice", payload: {}, formToken })));
+  assert.deepEqual(r.sort(), ["already", "already", "sent"]);
+  assert.equal(await requestsNow(), before + 1);
+});
+
+test("D16c: sent for approval, then the limit goes up and the same form is sent again: not also saved directly", { skip: !enabled }, async () => {
+  const user = { id: 1, legal_business_id: BIZ, role: "CASHIER" };
+  const formToken = randomUUID();
+  assert.equal(await sendForApproval(user, { kind: "EXPENSE", amountPaise: 900000n, summary: "limit up", payload: {}, formToken }), "sent");
+  // Now within the limit: the screen goes to the direct save with the same form.
+  const { createExpenseCore, ExpenseOutcome } = await import("../src/lib/expense-create.ts");
+  const { paySupplierCore, SupplierPayOutcome } = await import("../src/lib/supplier-pay-create.ts");
+  const f = new FormData(); f.set("submit_token", formToken); f.set("amount", "9000"); f.set("expense_date", "2026-12-10"); f.set("category", "TRANSPORT"); f.set("description", "limit up"); f.set("payee_name", "Auto"); f.set("allocation_level", "BRANCH"); f.set("division_id", "1"); f.set("branch_id", "1"); f.set("mode", "DRAFT");
+  const url = await createExpenseCore({ id: 1, legal_business_id: BIZ, role: "GROUP_OWNER" }, f, { activeDivisionId: 1 }).then(() => "", (e) => (e instanceof ExpenseOutcome ? e.url : `threw ${e.message}`));
+  assert.match(url, /result=already-sent/);
+  const sp = new FormData(); sp.set("submit_token", formToken); sp.set("amount", "9000"); sp.set("supplier_id", "1"); sp.set("payment_date", "2026-12-10"); sp.set("payment_method", "CASH");
+  const url2 = await paySupplierCore({ id: 1, legal_business_id: BIZ, role: "GROUP_OWNER" }, sp, { activeDivisionId: 1 }).then(() => "", (e) => (e instanceof SupplierPayOutcome ? e.url : `threw ${e.message}`));
+  assert.match(url2, /already-sent|invalid/, "never saved");
+  const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM acct_expenses WHERE legal_business_id = ? AND description LIKE 'limit up%'", [BIZ]);
+  assert.equal(Number(n), 0);
+});
+
+test("D16c: saved directly, then the limit goes down and the same form is sent again: answered 'already saved', no request", { skip: !enabled }, async () => {
+  const formToken = randomUUID();
+  const key = ops.formKey(formToken);
+  await inTx(async (c) => { await ops.claimOperation(c, BIZ, key, 1); await ops.recordOperation(c, BIZ, key, { type: "EXPENSE", id: 6, no: "EXP-0006", link: "/accounting/expenses" }); });
+  const before = await requestsNow();
+  assert.equal(await sendForApproval({ id: 1, legal_business_id: BIZ, role: "CASHIER" }, { kind: "EXPENSE", amountPaise: 900000n, summary: "x", payload: {}, formToken }), "already-saved");
+  assert.equal(await requestsNow(), before);
+});
+
+test("D16c: below, equal to and above the limit all check the reference first (screen actions)", () => {
+  const { readFileSync } = require("node:fs");
+  const lib = (f) => readFileSync(new URL(`../src/lib/${f}`, import.meta.url), "utf8");
+  for (const [f, ref, limit] of [["expense-actions.ts", "if (!moneyFormKey(form))", "loadLimits("], ["supplier-pay-actions.ts", "if (!moneyFormKey(form))", "loadLimits("], ["shop-spending-actions.ts", 'if (!formKey(text("submit_token")))', "shopSpendingNeedsApproval("]]) {
+    const src = lib(f);
+    assert.ok(src.indexOf(ref) > 0, `${f}: reference check`);
+    assert.ok(src.indexOf(ref) < src.indexOf(limit), `${f}: the reference is checked before the limit`);
+  }
 });

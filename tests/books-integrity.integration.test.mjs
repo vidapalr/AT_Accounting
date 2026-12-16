@@ -232,3 +232,20 @@ test("put right: an entry in a month that is not set up is left alone and report
   assert.deepEqual(ok(rb, "balanced").findings.map((f) => f.ref), ["B-UNBAL"]);
   assert.equal((await fixCheck(pool, owner, "mirrors", "2026-12-16")).failed.length, 1, "no automatic fix for a reversal that is not a mirror");
 });
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----
+test("a year's counter row is missing: the screen and the SQL both report it; nothing is renumbered", { skip: !enabled }, async () => {
+  const [[seq]] = await pool.query("SELECT financial_year_id, last_number FROM acct_journal_post_sequences WHERE legal_business_id = ?", [B]);
+  await pool.query("DELETE FROM acct_journal_post_sequences WHERE legal_business_id = ?", [B]);
+  try {
+    const r = await getBooksIntegrity(pool, B, "2026-12-16");
+    const f = ok(r, "counter").findings.find((x) => /no number counter/.test(x.text));
+    assert.ok(f, JSON.stringify(ok(r, "counter").findings));
+    assert.equal(f.fix, undefined);
+    await sqlAgreesWithScreen();
+    const { fixCheck } = await import("../src/lib/ledger/integrity-fix.ts");
+    assert.equal((await fixCheck(pool, { id: 1, legal_business_id: B }, "counter", "2026-12-16")).fixed, 0, "no automatic renumbering");
+  } finally {
+    await pool.query("INSERT INTO acct_journal_post_sequences (legal_business_id, financial_year_id, last_number) VALUES (?, ?, ?)", [B, seq.financial_year_id, seq.last_number]);
+  }
+});

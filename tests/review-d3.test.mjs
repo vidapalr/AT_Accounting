@@ -64,7 +64,8 @@ test("D2-02: every screen sends for approval through the one helper with the for
   for (const p of ["app/(workspace)/accounting/expenses/page.tsx", "app/(workspace)/accounting/pay-supplier/page.tsx", "app/(workspace)/accounting/shop-spending/page.tsx"]) {
     assert.match(read(p), /name="submit_token" value=\{randomUUID\(\)\}/, p);
   }
-  assert.match(read("lib/approval-request-create.ts"), /claimOperation\(conn, businessId, key/);
+  // Review D16c (16 Dec 2026): the reference is required for approval requests too.
+  assert.match(read("lib/approval-request-create.ts"), /claimRequiredOperation\(conn, businessId, key/);
 });
 
 // Author: Ravi Shanker Vidapalapati. Tests for tracker 1.59 (review D4, 14 Dec 2026).

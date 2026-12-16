@@ -37,6 +37,7 @@ The full text is `docs/ENGINEERING_STANDARDS.md`: read it before every piece of 
 - **Reports:** dashboards, reports, database and Excel agree; never silently cut by paging or limits; check
   calculations independently; opening + transactions = closing; history stays right after corrections; large volumes.
 - **Code:** reuse, no duplicates, no hidden errors, comments that match the code, existing architecture.
+- **Complete transaction lifecycle (owner, 16 Dec 2026):** For every financial operation, validate the complete transaction lifecycle. A one-time reference must establish whether the transaction was initiated, partially completed, successfully completed or failed. Never treat the existence of a reference alone as proof of success. Before retrying, cancelling, reversing or deleting anything, read the latest saved financial records and verify their identity, amounts, relationships and current status. Apply these rules consistently across direct submissions, approvals, assistant drafts, scheduled jobs and recovery actions. Test interruptions immediately before and after every database commit, including loss of commit confirmation.
 - **Tests before "done":** positive, negative, boundary, database, integration, end to end, concurrent users, duplicate
   and retry, failure and recovery, regression, role access, financial reconciliation, older data, migration and
   rollback. Every fixed defect gets a permanent regression test.

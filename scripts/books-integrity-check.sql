@@ -20,7 +20,8 @@
 --              screen shows one line per record, says which copy matches the record and keeps that one)
 --   drafts     no SYSTEM draft (one with a record type) is 1,440 minutes (24 hours) old or more; people's drafts are
 --              never counted
---   counter    each year: counter neither behind nor ahead of the highest number used, and no number missing from
+--   counter    each year (starting from the years, so a missing counter row is found: 16 Dec 2026, review D16c):
+--              counter present, neither behind nor ahead of the highest number used, and no number missing from
 --              1 to the highest; only numbers carrying the year's own label count (one row per problem: "behind" or
 --              "ahead", and "gaps", for the same year count as two, as on the screen). Updated 16 Dec 2026, review D16b.
 --   numbers    every posted entry is numbered "<letters>-<letters>-<its year>-6 digits" (another year's label or
@@ -30,7 +31,8 @@
 --              3 capital, 4 income, 5 and up expenses)
 --   sheet      assets = liabilities + capital + profit (follows from "trial"; kept so the two reports agree)
 -- "Waiting", "reversed by hand", "changed after posting", "cancelled but still posted", "every record can be posted"
--- "tax" and "stock" (stock records against the Inventory account, record by record) use the app's rules: see them on Accounting > Health (they cannot be written as one query).
+-- "tax" and the six stock checks (stock records against the Inventory account: not booked, books only, value,
+-- cancelled, division, duplicates) use the app's rules: see them on Accounting > Health (they cannot be written as one query).
 -- Result columns: company, check_name, result (OK / PROBLEM), how_many, amount_rupees, detail (first examples).
 
 SELECT b.id AS company, CONVERT('balanced' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS check_name,
@@ -139,7 +141,13 @@ SELECT b.id, 'counter', IF(COUNT(c.label) = 0, 'OK', 'PROBLEM'), COUNT(c.label),
                        JOIN acct_journal_entries j ON j.legal_business_id = s.legal_business_id AND j.financial_year_id = s.financial_year_id
                         AND j.status = 'POSTED' AND CONVERT(j.journal_no USING utf8mb4) COLLATE utf8mb4_unicode_ci REGEXP CONVERT(CONCAT('^[A-Z]+-[A-Z]+-', y.label, '-[0-9]{6}$') USING utf8mb4) COLLATE utf8mb4_unicode_ci
                       GROUP BY s.legal_business_id, s.financial_year_id, y.label) n
-              WHERE n.used < n.highest) c ON c.legal_business_id = b.id
+              WHERE n.used < n.highest
+             UNION ALL
+             -- Review D16c (16 Dec 2026): a year with posted entries but no counter row (started from the years).
+             SELECT y.legal_business_id, CONCAT(y.label, ': posted entries but no number counter')
+               FROM acct_financial_years y
+              WHERE NOT EXISTS (SELECT 1 FROM acct_journal_post_sequences s WHERE s.legal_business_id = y.legal_business_id AND s.financial_year_id = y.id)
+                AND EXISTS (SELECT 1 FROM acct_journal_entries j WHERE j.legal_business_id = y.legal_business_id AND j.financial_year_id = y.id AND j.status = 'POSTED')) c ON c.legal_business_id = b.id
  GROUP BY b.id
 UNION ALL
 SELECT b.id, 'numbers', IF(COUNT(j.id) = 0, 'OK', 'PROBLEM'), COUNT(j.id), NULL, CONVERT(LEFT(GROUP_CONCAT(j.journal_no ORDER BY j.id SEPARATOR ', '), 500) USING utf8mb4) COLLATE utf8mb4_unicode_ci

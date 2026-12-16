@@ -9,6 +9,7 @@ Copy this list into the pull request or delivery note and tick each line. A chan
 - [ ] Existing production data and older records considered; missing requirements shared with the owner before building.
 - [ ] Money: accounts, amount, date, method, account / drawer / funding source, partial / excess, cancel / refund / reversal, closed periods, rounding; effect on stock, cash, bank, dues, P&L, balance sheet, trial balance.
 - [ ] The same issue looked for elsewhere in the application.
+- [ ] Transaction lifecycle (owner, 16 Dec 2026): the reference shows started / partly done / done / failed, never "done" by itself; every retry, cancel, reversal or delete re-reads the saved records and checks identity, amounts, links and status; same rule for screens, approvals, assistant drafts, timed jobs and recovery; tested with a stop just before and just after each commit and a lost commit confirmation.
 - [ ] Delivery has the 11-point completion report.
 
 ## 1. Plan

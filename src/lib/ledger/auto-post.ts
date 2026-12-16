@@ -35,6 +35,22 @@ export type AutoPostSummary = { enabled: boolean; posted: number; skipped: numbe
  * the one tried longest ago first, so each run moves on, failures take turns, and a failing record never blocks a
  * good one. Pure, so it is tested without a database.
  */
+/**
+ * Change (16 Dec 2026, tracker 1.61 review D16c): part of each run is kept for records that failed before. Before:
+ * failed records went after ALL new ones, so with new records arriving all the time a failed record (whose reason was
+ * since fixed) might never be tried again. Now: when both kinds wait, at most MAX_PER_RUN - RETRY_SHARE new ones are
+ * taken and at least RETRY_SHARE places go to earlier failures (longest ago first); unused places go to the other kind.
+ */
+export const RETRY_SHARE = 30;
+export function pickRun(eligible: JournalDraft[], lastFailed: Map<string, number>, max = MAX_PER_RUN): JournalDraft[] {
+  const ordered = fairOrder(eligible, lastFailed);
+  const fresh = ordered.filter((d) => !lastFailed.has(`${d.sourceType}#${d.sourceId}`));
+  const retry = ordered.filter((d) => lastFailed.has(`${d.sourceType}#${d.sourceId}`));
+  const retryPlaces = Math.min(retry.length, Math.max(RETRY_SHARE, max - fresh.length));
+  const freshPlaces = Math.min(fresh.length, max - retryPlaces);
+  return [...fresh.slice(0, freshPlaces), ...retry.slice(0, max - freshPlaces)];
+}
+
 export function fairOrder(eligible: JournalDraft[], lastFailed: Map<string, number>): JournalDraft[] {
   const key = (d: JournalDraft) => `${d.sourceType}#${d.sourceId}`;
   const fresh = eligible.filter((d) => !lastFailed.has(key(d)));
@@ -140,7 +156,7 @@ export async function autoPostPending(pool: Pool, businessId: number, opts: { fo
           WHERE legal_business_id = ? AND resolved_at IS NULL`, [businessId]);
       for (const r of f) lastFailed.set(`${r.source_type}#${r.source_id}`, Number(r.t));
     } catch (e) { if (!isMissingTable(e)) throw e; }
-    const todo = fairOrder(eligible, lastFailed).slice(0, MAX_PER_RUN);
+    const todo = pickRun(eligible, lastFailed);
     remaining = eligible.length - todo.length;
     skipped = built.drafts.filter((d) => d.sourceType !== "OPENING_BALANCE").length - todo.length;
 

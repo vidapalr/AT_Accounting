@@ -6,11 +6,10 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { audit } from "@/lib/audit";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
 import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
-import { nextTransferNo, splitParts, type TransferLine } from "@/lib/pay-person";
-import { claimRequiredOperation, formKey, recordOperation, ReferenceRequired, REOPEN_FORM, uuidFromKey } from "@/lib/operation-keys";
+import { splitParts, type TransferLine } from "@/lib/pay-person";
+import { finishTransfer, runTransfer, type PartDeps, type TransferOutcome } from "@/lib/pay-person-transfer";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -59,83 +58,70 @@ export async function payPersonAction(form: FormData): Promise<void> {
 
   /*
    * Author: Ravi Shanker Vidapalapati
-   * Change (16 Dec 2026, tracker 1.61 review D16b "missing form reference"): the form's one-time reference is
-   * required and claimed once for the whole transfer, so sending the form twice does not make the parts twice.
-   * Before: no reference at all; a double tap made every supplier and investor part twice. Each supplier part gets
-   * its own reference made from the form's (the supplier payment save now requires one). If a part fails, the
-   * message lists what was saved; the rest is entered on a newly opened form.
+   * Change (16 Dec 2026, tracker 1.61 review D16c): the transfer is kept in a permanent record with every part and its
+   * state (pay-person-transfer.ts). Before (D16b): the reference was saved on its own first, so an interruption right
+   * after it made a retry say "already sent" though nothing was saved, and a partly saved transfer kept no record of
+   * which parts were made. Now: reference, transfer and parts are saved together; each part is made with its own
+   * reference and marked; sending the form again or "Finish this transfer" makes only the missing parts.
    */
-  const formRef = formKey(read(form, "submit_token"));
-  if (!formRef) fail(REOPEN_FORM);
-  {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-      const used = await claimRequiredOperation(conn, businessId, formRef, user.id);
-      if (used) { await conn.rollback(); fail(`This transfer was already sent${used.recordNo ? ` (${used.recordNo})` : ""}. Nothing was saved twice; check the statement below.`); }
-      await recordOperation(conn, businessId, formRef, { type: "PAY_PERSON", id: partyId, no: null, link: page });
-      await conn.commit();
-    } catch (e) {
-      await conn.rollback().catch(() => {});
-      if (e instanceof ReferenceRequired) fail(REOPEN_FORM);
-      throw e;
-    } finally {
-      conn.release();
-    }
-  }
-  const transferNo = await nextTransferNo(db, businessId);
-  const done: string[] = [];
-  const failed: string[] = [];
-  const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
+  const r = await runTransfer(db, user, read(form, "submit_token"), { partyId, date, method, bankId, paidTo, reference, remarks, lines }, realParts);
+  done(partyId, r);
+}
 
-  for (const l of lines) {
-    if (l.kind === "SUPPLIER") {
-      const f = new FormData();
-      f.set("supplier_id", String(l.supplierId));
-      f.set("payment_date", date);
-      f.set("amount", rupees(l.amount));
-      f.set("payment_method", method);
-      f.set("payment_source", "BUSINESS_BANK");
-      f.set("source_bank_account_id", String(bankId));
-      f.set("payment_reference", reference);
-      f.set("remarks", `${transferNo}${remarks ? ` ${remarks}` : ""}`);
-      f.set("op_key", formKey(uuidFromKey(businessId, `${formRef}:part:${lines.indexOf(l)}`)) ?? "");
-      let url = "";
-      try {
-        await paySupplierCore(user, f, { activeDivisionId: l.divisionId });
-      } catch (e) {
-        if (!(e instanceof SupplierPayOutcome)) throw e;
-        url = e.url;
-      }
-      const batch = /\/accounting\/pay-supplier\/([^/?]+)\?result=created/.exec(url)?.[1];
-      if (batch) {
-        await db.execute(
-          `UPDATE acct_purchase_payments SET transfer_no = ?, paid_to_bank_account_id = ? WHERE legal_business_id = ? AND batch_no = ?`,
-          [transferNo, paidTo, businessId, decodeURIComponent(batch)]
-        );
-        done.push(`supplier bills ${rupees(l.amount)} (batch ${decodeURIComponent(batch)})`);
-      } else {
-        failed.push(`supplier bills ${rupees(l.amount)}: ${/result=([a-z-]+)/.exec(url)?.[1] ?? "not saved"}`);
-      }
-    } else {
-      const r = await createInvestorPaymentCore(user, {
-        agreementId: l.agreementId, kind: l.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", treatment: l.treatment ?? "PROFIT_SHARE",
-        date, amount: l.amount, method, account: `BANK:${bankId}`, reference, remarks: `${transferNo}${remarks ? ` ${remarks}` : ""}`,
-        paidToBankAccountId: paidTo, transferNo,
-      });
-      if (r.no) done.push(`${l.kind === "CAPITAL" ? "capital back" : "profit"} ${rupees(l.amount)} (${r.no})`);
-      else failed.push(`${l.kind === "CAPITAL" ? "capital back" : "profit"} ${rupees(l.amount)}: ${r.outcome}`);
-    }
-  }
+/** "Finish this transfer": makes the parts of a saved transfer that are still missing (owner only). */
+export async function finishTransferAction(form: FormData): Promise<void> {
+  const user = await requireGroupOwner();
+  const transferId = Number(read(form, "transfer_id"));
+  const partyId = Number(read(form, "party_id"));
+  if (!Number.isSafeInteger(transferId) || transferId <= 0) redirect(`/accounting/pay-person?party=${partyId}&error=${encodeURIComponent("That transfer was not found.")}`);
+  const r = await finishTransfer(db, user, transferId, realParts);
+  done(r.transfer?.partyId ?? partyId, r);
+}
 
-  await audit(db, {
-    businessId, userId: user.id, action: "pay_person.transfer", subject: "funding_party", subjectId: partyId,
-    details: { transferNo, date, paidTo, bankId, reference, saved: done, notSaved: failed },
-  });
+function done(partyId: number, r: TransferOutcome): never {
   revalidatePath("/accounting/money-by-place");
   revalidatePath("/funding/transactions");
-  const msg = failed.length
-    ? `Transfer ${transferNo}: saved ${done.length ? done.join("; ") : "nothing"}. NOT saved: ${failed.join("; ")}. Fix and add the missing part with the same reference.`
-    : `Transfer ${transferNo} saved as drafts: ${done.join("; ")}. Confirm each against the bank statement (supplier payments and Money received and returned).`;
-  redirect(`/accounting/money-by-place?tab=statement&person=p${partyId}&${failed.length ? "error" : "saved"}=${encodeURIComponent(msg)}`);
+  revalidatePath("/accounting/pay-person");
+  if (r.outcome === "refused") redirect(`/accounting/pay-person?party=${partyId}&error=${encodeURIComponent(r.message)}`);
+  redirect(`/accounting/money-by-place?tab=statement&person=p${partyId}&${r.outcome === "done" ? "saved" : "error"}=${encodeURIComponent(r.message)}`);
 }
+
+const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
+
+/** The real part makers: the supplier payment and investor payment saves, each with the part's own reference. */
+const realParts: PartDeps = {
+  async supplier(user, p, t, opKey) {
+    const f = new FormData();
+    f.set("supplier_id", String(p.supplierId));
+    f.set("payment_date", t.date);
+    f.set("amount", rupees(p.amountPaise));
+    f.set("payment_method", t.method);
+    f.set("payment_source", "BUSINESS_BANK");
+    f.set("source_bank_account_id", String(t.bankId));
+    f.set("payment_reference", t.reference);
+    f.set("remarks", `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`);
+    f.set("op_key", opKey);
+    let url = "";
+    try {
+      await paySupplierCore(user, f, { activeDivisionId: p.divisionId ?? 0 });
+    } catch (e) {
+      if (!(e instanceof SupplierPayOutcome)) throw e;
+      url = e.url;
+    }
+    const batch = /\/accounting\/pay-supplier\/([^/?]+)\?result=created/.exec(url)?.[1];
+    if (!batch) return { ok: false, reason: /result=([a-z-]+)/.exec(url)?.[1] ?? "not saved" };
+    // Also when found already made: the transfer number and their account are written again (same values).
+    await db.execute(
+      `UPDATE acct_purchase_payments SET transfer_no = ?, paid_to_bank_account_id = ? WHERE legal_business_id = ? AND batch_no = ?`,
+      [t.transferNo, t.paidTo, user.legal_business_id, decodeURIComponent(batch)]);
+    return { ok: true, no: decodeURIComponent(batch), type: "SUPPLIER_PAYMENT_BATCH" };
+  },
+  async investor(user, p, t, opKey) {
+    const r = await createInvestorPaymentCore(user, {
+      agreementId: p.agreementId ?? 0, kind: p.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", treatment: p.treatment ?? "PROFIT_SHARE",
+      date: t.date, amount: p.amountPaise, method: t.method, account: `BANK:${t.bankId}`, reference: t.reference,
+      remarks: `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`, paidToBankAccountId: t.paidTo, transferNo: t.transferNo, opKey,
+    });
+    return r.no ? { ok: true, no: r.no, type: "FUNDING_TRANSACTION" } : { ok: false, reason: r.outcome };
+  },
+};

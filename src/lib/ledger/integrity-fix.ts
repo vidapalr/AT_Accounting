@@ -30,7 +30,7 @@ import { postDrafts } from "./post-drafts";
 import { reverseJournalInTx } from "./reverse-in-tx";
 import { formatMoney } from "./posting-rules";
 import { journalMatchesSource } from "./journal-signature";
-import { getBooksIntegrity } from "./integrity";
+import { draftSignature, getBooksIntegrity } from "./integrity";
 import type { Finding } from "./integrity-rules";
 
 type Row = RowDataPacket & Record<string, unknown>;
@@ -100,11 +100,15 @@ async function fixOne(conn: PoolConnection, businessId: number, userId: number, 
   const reason = (edited: boolean) => `${edited ? "Edited: " : ""}integrity fix (${checkTitle})`;
   const ids = f.journalIds ?? (f.journalId ? [f.journalId] : []);
   /*
-   * Change (16 Dec 2026, tracker 1.61 review D16b), Ravi Shanker Vidapalapati: before reversing anything for a record,
-   * its live entries are read again under the company lock and must be exactly what the check judged: for
-   * "duplicates", the copies named plus the one kept; for every other check, exactly the entries named. If another
-   * entry appeared (a duplicate made since) or one went, nothing is changed and the owner is asked to check again.
-   * Before: the judged entries were reversed even if the record's entries had changed since the check.
+   * Change (16 Dec 2026, tracker 1.61 review D16b, then D16c), Ravi Shanker Vidapalapati: before changing anything
+   * for a record, everything the check relied on is read again under the company lock and must be exactly as it was:
+   *  1. the complete set of the record's live entries (the kept copy included), compared id by id with liveIds;
+   *  2. the record itself, read again with the posting rules, compared with recordSig (date, accounts, places and
+   *     amounts; a record that can no longer be read counts as changed);
+   *  3. for a duplicate, the kept copy still matches the record, line by line.
+   * Any difference: nothing is changed and the owner is asked to run the check again. Before (D16b): only the entries
+   * to reverse and the count of live entries were compared, so a swapped kept copy or a record edited between the
+   * check and the press went unnoticed.
    */
   const recheck = async () => {
     if (!f.sourceType || !f.sourceId || f.sourceType === "JOURNAL_REVERSAL") return;
@@ -112,11 +116,35 @@ async function fixOne(conn: PoolConnection, businessId: number, userId: number, 
       `SELECT j.id FROM acct_journal_entries j
         WHERE j.legal_business_id = ? AND j.source_type = ? AND j.source_id = ? AND j.status = 'POSTED'
           AND NOT EXISTS (SELECT 1 FROM acct_journal_reversals r WHERE r.legal_business_id = j.legal_business_id AND r.original_journal_id = j.id)
-        FOR UPDATE`, [businessId, f.sourceType, f.sourceId]);
+        ORDER BY j.id FOR UPDATE`, [businessId, f.sourceType, f.sourceId]);
     const now = rows.map((r) => Number(r.id));
-    if (!ids.every((id) => now.includes(id))) throw new Refused("already", f.ref);
-    const expected = checkKey === "duplicates" ? ids.length + 1 : ids.length;
-    if (now.length !== expected) throw new Refused("failed", `${f.ref}: the record's entries changed since the check (now ${now.length} live); nothing was changed, check again`);
+    if (!ids.every((id) => now.includes(id)) && f.fix !== "post-now") throw new Refused("already", f.ref);
+    const changedSince = (why: string) => new Refused("failed", `${f.ref}: ${why} since the check; nothing was changed. Run the check again.`);
+    if (f.liveIds !== undefined) {
+      if (now.join(",") !== f.liveIds.join(",")) throw changedSince(`the record's entries changed (then ${f.liveIds.join(", ") || "none"}, now ${now.join(", ") || "none"})`);
+    } else {
+      const expected = checkKey === "duplicates" ? ids.length + 1 : ids.length;
+      if (now.length !== expected) throw changedSince(`the record's entries changed (now ${now.length} live)`);
+    }
+    if (f.recordSig !== undefined) {
+      const built = await buildLedgerDrafts(conn, businessId);
+      const d = built.drafts.find((x) => x.sourceType === f.sourceType && x.sourceId === f.sourceId);
+      const sig = d ? draftSignature(d) : null;
+      if (sig !== f.recordSig) throw changedSince(d ? "the record's figures changed" : (f.recordSig === null ? "the record can now be read" : "the record can no longer be read"));
+      if (checkKey === "duplicates" && d) {
+        const kept = now.filter((id) => !ids.includes(id));
+        if (kept.length !== 1) throw changedSince("the copy to keep changed");
+        const [lines] = await conn.execute<Row[]>(
+          `SELECT a.account_code, CAST(l.debit AS CHAR) AS debit, CAST(l.credit AS CHAR) AS credit, l.division_id, l.branch_id, DATE_FORMAT(j.entry_date, '%Y-%m-%d') AS d
+             FROM acct_journal_lines l JOIN acct_journal_entries j ON j.id = l.journal_entry_id
+             JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
+            WHERE l.journal_entry_id = ? AND l.legal_business_id = ?`, [kept[0], businessId]);
+        const ok = journalMatchesSource(
+          { entryDate: d.entryDate, lines: d.lines.map((l) => ({ code: l.accountCode, debit: formatMoney(l.debit), credit: formatMoney(l.credit), divisionId: l.divisionId, branchId: l.branchId })) },
+          { entryDate: String(lines[0]?.d ?? ""), lines: lines.map((x) => ({ code: String(x.account_code), debit: String(x.debit), credit: String(x.credit), divisionId: x.division_id == null ? null : Number(x.division_id), branchId: x.branch_id == null ? null : Number(x.branch_id) })) });
+        if (!ok) throw changedSince("the copy to keep no longer matches the record");
+      }
+    }
   };
   const reverseAll = async (edited: boolean) => {
     await recheck();
@@ -147,6 +175,7 @@ async function fixOne(conn: PoolConnection, businessId: number, userId: number, 
       break;
     case "post-now":
       if (!f.sourceType || !f.sourceId) throw new Refused("failed", `${f.ref}: no record`);
+      await recheck(); // D16c: the record and its (absent) entries are as the check saw them
       await post(f.sourceType, f.sourceId, "");
       break;
     case "remove-draft": {
@@ -191,7 +220,17 @@ export async function fixCheck(pool: Pool, actor: { id: number; legal_business_i
   const report = await getBooksIntegrity(pool, actor.legal_business_id, today);
   const check = report.checks.find((c) => c.key === checkKey);
   if (!check || check.ok) return summary;
-  for (const f of check.findings) {
+  return fixFindings(pool, actor, check, check.findings);
+}
+
+/**
+ * Puts right the given findings of one check (each in its own locked transaction, each re-checked under the lock).
+ * Separate from fixCheck so the tests can change the books between the check and the press (review D16c).
+ */
+export async function fixFindings(pool: Pool, actor: { id: number; legal_business_id: number }, check: { key: string; title: string }, findings: Finding[]): Promise<FixSummary> {
+  const summary: FixSummary = { fixed: 0, already: 0, closed: [], failed: [] };
+  const checkKey = check.key;
+  for (const f of findings) {
     if (!f.fix) continue; // e.g. an entry with no lines: nothing in the books to undo
     try {
       await inLockedTx(pool, actor.legal_business_id, async (conn) => {

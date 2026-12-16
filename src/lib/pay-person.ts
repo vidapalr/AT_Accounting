@@ -52,14 +52,5 @@ export function nextAfter(used: (string | null)[]): string {
   }
   return `TRF-${String(max + 1).padStart(4, "0")}`;
 }
-
-type Queryable = { execute: (sql: string, values: (string | number)[]) => Promise<unknown> };
-
-export async function nextTransferNo(db: Queryable, businessId: number): Promise<string> {
-  const [rows] = (await db.execute(
-    `SELECT transfer_no AS t FROM acct_purchase_payments WHERE legal_business_id = ? AND transfer_no LIKE 'TRF-%'
-     UNION ALL SELECT transfer_no FROM acct_funding_transactions WHERE legal_business_id = ? AND transfer_no LIKE 'TRF-%'`,
-    [businessId, businessId]
-  )) as [{ t: string | null }[]];
-  return nextAfter(rows.map((r) => r.t));
-}
+// nextTransferNo was removed on 16 Dec 2026 (review D16c): numbers are now taken under the company lock with the
+// transfer record (pay-person-transfer.ts runTransfer), from the same three places.

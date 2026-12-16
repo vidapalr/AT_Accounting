@@ -8,7 +8,7 @@ import { QuickExpenseError } from "@/lib/expense-quick";
 import { SPENDING_KINDS } from "@/lib/shop-spending-kinds";
 import { saveShopSpending, todayIst, type ShopSpendInput } from "@/lib/shop-spending-core";
 import { sendShopSpendingForApproval, shopSpendingNeedsApproval } from "@/lib/shop-spending-approval";
-import { formKey } from "@/lib/operation-keys";
+import { formKey, REOPEN_FORM } from "@/lib/operation-keys";
 import { paidFromAllowed, parsePaidFrom, shopMoneySources } from "@/lib/shop-money";
 
 const PAGE = "/accounting/shop-spending";
@@ -22,6 +22,8 @@ export async function recordShopSpendingAction(formData: FormData) {
   const user = await requireAccess("shop_spending");
   const businessId = user.legal_business_id;
   const text = (n: string) => String(formData.get(n) ?? "").trim();
+  // Review D16c (16 Dec 2026), Ravi Shanker Vidapalapati: the reference first, before the limit decides (see expense-actions).
+  if (!formKey(text("submit_token"))) go("error", REOPEN_FORM);
 
   const kind = SPENDING_KINDS[text("kind")];
   const note = text("note").slice(0, 200);

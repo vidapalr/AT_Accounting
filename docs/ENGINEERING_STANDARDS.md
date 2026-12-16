@@ -127,6 +127,18 @@ After every enhancement, provide the following.
 9. What database changes are required.
 10. What risks or limitations remain.
 11. What needs to be verified after deployment.
+13. Complete transaction lifecycle (owner's instruction, 16 Dec 2026, 17:34)
+For every financial operation, validate the complete transaction lifecycle. A one-time reference must establish whether the transaction was initiated, partially completed, successfully completed or failed. Never treat the existence of a reference alone as proof of success. Before retrying, cancelling, reversing or deleting anything, read the latest saved financial records and verify their identity, amounts, relationships and current status. Apply these rules consistently across direct submissions, approvals, assistant drafts, scheduled jobs and recovery actions. Test interruptions immediately before and after every database commit, including loss of commit confirmation.
+
+How this is applied in the code (Author: Ravi Shanker Vidapalapati, 16 Dec 2026):
+- A reference is claimed in the SAME transaction as the record it makes, or it points to a permanent record that
+  carries its own status (for example a Pay a person transfer and its parts); a reference with no record behind it
+  is "started", never "done".
+- A retry, a "Put right", a cancellation or a file deletion first re-reads the saved records under the company lock
+  (or through a fresh connection when a commit's result is unknown) and compares identity, amounts and status with
+  what was seen before; if anything differs it stops and says so.
+- Tests cover a stop just before the commit, just after it, and a lost commit confirmation.
+
 12. Most important instruction
 Think like a business owner, accountant, developer, database administrator, QA lead, auditor and end user before completing any functionality.
 

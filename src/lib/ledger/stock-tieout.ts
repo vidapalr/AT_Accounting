@@ -29,6 +29,11 @@ export type StockTieOut = {
   differencePaise: bigint;
   byDivision: Array<{ divisionId: number; stockPaise: bigint; booksPaise: bigint }>;
   differences: StockDifference[];
+  /**
+   * Change (16 Dec 2026, tracker 1.61 review D16c), Author: Ravi Shanker Vidapalapati: records whose total agrees but
+   * whose value sits in different divisions in the stock records and the books (profit by division would be wrong).
+   */
+  divisionDiffers: Array<{ kind: string; id: number; stock: Array<[number, bigint]>; books: Array<[number | null, bigint]> }>;
 };
 
 /** Stock records name some sources differently from the books. This maps them to the books' name. */
@@ -47,6 +52,11 @@ export function booksKind(sourceType: string): string {
 export function compareStockToBooks(moves: StockMove[], books: BookLine[]): StockTieOut {
   const stock = new Map<string, bigint>();
   const booked = new Map<string, bigint>();
+  const stockDiv = new Map<string, Map<number, bigint>>();
+  const booksDiv = new Map<string, Map<number | null, bigint>>();
+  const addTo = <K,>(m: Map<string, Map<K, bigint>>, key: string, d: K, v: bigint) => {
+    const inner = m.get(key) ?? new Map<K, bigint>(); inner.set(d, (inner.get(d) ?? 0n) + v); m.set(key, inner);
+  };
   const divisions = new Map<number, { stockPaise: bigint; booksPaise: bigint }>();
   const div = (id: number) => {
     const d = divisions.get(id) ?? { stockPaise: 0n, booksPaise: 0n };
@@ -59,12 +69,14 @@ export function compareStockToBooks(moves: StockMove[], books: BookLine[]): Stoc
   for (const m of moves) {
     const key = `${booksKind(m.sourceType)}#${m.sourceId}`;
     stock.set(key, (stock.get(key) ?? 0n) + m.paise);
+    addTo(stockDiv, key, m.divisionId, m.paise);
     div(m.divisionId).stockPaise += m.paise;
     stockPaise += m.paise;
   }
   for (const b of books) {
     const key = `${b.sourceType}#${b.sourceId}`;
     booked.set(key, (booked.get(key) ?? 0n) + b.paise);
+    addTo(booksDiv, key, b.divisionId, b.paise);
     if (b.divisionId !== null) div(b.divisionId).booksPaise += b.paise;
     booksPaise += b.paise;
   }
@@ -80,10 +92,22 @@ export function compareStockToBooks(moves: StockMove[], books: BookLine[]): Stoc
   }
   differences.sort((a, b) => a.kind.localeCompare(b.kind) || a.id - b.id);
 
+  const divisionDiffers: StockTieOut["divisionDiffers"] = [];
+  for (const key of stock.keys()) {
+    if (!booked.has(key) || stock.get(key) !== booked.get(key)) continue;
+    const sd = [...(stockDiv.get(key) ?? new Map<number, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => a[0] - b[0]);
+    const bd = [...(booksDiv.get(key) ?? new Map<number | null, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => (a[0] ?? -1) - (b[0] ?? -1));
+    if (JSON.stringify(sd.map(([d, v]) => [d, String(v)])) !== JSON.stringify(bd.map(([d, v]) => [d, String(v)]))) {
+      const [kind, id] = key.split("#");
+      divisionDiffers.push({ kind, id: Number(id), stock: sd, books: bd });
+    }
+  }
+
   return {
     stockPaise, booksPaise, differencePaise: booksPaise - stockPaise,
     byDivision: [...divisions].map(([divisionId, v]) => ({ divisionId, ...v })).sort((a, b) => a.divisionId - b.divisionId),
     differences,
+    divisionDiffers,
   };
 }
 

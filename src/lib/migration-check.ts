@@ -123,6 +123,10 @@ export const MIGRATION_MARKERS: Marker[] = [
   // Tracker 1.61 review D16-01: the Owner money entry a tax payment was already booked as.
   { file: "138_tax_challan_owner_money_link", table: "acct_tax_challans", column: "owner_money_id" },
   { file: "138_tax_challan_owner_money_link", table: "acct_tax_challans", index: "uq_tax_challan_owner_money" },
+  // Tracker 1.61 review D16c (16 Dec 2026): Pay a person transfer records and the receipt "upload in progress" state.
+  { file: "139_payment_transfers_and_receipt_uploads", table: "acct_payment_transfers", index: "uq_payment_transfer_key" },
+  { file: "139_payment_transfers_and_receipt_uploads", table: "acct_payment_transfer_parts", index: "uq_payment_transfer_part" },
+  { file: "139_payment_transfers_and_receipt_uploads", table: "acct_tax_documents", column: "status", enumValue: "UPLOADING" },
   // 120 and 123 only change data (cost accounts no longer demand a branch); checked when a group or division cost is saved.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },

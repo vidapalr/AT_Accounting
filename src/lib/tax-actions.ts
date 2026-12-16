@@ -10,7 +10,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
-import { attachReceiptCore, cancelChallanCore, saveChallanCore, setPaidFromCore } from "@/lib/tax/challan-save";
+import { attachReceiptCore, cancelChallanCore, recoverReceiptUploads, saveChallanCore, setPaidFromCore } from "@/lib/tax/challan-save";
 import { refreshScreens } from "@/lib/refresh";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { nextCode } from "@/lib/codes";
@@ -131,6 +131,15 @@ export async function addChallanAction(form: FormData): Promise<void> {
   refreshScreens(BASE);
   if (saved.outcome === "already") go(CHALLANS, { ...back, saved: `This payment was already saved (the form was sent twice); it is saved once.${receiptNote}` });
   go(CHALLANS, { ...back, saved: `Tax payment saved.${receiptNote}` });
+}
+
+/** "Finish unfinished uploads" (review D16c): finishes or clears receipt uploads left in the middle 2+ minutes ago. */
+export async function recoverReceiptUploadsAction(form: FormData): Promise<void> {
+  const user = await requireAccess("tax");
+  const year = yearOf(form);
+  const r = await recoverReceiptUploads(db, user.legal_business_id, user.id, { olderThanMinutes: 2 });
+  refreshScreens(BASE);
+  go(CHALLANS, { year: String(year ?? ""), saved: `Unfinished uploads: ${r.finished} finished, ${r.cleared} cleared (their file was missing or the payment removed).` });
 }
 
 /** "Upload receipt" (or "Replace") on a saved tax payment's row (tracker 1.61 review D16b). */
@@ -263,7 +272,8 @@ export async function removeTaxPaperAction(form: FormData): Promise<void> {
   const page = text(form, "back") === "loans" ? `${BASE}/loans` : STATEMENT;
   const paperId = Number(text(form, "id"));
   await on089(page, year, async () => {
-    const [r] = await db.execute(`UPDATE acct_tax_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ? AND status <> 'REMOVED'`, [user.legal_business_id, paperId]);
+    // Review D16c (16 Dec 2026): only an ACTIVE paper is removed here (an upload in progress is left to its own steps).
+    const [r] = await db.execute(`UPDATE acct_tax_documents SET status = 'REMOVED' WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [user.legal_business_id, paperId]);
     if (Number((r as { affectedRows?: number }).affectedRows ?? 0) > 0) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "TAX_PAPER_REMOVED", subject: "TAX_DOCUMENT", subjectId: paperId, details: { year } });
   });
   revalidatePath(BASE);

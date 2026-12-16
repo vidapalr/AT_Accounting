@@ -43,6 +43,8 @@ const messages: Record<string, string> = {
   "sent-for-approval": "This is above your approval limit, so it was not posted. It has been sent for approval. Follow it on the Approvals page.",
   "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
   // Review D16b (16 Dec 2026): a form with no valid one-time reference is refused.
+  "already-saved": "This same form was already saved directly earlier, so it was not also sent for approval.",
+  "no-protection": "Duplicate protection is not set up (database file 135). Nothing was saved or sent.",
   "reload-form": "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
 };

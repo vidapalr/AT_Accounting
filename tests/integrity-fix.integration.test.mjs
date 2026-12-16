@@ -214,3 +214,77 @@ test("D16b: one correction path: the older button runs the shared routine and is
   assert.doesNotMatch(page, /reverseStaleEntriesAction/);
   assert.match(page, /href="#integrity"/);
 });
+
+// ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati: the moment between the check and the press ----
+async function plantCopy(id, amount, no) {
+  const [[e]] = await pool.query("SELECT financial_year_id, accounting_period_id FROM acct_journal_entries WHERE legal_business_id = ? AND source_id = ? AND source_type = 'OWNER_MONEY' LIMIT 1", [C, id]);
+  const [ins] = await pool.query(
+    `INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, source_type, source_id, status, created_by)
+     VALUES (?, ?, ?, ?, '2026-12-10', 'copy', 'OWNER_MONEY', ?, 'DRAFT', 1)`, [C, e.financial_year_id, e.accounting_period_id, no, id]);
+  await pool.query("INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, debit, credit) VALUES (?, ?, 1, ?, ?, '0.00'), (?, ?, 2, ?, '0.00', ?)",
+    [ins.insertId, C, ACC.cash, amount, ins.insertId, C, ACC.capital, amount]);
+  await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [ins.insertId]);
+  return ins.insertId;
+}
+const reversalsOf = (id) => count2(`SELECT COUNT(*) AS n FROM acct_journal_reversals r JOIN acct_journal_entries o ON o.id = r.original_journal_id WHERE r.legal_business_id = ? AND o.source_type = 'OWNER_MONEY' AND o.source_id = ?`, [C, id]);
+
+test("D16c: the record changes between the check and the press: the duplicate is not reversed", { skip: !enabled }, async () => {
+  const { fixFindings } = await import("../src/lib/ledger/integrity-fix.ts");
+  const id = await ownerMoney("610.00");
+  await pool.query("UPDATE acct_owner_money SET amount = '600.00' WHERE id = ?", [id]);
+  await postNow();                                            // wrong copy ₹600
+  await pool.query("UPDATE acct_owner_money SET amount = '610.00' WHERE id = ?", [id]);
+  await plantCopy(id, "610.00", `C610-${id}`);                // right copy ₹610
+  const check = ok(await getBooksIntegrity(pool, C, today), "duplicates");
+  const f = check.findings.find((x) => x.sourceId === id);
+  assert.equal(f.fix, "reverse-entry"); assert.equal(f.liveIds.length, 2); assert.ok(f.recordSig);
+  // Between the check and the press, the record is edited to ₹600: the ₹600 copy would now be the right one.
+  await pool.query("UPDATE acct_owner_money SET amount = '600.00' WHERE id = ?", [id]);
+  const s = await fixFindings(pool, owner, check, [f]);
+  assert.equal(s.fixed, 0); assert.match(s.failed[0], /figures changed since the check/);
+  assert.equal(await reversalsOf(id), 0, "nothing reversed");
+});
+
+test("D16c: another copy appears, or the kept copy is reversed, between the check and the press: nothing changes", { skip: !enabled }, async () => {
+  const { fixFindings } = await import("../src/lib/ledger/integrity-fix.ts");
+  const { reverseJournalInTx } = await import("../src/lib/ledger/reverse-in-tx.ts");
+  const id = await ownerMoney("720.00");
+  await pool.query("UPDATE acct_owner_money SET amount = '700.00' WHERE id = ?", [id]);
+  await postNow();
+  await pool.query("UPDATE acct_owner_money SET amount = '720.00' WHERE id = ?", [id]);
+  const kept = await plantCopy(id, "720.00", `C720-${id}`);
+  let check = ok(await getBooksIntegrity(pool, C, today), "duplicates");
+  let f = check.findings.find((x) => x.sourceId === id);
+  await plantCopy(id, "720.00", `C720b-${id}`);              // a third copy appears
+  let s = await fixFindings(pool, owner, check, [f]);
+  assert.equal(s.fixed, 0); assert.match(s.failed[0], /entries changed/);
+  assert.equal(await reversalsOf(id), 0);
+  // Fresh check (three copies, two match: left for a person). A person reverses one matching copy by hand; check again.
+  const conn = await pool.getConnection();
+  try { await conn.beginTransaction(); await reverseJournalInTx(conn, { businessId: C, userId: 1, journalId: kept, reason: "by hand" }); await conn.commit(); } finally { conn.release(); }
+  check = ok(await getBooksIntegrity(pool, C, today), "duplicates");
+  f = check.findings.find((x) => x.sourceId === id);
+  assert.equal(f.fix, "reverse-entry");
+  // Between this check and the press, the kept copy is reversed by someone else: the set differs, nothing changes.
+  const keepNow = f.liveIds.find((x) => !f.journalIds.includes(x));
+  const c2 = await pool.getConnection();
+  try { await c2.beginTransaction(); await reverseJournalInTx(c2, { businessId: C, userId: 1, journalId: keepNow, reason: "by hand" }); await c2.commit(); } finally { c2.release(); }
+  s = await fixFindings(pool, owner, check, [f]);
+  assert.equal(s.fixed, 0);
+  assert.equal((await live(id)).length, 1, "the last live copy is never reversed by the stale finding");
+});
+
+test("D16c: a changed record edited again between the check and the press is not reposted from the older view", { skip: !enabled }, async () => {
+  const { fixFindings } = await import("../src/lib/ledger/integrity-fix.ts");
+  const id = await ownerMoney("800.00");
+  await postNow();
+  await pool.query("UPDATE acct_owner_money SET amount = '810.00' WHERE id = ?", [id]);
+  const check = ok(await getBooksIntegrity(pool, C, today), "changed");
+  const f = check.findings.find((x) => x.sourceId === id);
+  await pool.query("UPDATE acct_owner_money SET amount = '820.00' WHERE id = ?", [id]);
+  const s = await fixFindings(pool, owner, check, [f]);
+  assert.equal(s.fixed, 0); assert.match(s.failed[0], /figures changed/);
+  assert.deepEqual((await live(id)).map((x) => x.amount), ["800.00"], "untouched");
+  assert.ok((await fixCheck(pool, owner, "changed", today)).fixed >= 1, "a fresh check puts it right");
+  assert.deepEqual((await live(id)).map((x) => x.amount), ["820.00"]);
+});
