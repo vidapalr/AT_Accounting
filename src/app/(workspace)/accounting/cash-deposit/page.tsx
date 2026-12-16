@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Suspense } from "react";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -72,6 +73,7 @@ async function Content({ searchParams }: Props) {
         <EmptyState>No cash drawer you can use.</EmptyState>
       ) : (
         <form action={depositCashAction} style={{ ...box, display: "grid", gap: 14, maxWidth: 520 }}>
+          <input type="hidden" name="submit_token" value={randomUUID()} />{/* 1.70: one-time reference, a new one each time the page is shown */}
           <Field label="From cash drawer">
             <select name="cash_account_id" defaultValue={String(accountId)} style={field}>
               {drawers.map((d) => <option key={String(d.id)} value={String(d.id)}>{String(d.cash_name)}</option>)}

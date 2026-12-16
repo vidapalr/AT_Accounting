@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 
 import CashCounter from "@/components/accounting/CashCounter";
 import { Suspense } from "react";
@@ -16,7 +17,7 @@ import { voucherTypeFor } from "@/lib/voucher-math";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; why?: string }>;
 };
 
 function money(value: string | number): string {
@@ -29,7 +30,7 @@ function money(value: string | number): string {
 async function Content({ params, searchParams }: Props) {
   const user = await requireAccess("expenses");
   const { id } = await params;
-  const { result } = await searchParams;
+  const { result, why } = await searchParams;
   const expenseId = Number(id);
 
   if (!Number.isSafeInteger(expenseId) || expenseId <= 0) {
@@ -195,6 +196,10 @@ async function Content({ params, searchParams }: Props) {
             : result === "already-in-books" ? "This cost is already in the books, so its branch cannot be changed here."
             : result === "recorded"
             ? "Payment recorded successfully."
+            : result === "already" ? "Already saved (the form was sent twice). Nothing was paid twice."
+            : result === "needs-check" ? `This form was saved before, but that payment now differs (${why ?? "see the list"}). Nothing was saved again; check the payments below.`
+            : result === "reopen" ? "This form is old or incomplete. Nothing was saved. Open the page again and enter the payment."
+            : result === "no-reference-table" ? "Duplicate protection is not set up (database file 135). Nothing was saved."
             : result === "cash-notes"
             ? "Payment not saved: the counted notes do not add up to the amount. Check the notes and the change (in notes or by UPI)."
             : `Payment not saved: ${result}`}
@@ -213,6 +218,7 @@ async function Content({ params, searchParams }: Props) {
           }}
         >
           <h2>Add Payment</h2>
+          <input type="hidden" name="submit_token" value={randomUUID()} />{/* 1.70: one-time reference, a new one each time the page is shown */}
           <input
             type="hidden"
             name="expense_id"

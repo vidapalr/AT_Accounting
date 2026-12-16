@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Suspense } from "react";
 import type { RowDataPacket } from "mysql2";
 
@@ -80,6 +81,7 @@ async function Content({ searchParams }: Props) {
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Record money</h2>
         <form action={recordOwnerMoneyAction} style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", alignItems: "end" }}>
+          <input type="hidden" name="submit_token" value={randomUUID()} />{/* 1.70: one-time reference, a new one each time the page is shown */}
           <label>What happened
             <select name="direction" defaultValue="IN" style={field}>
               <option value="IN">I put money in</option>
