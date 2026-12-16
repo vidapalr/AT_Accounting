@@ -163,6 +163,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 134 | 134_quality_documents.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
 | 135 | 135_operation_keys.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
 | 136 | 136_approval_post_attempt.sql | Verified |  |  | Present (live check 15 Dec 2026) | [live-checks/2026-12-15-full.md](live-checks/2026-12-15-full.md) |
+| 137 | 137_tax_challan_paid_from.sql | Unknown |  |  |  |  |
 
 ## Evidence (live checks)
 

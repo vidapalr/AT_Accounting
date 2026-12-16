@@ -2,6 +2,15 @@
 
 Copy this list into the pull request or delivery note and tick each line. A change is not done until every line is ticked or marked "not needed" with a reason.
 
+## 0. Think first (owner, 16 Dec 2026; full text docs/ENGINEERING_STANDARDS.md)
+- [ ] Whole business flow understood end to end; existing code, related modules, tables, reports and background jobs listed.
+- [ ] Similar functionality searched for and reused.
+- [ ] Positive, negative, boundary and failure scenarios written down before coding (double click, two users, lost connection, half-done, retry, job twice, older finishing after newer, saved but not refreshed).
+- [ ] Existing production data and older records considered; missing requirements shared with the owner before building.
+- [ ] Money: accounts, amount, date, method, account / drawer / funding source, partial / excess, cancel / refund / reversal, closed periods, rounding; effect on stock, cash, bank, dues, P&L, balance sheet, trial balance.
+- [ ] The same issue looked for elsewhere in the application.
+- [ ] Delivery has the 11-point completion report.
+
 ## 1. Plan
 - [ ] The item is on the Master Tracker with its priority; the tracker line says what "done" means.
 - [ ] Decided which module it belongs to (see `src/lib/navigation.ts` modules) and which roles may use it (`src/lib/access.ts`).

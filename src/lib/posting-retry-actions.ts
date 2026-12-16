@@ -41,7 +41,14 @@ export async function reverseStaleEntriesAction(): Promise<void> {
     for (const s of sync.stale) {
       const r = await autoReverseForEdit(conn, {
         businessId, userId: user.id, sourceType: s.sourceType, sourceId: s.sourceId,
-        reason: s.changed ? "Record changed after it was posted" : "Record cancelled after it was posted",
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (16 Dec 2026, tracker 1.61, found by the integrity check): a changed record's reason starts with
+         * "Edited:". Before: "Record changed after it was posted", which automatic posting does not treat as an edit,
+         * so the changed record was reversed and then never posted again (reproduced on a copy of the test books:
+         * sales receipt 900414 stayed out). Now: automatic posting posts it again with its new figures.
+         */
+        reason: s.changed ? "Edited: record changed after it was posted" : "Record cancelled after it was posted",
       });
       if (r.ok) reversed += r.reversed;
       else if (r.reason === "period-closed") closed.push(r.journalNo ?? s.journalNo);
@@ -57,7 +64,8 @@ export async function reverseStaleEntriesAction(): Promise<void> {
     conn.release();
   }
   if (!failed && reversed > 0) {
-    try { await autoPostPending(db, user.legal_business_id, { manual: true }); } catch { /* the 15-minute job posts them */ }
+    // Tracker 1.61: a failure here is logged, not hidden (before: ignored); the timed job posts them later.
+    try { await autoPostPending(db, user.legal_business_id, { manual: true }); } catch (e) { console.error("Posting after putting entries right failed; the timed job will post them:", e); }
   }
   const note = failed ? "fix-error" : `fixed-${reversed}${closed.length ? `-closed-${closed.length}` : ""}`;
   redirect(`/accounting/health?retry=${note}${closed.length ? `&closed=${encodeURIComponent(closed.join(", ").slice(0, 300))}` : ""}`);

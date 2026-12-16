@@ -7,7 +7,7 @@ import "server-only";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
-import { isMissingTable } from "@/lib/db-errors";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { businessSettings } from "@/lib/business-settings";
 import { getBalanceReport, getDailySeries, getProfitReport } from "@/lib/reports/report-data";
 import { toPaise } from "@/lib/reports/money";
@@ -86,15 +86,33 @@ export async function taxTablesReady(): Promise<boolean> {
   }
 }
 
-export type Challan = { id: number; kind: string; paidOn: string; amount: bigint; bsrCode: string | null; serial: string | null; note: string };
+export type Challan = { id: number; kind: string; paidOn: string; amount: bigint; bsrCode: string | null; serial: string | null; note: string; paidFrom: string | null; paidFromLabel: string | null };
 
+/**
+ * Change (16 Dec 2026, tracker 1.61 part C), Ravi Shanker Vidapalapati: also reads where each payment was paid from
+ * (and the account's name). Before migration 137 the column does not exist: paidFrom is null for all ("not recorded").
+ */
 export async function loadChallans(businessId: number, year: number): Promise<Challan[]> {
-  const r = await rows089(
-    `SELECT id, kind, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, amount, bsr_code, challan_serial, note
-       FROM acct_tax_challans WHERE legal_business_id = ? AND tax_year = ? AND status = 'ACTIVE' ORDER BY paid_on, id`,
-    [businessId, year]
-  );
-  return r.map((c) => ({ id: Number(c.id), kind: String(c.kind), paidOn: String(c.paid_on), amount: toPaise(c.amount), bsrCode: c.bsr_code ? String(c.bsr_code) : null, serial: c.challan_serial ? String(c.challan_serial) : null, note: String(c.note ?? "") }));
+  let r: Row[];
+  try {
+    r = await rows089(
+      `SELECT c.id, c.kind, DATE_FORMAT(c.paid_on, '%Y-%m-%d') AS paid_on, c.amount, c.bsr_code, c.challan_serial, c.note, c.paid_from,
+              COALESCE(CONCAT('Bank: ', b.bank_name, IF(b.account_number_last4 IS NULL, '', CONCAT(' ••', b.account_number_last4))), CONCAT('Cash: ', k.cash_name)) AS account_label
+         FROM acct_tax_challans c
+         LEFT JOIN acct_bank_accounts b ON b.id = c.bank_account_id AND b.legal_business_id = c.legal_business_id
+         LEFT JOIN acct_cash_accounts k ON k.id = c.cash_account_id AND k.legal_business_id = c.legal_business_id
+        WHERE c.legal_business_id = ? AND c.tax_year = ? AND c.status = 'ACTIVE' ORDER BY c.paid_on, c.id`,
+      [businessId, year]
+    );
+  } catch (error) {
+    if (!isMissingColumn(error)) throw error;
+    r = await rows089(
+      `SELECT id, kind, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, amount, bsr_code, challan_serial, note, NULL AS paid_from, NULL AS account_label
+         FROM acct_tax_challans WHERE legal_business_id = ? AND tax_year = ? AND status = 'ACTIVE' ORDER BY paid_on, id`,
+      [businessId, year]
+    );
+  }
+  return r.map((c) => ({ id: Number(c.id), kind: String(c.kind), paidOn: String(c.paid_on), amount: toPaise(c.amount), bsrCode: c.bsr_code ? String(c.bsr_code) : null, serial: c.challan_serial ? String(c.challan_serial) : null, note: String(c.note ?? ""), paidFrom: c.paid_from ? String(c.paid_from) : null, paidFromLabel: c.account_label ? String(c.account_label) : null }));
 }
 
 export type StatementTds = { deductor: string; tan: string; amountPaid: bigint; tds: bigint };

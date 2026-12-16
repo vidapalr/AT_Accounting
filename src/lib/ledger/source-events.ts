@@ -41,6 +41,7 @@ import {
   partySetoffEntry,
   fixedAssetPurchaseEntry,
   ownerMoneyEntry,
+  taxChallanEntry,
   cashTakenEntry,
   cashDepositEntry,
   changeSettlementEntry,
@@ -741,6 +742,28 @@ export async function buildLedgerDrafts(
         id: Number(o.id), entryNo: str(o.entry_no), direction: str(o.direction) === "OUT" ? "OUT" : "IN", date: str(o.d),
         amount: str(o.amount), note: str(o.note), dims: dims(null, null), settlement,
       });
+    });
+  }
+
+  /*
+   * ------------------------------------ income tax paid from the business (tracker 1.61 part C, 16 Dec 2026)
+   * Author: Ravi Shanker Vidapalapati. Only challans saying they were paid from a business bank account or cash
+   * drawer; the owner's own money is not a business movement. Before migration 137 the column does not exist: none,
+   * and the gap is noted (the integrity check lists such challans as "paid from not recorded").
+   */
+  const challans = await selectOptional(
+    conn,
+    `SELECT id, kind, paid_from, bank_account_id, cash_account_id, challan_serial, amount, DATE_FORMAT(paid_on, '%Y-%m-%d') AS d
+     FROM acct_tax_challans
+     WHERE legal_business_id = ? AND status = 'ACTIVE' AND paid_from IN ('BUSINESS_BANK', 'BUSINESS_CASH') ORDER BY paid_on, id`,
+    [businessId]
+  );
+  for (const c of challans) {
+    const label = `Income tax payment ${str(c.id)}`;
+    add(label, () => {
+      const settlement = settle(label, str(c.paid_from), str(c.paid_from) === "BUSINESS_BANK" ? c.bank_account_id : null, str(c.paid_from) === "BUSINESS_CASH" ? c.cash_account_id : null);
+      if (!settlement) return null;
+      return taxChallanEntry({ id: Number(c.id), date: str(c.d), amount: str(c.amount), kind: str(c.kind), serial: str(c.challan_serial), settlement });
     });
   }
 

@@ -115,6 +115,8 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "134_quality_documents", table: "acct_quality_doc_versions" },
   { file: "135_operation_keys", table: "acct_operation_keys" },
   { file: "136_approval_post_attempt", table: "acct_approval_requests", column: "post_attempt" },
+  // Tracker 1.61 part C (16 Dec 2026): where each income tax payment was paid from.
+  { file: "137_tax_challan_paid_from", table: "acct_tax_challans", column: "paid_from" },
   // 120 and 123 only change data (cost accounts no longer demand a branch); checked when a group or division cost is saved.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },

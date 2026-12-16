@@ -27,3 +27,7 @@ in conflict. Rehearse it on the real merge after going live, and write the commi
 undo). Each request still "Needs checking" goes on the "Unresolved items" list in the master tracker, because versions
 before 1.60 list such requests among finished ones without a status or reason. Undo releases newest first: undo
 2026-12-15 (with step 9) before any older one.
+
+**Several merges for one release** (15 Dec 2026, Ravi Shanker Vidapalapati): when a release is merged in parts (as
+2026-12-15 was, six merges), list every merge with its parents in section 1 and revert all of them newest first,
+each with `--no-commit`, before taking the records and committing once.
