@@ -59,3 +59,11 @@ test("same total, different division: listed; same division: not listed; split t
   const none = compareStockToBooks([{ sourceType: "PURCHASE", sourceId: 1, divisionId: 10, paise: 5000n }], [{ sourceType: "PURCHASE_RECEIPT", sourceId: 1, divisionId: null, paise: 5000n }]);
   assert.equal(none.divisionDiffers.length, 1, "books with no division count as a different division");
 });
+
+test("review D16d: a record with BOTH a wrong amount and a wrong division is reported under both", () => {
+  const r = compareStockToBooks([{ sourceType: "PURCHASE", sourceId: 8, divisionId: 10, paise: 10000n }], [{ sourceType: "PURCHASE_RECEIPT", sourceId: 8, divisionId: 20, paise: 9900n }]);
+  assert.deepEqual(r.differences.map((d) => [d.kind, d.id, d.reason]), [["PURCHASE_RECEIPT", 8, "AMOUNT_DIFFERS"]], "the ₹1 difference");
+  assert.deepEqual(r.divisionDiffers.map((d) => `${d.kind}#${d.id}`), ["PURCHASE_RECEIPT#8"], "and the division");
+  const same = compareStockToBooks([{ sourceType: "PURCHASE", sourceId: 9, divisionId: 10, paise: 10000n }], [{ sourceType: "PURCHASE_RECEIPT", sourceId: 9, divisionId: 10, paise: 9900n }]);
+  assert.equal(same.divisionDiffers.length, 0, "a wrong amount in the right division is only an amount problem");
+});

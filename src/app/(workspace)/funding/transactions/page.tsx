@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 
 import Link from "next/link";
 import { Suspense } from "react";
@@ -38,6 +39,9 @@ const messages: Record<string, string> = {
   "pay-too-much": "That is more than the principal still owed to this investor.",
   "pay-paid-to": "The 'Paid to' account must be one of this investor's own bank accounts.",
   "pay-failed": "Unable to save the payment.",
+  // Review D16d (16 Dec 2026): one-time reference on the payment form.
+  "pay-no-reference": "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.",
+  "pay-needs-check": "This form was saved before, but the saved payment differs from it now. Nothing was paid again; check it in the list below.",
   confirmed: "Receipt confirmed. It now counts for the investor and reaches the books by itself.",
   cancelled: "Draft receipt cancelled.",
   invalid: "Please check the receipt details.",
@@ -336,6 +340,8 @@ async function FundingTransactionsContent({
           <p className={styles.note}>An active agreement and a bank or cash account are needed first.</p>
         ) : (
           <form action={createInvestorPaymentAction} className={styles.formGrid}>
+            {/* Review D16d (16 Dec 2026): one-time reference; a double click or a resent form pays once. */}
+            <input type="hidden" name="submit_token" value={randomUUID()} />
             <Field label="Funding Agreement">
               <select name="agreement_id" defaultValue="" required>
                 <option value="" disabled>Select funding agreement</option>

@@ -6,10 +6,8 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
-import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
 import { splitParts, type TransferLine } from "@/lib/pay-person";
-import { closeTransfer, finishTransfer, runTransfer, type PartDeps, type TransferOutcome } from "@/lib/pay-person-transfer";
+import { closeTransfer, finishTransfer, realParts, runTransfer, type TransferOutcome } from "@/lib/pay-person-transfer";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -95,43 +93,3 @@ function done(partyId: number, r: TransferOutcome): never {
   if (r.outcome === "refused") redirect(`/accounting/pay-person?party=${partyId}&error=${encodeURIComponent(r.message)}`);
   redirect(`/accounting/money-by-place?tab=statement&person=p${partyId}&${r.outcome === "done" ? "saved" : "error"}=${encodeURIComponent(r.message)}`);
 }
-
-const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
-
-/** The real part makers: the supplier payment and investor payment saves, each with the part's own reference. */
-const realParts: PartDeps = {
-  async supplier(user, p, t, opKey) {
-    const f = new FormData();
-    f.set("supplier_id", String(p.supplierId));
-    f.set("payment_date", t.date);
-    f.set("amount", rupees(p.amountPaise));
-    f.set("payment_method", t.method);
-    f.set("payment_source", "BUSINESS_BANK");
-    f.set("source_bank_account_id", String(t.bankId));
-    f.set("payment_reference", t.reference);
-    f.set("remarks", `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`);
-    f.set("op_key", opKey);
-    let url = "";
-    try {
-      await paySupplierCore(user, f, { activeDivisionId: p.divisionId ?? 0 });
-    } catch (e) {
-      if (!(e instanceof SupplierPayOutcome)) throw e;
-      url = e.url;
-    }
-    const batch = /\/accounting\/pay-supplier\/([^/?]+)\?result=created/.exec(url)?.[1];
-    if (!batch) return { ok: false, reason: /result=([a-z-]+)/.exec(url)?.[1] ?? "not saved" };
-    // Also when found already made: the transfer number and their account are written again (same values).
-    await db.execute(
-      `UPDATE acct_purchase_payments SET transfer_no = ?, paid_to_bank_account_id = ? WHERE legal_business_id = ? AND batch_no = ?`,
-      [t.transferNo, t.paidTo, user.legal_business_id, decodeURIComponent(batch)]);
-    return { ok: true, no: decodeURIComponent(batch), type: "SUPPLIER_PAYMENT_BATCH" };
-  },
-  async investor(user, p, t, opKey) {
-    const r = await createInvestorPaymentCore(user, {
-      agreementId: p.agreementId ?? 0, kind: p.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", treatment: p.treatment ?? "PROFIT_SHARE",
-      date: t.date, amount: p.amountPaise, method: t.method, account: `BANK:${t.bankId}`, reference: t.reference,
-      remarks: `${t.transferNo}${t.remarks ? ` ${t.remarks}` : ""}`, paidToBankAccountId: t.paidTo, transferNo: t.transferNo, opKey,
-    });
-    return r.no ? { ok: true, no: r.no, type: "FUNDING_TRANSACTION" } : { ok: false, reason: r.outcome };
-  },
-};

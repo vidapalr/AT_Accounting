@@ -10,6 +10,7 @@ Copy this list into the pull request or delivery note and tick each line. A chan
 - [ ] Money: accounts, amount, date, method, account / drawer / funding source, partial / excess, cancel / refund / reversal, closed periods, rounding; effect on stock, cash, bank, dues, P&L, balance sheet, trial balance.
 - [ ] The same issue looked for elsewhere in the application.
 - [ ] Transaction lifecycle (owner, 16 Dec 2026): the reference shows started / partly done / done / failed, never "done" by itself; every retry, cancel, reversal or delete re-reads the saved records and checks identity, amounts, links and status; same rule for screens, approvals, assistant drafts, timed jobs and recovery; tested with a stop just before and just after each commit and a lost commit confirmation.
+- [ ] Every way the transaction can be created, approved, interrupted, retried, cancelled, reversed, replaced or closed is listed; the saved transaction is read back and compared before "saved" is shown; conflicting actions (Save vs Cancel, Finish vs Close, older vs newer attempt) tested at the same moment; records, entries, documents, history and screen messages agree; tested through the real actions and database routines; every fixed defect has a regression test.
 - [ ] Delivery has the 11-point completion report.
 
 ## 1. Plan

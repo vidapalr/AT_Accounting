@@ -127,6 +127,10 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "139_payment_transfers_and_receipt_uploads", table: "acct_payment_transfers", index: "uq_payment_transfer_key" },
   { file: "139_payment_transfers_and_receipt_uploads", table: "acct_payment_transfer_parts", index: "uq_payment_transfer_part" },
   { file: "139_payment_transfers_and_receipt_uploads", table: "acct_tax_documents", column: "status", enumValue: "UPLOADING" },
+  // Tracker 1.61 review D16d: part states MAKING / NEEDS_CHECK and the receipt file fingerprint.
+  { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_payment_transfer_parts", column: "status", enumValue: "NEEDS_CHECK" },
+  { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_payment_transfer_parts", column: "making_since" },
+  { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_tax_documents", column: "file_sha256" },
   // 120 and 123 only change data (cost accounts no longer demand a branch); checked when a group or division cost is saved.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },

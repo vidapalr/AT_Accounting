@@ -10,6 +10,7 @@ import { getBooksIntegrity } from "@/lib/ledger/integrity";
 import { todayInIndia } from "@/lib/reports/money";
 import { retryPostingAction } from "@/lib/posting-retry-actions";
 import { fixIntegrityCheckAction } from "@/lib/integrity-fix-actions";
+import { findingsStamp } from "@/lib/ledger/integrity-rules";
 import { FIXABLE_CHECKS } from "@/lib/ledger/integrity-fix";
 import { getStockTieOut } from "@/lib/ledger/stock-tieout";
 import { missingMigrations } from "@/lib/migration-check";
@@ -24,7 +25,7 @@ const WORDS: Record<string, string> = {
 };
 const nice = (t: string) => WORDS[t] ?? t.toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-type Q = { retry?: string; closed?: string; fixed?: string; already?: string; closedn?: string; failedn?: string; closedlist?: string; failedlist?: string; fixerror?: string };
+type Q = { retry?: string; closed?: string; changed?: string; fixed?: string; already?: string; closedn?: string; failedn?: string; closedlist?: string; failedlist?: string; fixerror?: string };
 async function Content({ searchParams }: { searchParams: Promise<Q> }) {
   const q = await searchParams;
   const { retry, closed } = q;
@@ -125,6 +126,8 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
       <section style={box}>
         <h2 id="integrity" style={{ marginTop: 0 }}>Books integrity</h2>
         {q.fixerror && <p style={bad}>Nothing was put right: the books could not be read just now. Try again in a minute.</p>}
+        {/* Review D16d (16 Dec 2026): the findings differ from what was on the screen: nothing was changed. */}
+        {q.changed !== undefined && <p style={bad}>Nothing was put right: {q.changed === "reopen" ? "this page was opened before an update. Look at the findings below and press again." : `the findings changed since you opened this page (${q.changed} to put right now). Look at them below and press again.`}</p>}
         {q.fixed !== undefined && (
           <p style={Number(q.failedn) > 0 || Number(q.closedn) > 0 ? bad : good}>
             Put right: {q.fixed}. {Number(q.already) > 0 && `Already right: ${q.already}. `}
@@ -155,6 +158,8 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
                       {user.role === "GROUP_OWNER" && (FIXABLE_CHECKS as readonly string[]).includes(c.key) && c.findings.some((f) => f.fix) && (
                         <form action={fixIntegrityCheckAction}>
                           <input type="hidden" name="check" value={c.key} />
+                          {/* Review D16d: exactly the findings shown; the server refuses if they changed. */}
+                          <input type="hidden" name="stamp" value={findingsStamp(c.findings)} />
                           <SubmitButton label={`Put ${c.findings.filter((f) => f.fix).length === 1 ? "this" : `these ${c.findings.filter((f) => f.fix).length}`} right`}
                             question={`Put right ${c.findings.filter((f) => f.fix).length} finding(s) of "${c.title}"? Entries are reversed (they stay in the books, marked reversed) and records are posted again from their current figures; drafts left behind are removed. Nothing in a closed month is changed. This is recorded with your name.`} />
                         </form>

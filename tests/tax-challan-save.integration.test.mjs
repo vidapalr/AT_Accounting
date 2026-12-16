@@ -12,7 +12,7 @@
 // Runs only on a database whose name ends in _test (migrations 135, 137 and 138 applied); fresh company each run.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const T = 980000 + Math.floor(Math.random() * 4000) * 2, OTHER = T + 1;
@@ -287,8 +287,13 @@ test("D16b: two connections: Owner money's tax check sees a tax payment saved af
 
 // ---- Review D16c (16 Dec 2026), Author: Ravi Shanker Vidapalapati: receipt steps around every commit ----
 function memStore() {
-  const files = new Map(); const removed = [];
-  return { files, removed, save: async (b, m, key) => { files.set(key, b); return key; }, exists: async (key) => files.has(key), remove: async (key) => { removed.push(key); files.delete(key); } };
+  const files = new Map(); const removed = []; const state = { unreadable: false };
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  return { files, removed, state,
+    save: async (b, m, key) => { files.set(key, b); return key; },
+    // Review D16d: the same answers as the real storage: ok / missing / different (cut off) / unknown (not readable now).
+    check: async (key, size, want) => { if (state.unreadable) return "unknown"; const b = files.get(key); if (!b) return "missing"; if (b.length !== size || (want && sha(b) !== want)) return "different"; return "ok"; },
+    remove: async (key) => { removed.push(key); files.delete(key); } };
 }
 const docRows = async (challanId) => (await pool.query("SELECT id, status, storage_key FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? ORDER BY id", [T, challanId]))[0];
 const newPayment = async (amount) => (await core.saveChallanCore(pool, user, base({ amount, paidOn: "2026-12-08", paidFrom: "OWN" }))).id;
@@ -347,4 +352,58 @@ test("D16c: every refusal is in the history: empty, too large, wrong type", { sk
   }
   const [h] = await pool.query("SELECT JSON_VALUE(details_json, '$.reason') AS r FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'TAX_RECEIPT_UPLOAD_REFUSED' ORDER BY id", [T, id]);
   assert.deepEqual(h.map((x) => x.r), ["empty", "too-large", "not-pdf-jpg-png"]);
+});
+
+// ---- Review D16d (16 Dec 2026), Author: Ravi Shanker Vidapalapati: older vs newer, cut-off files, unreadable storage ----
+test("D16d: an older unfinished upload never replaces a newer receipt that succeeded (recovery and late finish)", { skip: !enabled }, async () => {
+  const id = await newPayment(70_700n);
+  const st = memStore();
+  // Older attempt (replace) stops before its last step: its row stays in progress with its file.
+  await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: true }, st, (step) => { if (step === "before-c-commit") throw new Error("database gone"); });
+  const older = (await docRows(id)).find((x) => x.status === "UPLOADING");
+  // A newer upload succeeds.
+  const newer = await core.attachReceiptCore(pool, user, { challanId: id, bytes: Buffer.concat([PNG, Buffer.from("newer")]), replace: true }, st);
+  assert.equal(newer.outcome, "added");
+  // Recovery of the older one: it must not take over.
+  const rec = await core.recoverReceiptUploads(pool, T, 1, { challanId: id, olderThanMinutes: 0, store: st });
+  assert.equal(rec.finished, 0); assert.equal(rec.cleared, 1);
+  const rows = await docRows(id);
+  assert.equal(rows.find((x) => x.id === older.id).status, "FAILED");
+  assert.equal(Number(rows.filter((x) => x.status === "ACTIVE").map((x) => x.id)[0]), Number(newer.documentId), "the newer receipt stays the receipt");
+  assert.ok(st.files.has(rows.find((x) => Number(x.id) === Number(newer.documentId)).storage_key), "its file kept");
+});
+
+test("D16d: a cut-off file is never used; a storage that cannot be read now leaves the upload as it is", { skip: !enabled }, async () => {
+  const id = await newPayment(80_800n);
+  const st = memStore();
+  await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st, (step) => { if (step === "before-c-commit") throw new Error("database gone"); });
+  const row = (await docRows(id)).find((x) => x.status === "UPLOADING");
+  // Storage cannot be read: nothing is cleared, nothing deleted.
+  st.state.unreadable = true;
+  let rec = await core.recoverReceiptUploads(pool, T, 1, { challanId: id, olderThanMinutes: 0, store: st });
+  assert.deepEqual(rec, { finished: 0, cleared: 0 });
+  assert.equal((await docRows(id)).find((x) => x.id === row.id).status, "UPLOADING");
+  assert.ok(st.files.has(row.storage_key));
+  // The file turns out cut off: cleared, the bad file removed, never made the receipt.
+  st.state.unreadable = false;
+  st.files.set(row.storage_key, PNG.subarray(0, 8));
+  rec = await core.recoverReceiptUploads(pool, T, 1, { challanId: id, olderThanMinutes: 0, store: st });
+  assert.equal(rec.cleared, 1);
+  assert.equal((await docRows(id)).find((x) => x.id === row.id).status, "FAILED");
+  assert.equal((await docRows(id)).filter((x) => x.status === "ACTIVE").length, 0);
+  // A file cut off while being stored is refused at once (step B), the payment untouched.
+  const cut = { ...memStore() }; const real = cut.save; cut.save = async (b, m, key) => real(b.subarray(0, 5), m, key);
+  const r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, cut);
+  assert.equal(r.outcome, "refused");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_challans WHERE id = ? AND status = 'ACTIVE'", [id]), 1);
+});
+
+test("D16d: an empty file sent from the screen is in the history (the screen action passes it to the shared routine)", { skip: !enabled }, async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/tax-actions.ts", import.meta.url), "utf8");
+  const action = src.slice(src.indexOf("export async function uploadChallanReceiptAction"));
+  assert.doesNotMatch(action.slice(0, action.indexOf("attachReceiptCore")), /file\.size === 0/, "no early return before the shared routine");
+  const id = await newPayment(90_900n);
+  await core.attachReceiptCore(pool, user, { challanId: id, bytes: Buffer.alloc(0), replace: false }, memStore());
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'TAX_RECEIPT_UPLOAD_REFUSED'", [T, id]), 1);
 });

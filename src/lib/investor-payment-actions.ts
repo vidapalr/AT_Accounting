@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 
 import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
 import { requireGroupOwner } from "@/lib/auth";
+import { moneyFormKey } from "@/lib/operation-keys";
 
 const BACK = "/funding/transactions";
 const read = (f: FormData, k: string) => (typeof f.get(k) === "string" ? String(f.get(k)).trim() : "");
@@ -34,6 +35,13 @@ export async function createInvestorPaymentAction(form: FormData) {
     remarks: read(form, "remarks"),
     paidToBankAccountId: Number.isSafeInteger(paidTo) && paidTo > 0 ? paidTo : null,
     transferNo: null,
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.61 review D16d): the form's one-time reference, required. Before: none, so a
+     * double click or a resent form paid the investor twice. Now: the same form saves once; a missing or broken
+     * reference saves nothing ("pay-no-reference"); a payment found by it is compared first ("pay-needs-check").
+     */
+    opKey: moneyFormKey(form),
   });
   revalidatePath(BACK);
   redirect(`${BACK}?result=${outcome.outcome}`);

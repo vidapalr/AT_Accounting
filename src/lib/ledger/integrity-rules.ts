@@ -418,3 +418,21 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
     balanceSheet: sheet,
   };
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.61 review D16d "Put right can correct records the owner never reviewed"): a short
+ * stamp of exactly the findings a "Put right" button would act on (what, which entries, the record's figures). The
+ * Health screen sends the stamp of what the owner saw; the server works it out again and changes nothing if it
+ * differs, so a finding that appeared (or changed) after the screen was opened is never put right unseen.
+ */
+export function findingsStamp(findings: Finding[]): string {
+  const text = findings.filter((f) => f.fix).map((f) => JSON.stringify([f.ref, f.fix, f.journalId ?? null, f.journalIds ?? null, f.liveIds ?? null, f.recordSig ?? null, f.sourceType ?? null, f.sourceId ?? null])).sort().join("\n");
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ c, 2246822519) >>> 0;
+  }
+  return `${findings.filter((f) => f.fix).length}-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
