@@ -17,6 +17,7 @@
  *  - The payment, its reference and its history line are saved together; the receipt file is stored afterwards and
  *    its failure never turns a saved payment into an error.
  */
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import "server-only";
 import type { Pool, PoolConnection, RowDataPacket, ResultSetHeader } from "mysql2/promise";
 
@@ -52,6 +53,25 @@ async function canPayFrom(conn: PoolConnection, businessId: number, from: PaidFr
  */
 async function checkChoice(conn: PoolConnection, businessId: number, from: PaidFrom, o: { date: string; amount: bigint; ownerMoneyId: number | null; separate: boolean; exceptChallanId: number | null }): Promise<number | null> {
   if (!(await canPayFrom(conn, businessId, from))) throw new TaxSaveRefused("That bank account or cash drawer is not available. Choose again.");
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (17 Dec 2026, tracker 1.70 part 2): income tax paid from a cash drawer is checked against the cash in it on
+   * every day from the date paid to today (drawerCashOutProblem, under the company lock). When a payment is being
+   * corrected and stays in the same drawer on a date not earlier than before, only the extra cash is checked (the
+   * old amount is already in the drawer's movements). Before: not checked.
+   */
+  if (from.paidFrom === "BUSINESS_CASH") {
+    let need = o.amount;
+    if (o.exceptChallanId !== null) {
+      const [old] = await conn.execute<Row[]>(`SELECT paid_from, cash_account_id, DATE_FORMAT(paid_on, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, status FROM acct_tax_challans WHERE legal_business_id = ? AND id = ?`, [businessId, o.exceptChallanId]);
+      const was = old[0];
+      if (was && was.status === "ACTIVE" && was.paid_from === "BUSINESS_CASH" && Number(was.cash_account_id) === from.cashAccountId && o.date >= String(was.d)) need = o.amount - BigInt(String(was.paise));
+    }
+    if (need > 0n) {
+      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: from.cashAccountId, date: o.date, amountPaise: need });
+      if (problem) throw new TaxSaveRefused(problem);
+    }
+  }
   if (isBusinessMoney(from) && !o.separate) {
     const [same] = await conn.execute<Row[]>(
       `SELECT o.entry_no FROM acct_owner_money o

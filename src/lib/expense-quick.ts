@@ -1,4 +1,5 @@
 import "server-only";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { DocNumberError, documentPrefix } from "@/lib/doc-numbers";
@@ -131,6 +132,12 @@ export async function recordQuickExpense(conn: PoolConnection, e: QuickExpense):
   return { id: saved.insertId, expenseNo };
 }
 
+function rupeesToPaise(v: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(v.trim());
+  if (!m) throw new QuickExpenseError("The amount is not valid.");
+  return BigInt(m[1]) * 100n + BigInt((m[2] ?? "").padEnd(2, "0"));
+}
+
 export type ExpensePayment = {
   businessId: number;
   divisionId: number | null;
@@ -151,6 +158,18 @@ export type ExpensePayment = {
 
 /** One payment against an expense (it reaches the books as EXPENSE_PAYMENT). Call inside a transaction. */
 export async function recordExpensePayment(conn: PoolConnection, p: ExpensePayment): Promise<number> {
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (17 Dec 2026, tracker 1.70 part 2, review D17): a payment from a cash drawer is checked against the cash
+   * in it on every day from its date to today (drawerCashOutProblem, under the company lock). This one place covers
+   * every caller: salaries and employer contributions, statutory dues (PF/ESI/PT/TDS), shop spending and quick
+   * expenses. Payments made in the same save are counted one after another, so several rows together cannot take
+   * more than the drawer holds. Before: not checked.
+   */
+  if (p.cashId && p.source === "BUSINESS_CASH") {
+    const problem = await drawerCashOutProblem(conn, { businessId: p.businessId, cashAccountId: p.cashId, date: p.date, amountPaise: rupeesToPaise(p.amount) });
+    if (problem) throw new QuickExpenseError(problem);
+  }
   const [r] = await conn.execute<ResultSetHeader>(
     `INSERT INTO acct_expense_payments
        (legal_business_id, division_id, expense_id, payment_date, payment_method, payment_source,

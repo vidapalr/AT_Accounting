@@ -53,6 +53,10 @@ before(async () => {
   }
   await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by)
                     VALUES (?, ?, 'TC', 'Test drawer', 'SHOP_CASH', 'Tester', ?, 1)`, [DRAWER, T, ACC.cash]);
+  // Review D17 / 1.70 part 2 (17 Dec 2026): a drawer that was never counted cannot pay out, so the test drawer has a
+  // first count of ₹10,00,000 a month before the earliest payment in these tests.
+  await pool.query(`INSERT INTO acct_cash_closings (legal_business_id, cash_account_id, closing_date, opening_amount, cash_in, cash_out, expected_amount, counted_amount, difference, closed_at, closed_by)
+                    VALUES (?, ?, '2025-01-01', 0, 1000000, 0, 1000000, 1000000, 0, '2025-01-01 21:00:00', 1)`, [T, DRAWER]);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
 });
 after(async () => { if (enabled) await pool.end(); });

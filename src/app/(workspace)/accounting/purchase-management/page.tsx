@@ -16,7 +16,7 @@ import {
 import styles from "./purchase-management.module.css";
 
 type Props = {
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; why?: string }>;
 };
 
 interface PurchaseRow extends RowDataPacket {
@@ -108,6 +108,8 @@ const messages: Record<string, string> = {
   invalid: "Check the payment details.",
   "source-invalid": "Select a valid source account or investor.",
   "amount-exceeds-balance": "Payment exceeds the available amount.",
+  // Review D17 (17 Dec 2026).
+  "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "duplicate-reference": "This payment reference is already recorded.",
   "cutover-required": "Accounting opening date is required.",
   "amount-invalid": "Payment amount validation failed.",
@@ -320,7 +322,7 @@ async function PurchaseManagementContent({
 
       {query.result && (
         <p role="status" className={styles.notice}>
-          {messages[query.result] ??
+          {query.result === "no-cash" && query.why ? `Not saved: ${query.why.slice(0, 400)}` : messages[query.result] ??
             "Request processed. Review payment status."}
         </p>
       )}

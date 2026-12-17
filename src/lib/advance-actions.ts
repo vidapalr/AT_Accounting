@@ -1,6 +1,7 @@
 
 "use server";
 
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
@@ -47,6 +48,13 @@ function parseMoney(value: string): string {
   }
 
   return `${paise / 100n}.${String(paise % 100n).padStart(2, "0")}`;
+}
+
+/** Review D17: the drawer cannot spare the cash (message in plain words). */
+class NoCash extends Error {}
+function rupeesToPaise(v: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(v.trim());
+  return m ? BigInt(m[1]) * 100n + BigInt((m[2] ?? "").padEnd(2, "0")) : 0n;
 }
 
 function isDate(value: string): boolean {
@@ -149,6 +157,7 @@ export async function createAdvanceAction(
   const conn = await db.getConnection();
   let outcome = "failed";
   let advanceId = 0;
+  let why = "";
 
   try {
     await conn.beginTransaction();
@@ -230,6 +239,14 @@ export async function createAdvanceAction(
       }
 
       cashId = id;
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (17 Dec 2026, tracker 1.70 part 2): an advance paid from a cash drawer is checked against the cash in it
+       * on every day from its date to today (drawerCashOutProblem, under the company lock already held). Before: not
+       * checked.
+       */
+      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: id, date, amountPaise: rupeesToPaise(amountInput) });
+      if (problem) throw new NoCash(problem);
 
     } else if (source === "INVESTOR_CASH") {
       partyId = Number(partyInput);
@@ -375,8 +392,11 @@ export async function createAdvanceAction(
 
   } catch (error) {
     await conn.rollback().catch(() => {});
-    console.error("Advance creation failed:", error);
-    outcome = "failed";
+    if (error instanceof NoCash) { outcome = "no-cash"; why = error.message; }
+    else {
+      console.error("Advance creation failed:", error);
+      outcome = "failed";
+    }
   } finally {
     conn.release();
   }
@@ -388,6 +408,6 @@ export async function createAdvanceAction(
 
   redirect(
     `${PAGE}?result=${outcome}` +
-    (advanceId ? `&id=${advanceId}` : "")
+    (advanceId ? `&id=${advanceId}` : "") + (why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "")
   );
 }

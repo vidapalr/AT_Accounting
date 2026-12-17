@@ -51,6 +51,10 @@ const messages: Record<string, string> = {
   // Review D17 (17 Dec 2026): no future payment dates; the drawer must hold the cash handed over.
   "future-date": "Not saved: a payment cannot be dated after today. Enter it on the day it is paid.",
   "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
+  // Review D16e / 1.70 part 2 (17 Dec 2026): after an unclear error the reference is checked before anything is said.
+  "not-saved": "It was not saved (checked after the error). Nothing was changed; you can enter it again.",
+  unknown: "The connection was lost while saving, and it could not yet be confirmed whether it was saved. Do NOT enter it again yet: look at the list below in a minute. Only if it is not there, enter it again.",
+  "needs-check": "This form was saved before, but the saved expense now differs from it. Nothing was saved again; check it in the list.",
 };
 
 function inr(value: string | number): string {
@@ -211,7 +215,7 @@ async function ExpensesContent({ searchParams }: Props) {
 
       {result && (
         <p role="status">
-          {result === "no-cash" && why ? `Not saved: ${why}` : messages[result] ?? "Request processed."}
+          {result === "no-cash" && why ? `Not saved: ${why}` : result === "needs-check" && why ? `${messages[result]} (${why})` : messages[result] ?? "Request processed."}
           {result === "created" && id
             ? ` Expense ID: ${id}`
             : ""}

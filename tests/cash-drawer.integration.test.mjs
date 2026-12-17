@@ -204,3 +204,34 @@ test("D17: shop spending from a drawer is checked against the notes handed over"
   assert.equal(ok.duplicate, false);
   await assert.rejects(saveShopSpending(owner, { kind: "TRANSPORT", note: "auto", payee: "", amount: "60", drawerId: cash }, { opKey: key() }), /would go below zero/);
 });
+
+// ---------- 1.70 part 2 (17 Dec 2026), Author: Ravi Shanker Vidapalapati: cash paid out without counted notes ----------
+test("part 2: income tax paid from a drawer is checked against the cash in it", { skip: !enabled }, async () => {
+  const tax = await import("../src/lib/tax/challan-save.ts");
+  const cash = await drawer(500, daysAgo(2));
+  const base = (amount) => ({ year: 2026, kind: "ADVANCE", paidOn: daysAgo(1), amount, bsr: null, serial: null, note: null, paidFrom: `CASH:${cash}`, ownerMoneyId: null, separate: true, submitToken: randomUUID() });
+  const r = await tax.saveChallanCore(pool, user, base(60_000n));
+  assert.equal(r.outcome, "refused", JSON.stringify(r)); assert.match(r.message, /should hold only ₹500\.00/);
+  assert.equal((await tax.saveChallanCore(pool, user, base(40_000n))).outcome, "saved");
+  assert.equal((await drawerMod.drawerCashCheck(pool, P, cash, today, today)).lowest, 10_000n, "the tax paid is counted in the drawer");
+});
+
+test("part 2: salaries, dues and quick expenses from a drawer (shared payment routine): rows in one save are counted together", { skip: !enabled }, async () => {
+  const q = await import("../src/lib/expense-quick.ts");
+  const cash = await drawer(100, daysAgo(1));
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const row = (amount) => q.recordExpensePayment(conn, { businessId: P, divisionId: null, expenseId: EXP, date: today, method: "CASH", source: "BUSINESS_CASH", bankId: null, cashId: cash, amount, userId: 1 });
+    await row("60.00");
+    await assert.rejects(row("60.00"), /should hold only ₹40\.00/);
+    await conn.rollback();
+  } finally { conn.release(); }
+  const conn2 = await pool.getConnection();
+  try {
+    await conn2.beginTransaction();
+    await q.recordExpensePayment(conn2, { businessId: P, divisionId: null, expenseId: EXP, date: today, method: "CASH", source: "BUSINESS_CASH", bankId: null, cashId: cash, amount: "100.00", userId: 1 });
+    await conn2.commit();
+  } finally { conn2.release(); }
+  assert.equal((await drawerMod.drawerCashCheck(pool, P, cash, today, today)).lowest, 0n);
+});

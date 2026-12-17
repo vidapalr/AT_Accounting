@@ -13,6 +13,7 @@ type Props = {
   searchParams: Promise<{
     result?: string;
     id?: string;
+    why?: string;
   }>;
 };
 
@@ -34,7 +35,7 @@ async function Content({ searchParams }: Props) {
   const user = await requireAccess("expenses");
   const activeDivision = await getActiveDivision(user);
   const businessId = user.legal_business_id;
-  const { result, id } = await searchParams;
+  const { result, id, why } = await searchParams;
 
   const [branches] = await db.execute<RowDataPacket[]>(
     `SELECT id, branch_name
@@ -173,6 +174,7 @@ async function Content({ searchParams }: Props) {
         <p role="status">
           {result === "created"
             ? `Advance recorded successfully (ID ${id}).`
+            : result === "no-cash" && why ? `Not saved: ${why.slice(0, 400)}` // review D17
             : `Unable to record advance: ${result}`}
         </p>
       )}

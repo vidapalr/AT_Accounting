@@ -44,5 +44,6 @@ export async function createInvestorPaymentAction(form: FormData) {
     opKey: moneyFormKey(form),
   });
   revalidatePath(BACK);
-  redirect(`${BACK}?result=${outcome.outcome}`);
+  // Review D17 (17 Dec 2026): a refusal with a reason (drawer cash, needs checking) shows that reason.
+  redirect(`${BACK}?result=${outcome.outcome}${outcome.reason ? `&why=${encodeURIComponent(outcome.reason.slice(0, 400))}` : ""}`);
 }

@@ -1,5 +1,6 @@
 "use server";
 
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
 import { audit } from "@/lib/audit";
@@ -182,6 +183,15 @@ export async function recordGstPaymentAction(formData: FormData) {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (17 Dec 2026, tracker 1.70 part 2): GST paid from a cash drawer is checked against the cash in it on every
+     * day from the date paid to today (drawerCashOutProblem, under the company lock). Before: not checked.
+     */
+    if (cash) {
+      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cash[1]), date: paidOn, amountPaise: cashTotal });
+      if (problem) { await conn.rollback(); fail(problem); }
+    }
     const no = await nextCode(conn, { table: "acct_gst_payments", column: "payment_no", prefix: "GSTP-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [ins] = await conn.execute<import("mysql2").ResultSetHeader>(
       `INSERT INTO acct_gst_payments (legal_business_id, payment_no, scheme, period_from, period_to, paid_on, settled_cgst, settled_sgst, settled_igst,

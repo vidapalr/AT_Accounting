@@ -19,7 +19,7 @@ import { getBrand } from "@/lib/brand";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; why?: string }>;
 };
 
 interface Header extends RowDataPacket {
@@ -67,6 +67,8 @@ const messages: Record<string, string> = {
   "pay-created": "Payment saved. It waits for the owner's check before it goes into the books.",
   "pay-source-invalid": "That money source cannot pay for this bill. Choose the shop cash or an investor of this branch.",
   "pay-amount-exceeds-balance": "That is more than is left to pay on this bill.",
+  // Review D17 (17 Dec 2026).
+  "pay-no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "pay-invalid": "Check the amount and the date.",
   "pay-purchase-not-posted": "Press Goods received first, then pay.",
   "pay-duplicate-reference": "A payment with this reference is already saved.",
@@ -286,7 +288,7 @@ async function PurchaseDetailContent({
 
       {query.result && (
         <p role="status" style={card}>
-          {messages[query.result] ??
+          {query.result === "pay-no-cash" && query.why ? `Not saved: ${query.why.slice(0, 400)}` : messages[query.result] ??
             "Request completed."}
         </p>
       )}
