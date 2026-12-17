@@ -1,5 +1,6 @@
 "use server";
 
+import { paidDateProblem } from "@/lib/money-date";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import type { RowDataPacket } from "mysql2";
@@ -39,6 +40,8 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
   if (
     !Number.isSafeInteger(customerId) || customerId <= 0 || amount <= 0n ||
     !METHODS.has(method) || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(date, todayInIndia()) !== null ||
     !["BANK", "CASH"].includes(acctKind) || !Number.isSafeInteger(accountId) || accountId <= 0 ||
     (method === "CASH") !== (acctKind === "CASH")
   ) redirect(`${back}?result=credit-invalid`);

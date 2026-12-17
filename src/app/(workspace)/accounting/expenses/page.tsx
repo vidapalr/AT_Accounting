@@ -21,6 +21,7 @@ type Props = {
   searchParams: Promise<{
     result?: string;
     id?: string;
+    why?: string;
   }>;
 };
 
@@ -47,6 +48,9 @@ const messages: Record<string, string> = {
   "no-protection": "Duplicate protection is not set up (database file 135). Nothing was saved or sent.",
   "reload-form": "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.",
   "approval-setup": "Approvals are not set up yet (database step 081 is missing). Nothing was saved.",
+  // Review D17 (17 Dec 2026): no future payment dates; the drawer must hold the cash handed over.
+  "future-date": "Not saved: a payment cannot be dated after today. Enter it on the day it is paid.",
+  "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
 };
 
 function inr(value: string | number): string {
@@ -74,7 +78,7 @@ async function ExpensesContent({ searchParams }: Props) {
   const user = await requireAccess("expenses");
   const [brand, activeDivision] = await Promise.all([getBrand(user.legal_business_id), getActiveDivision(user)]);
   const businessId = user.legal_business_id;
-  const { result, id } = await searchParams;
+  const { result, id, why } = await searchParams;
 
   const [banks] = await db.execute<RowDataPacket[]>(
     `SELECT
@@ -207,7 +211,7 @@ async function ExpensesContent({ searchParams }: Props) {
 
       {result && (
         <p role="status">
-          {messages[result] ?? "Request processed."}
+          {result === "no-cash" && why ? `Not saved: ${why}` : messages[result] ?? "Request processed."}
           {result === "created" && id
             ? ` Expense ID: ${id}`
             : ""}

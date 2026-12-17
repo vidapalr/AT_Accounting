@@ -398,12 +398,86 @@ test("D16e a transfer with a part needing checking cannot be closed; the owner m
   const c = await core.closeTransfer(pool, user, id, "close it");
   assert.equal(c.outcome, "refused"); assert.match(c.message, /needs checking/);
   assert.equal((await core.partsNeedingCheck(pool, P)).some((w) => w.transferId === id && w.partNo === 3), true, "listed");
-  assert.equal((await core.resolvePart(pool, user, id, 3, "ok")).outcome, "refused", "a reason is required");
-  const done = await core.resolvePart(pool, user, id, 3, "Bank statement shows 200.00; draft corrected on its screen.");
-  assert.equal(done.transfer.parts[2].status, "CHECKED");
+  assert.equal((await core.resolvePart(pool, user, id, 3, "ok", "PAID")).outcome, "refused", "a reason is required");
+  // Updated 17 Dec 2026 (review D17): the owner says what he found; the payment stands, so "made" is recorded.
+  const done = await core.resolvePart(pool, user, id, 3, "Bank statement shows 200.00; draft corrected on its screen.", "PAID");
+  assert.equal(done.transfer.parts[2].status, "CHECKED_PAID");
   assert.equal(done.transfer.status, "SAVED");
   assert.equal((await core.partsNeedingCheck(pool, P)).some((w) => w.transferId === id), false);
-  const [h] = await pool.query("SELECT details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'PAYMENT_TRANSFER_PART_CHECKED'", [P, id]);
+  const [h] = await pool.query("SELECT details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'PAYMENT_TRANSFER_PART_CHECKED_PAID'", [P, id]);
   assert.equal(h.length, 1); assert.match(JSON.stringify(h[0].details_json), /Bank statement shows/);
-  assert.equal((await core.resolvePart(pool, user, id, 3, "again, should be refused")).outcome, "refused", "only once");
+  assert.equal((await core.resolvePart(pool, user, id, 3, "again, should be refused", "PAID")).outcome, "refused", "only once");
+});
+
+// ---------- Review D17 (17 Dec 2026), Author: Ravi Shanker Vidapalapati ----------
+// Every step of these tests writes what happened (attempt ids, references, statuses, rows) to the test log, so an
+// intermittent failure can be read afterwards (owner's instruction of 17 Dec 2026).
+async function partTrail(id) {
+  const [rows] = await pool.query("SELECT part_no, status, record_no, making_attempt, last_error, attempts FROM acct_payment_transfer_parts WHERE legal_business_id = ? AND transfer_id = ? ORDER BY part_no", [P, id]);
+  const [hist] = await pool.query("SELECT action, DATE_FORMAT(occurred_at, '%H:%i:%s') AS t, details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'PAYMENT_TRANSFER' AND subject_id = ? ORDER BY id", [P, id]);
+  return { parts: rows, history: hist.map((h) => `${h.t} ${h.action} ${JSON.stringify(h.details_json)}`) };
+}
+
+test("D17 the older try saved its payment and stopped before marking the part: the newer try finds it and never marks it failed", { skip: !enabled }, async () => {
+  // Part 2 (capital back). The newer try's own payment call fails before it reaches the reference (here: the database
+  // connection drops), as in the reviewer's reproduction. Before this fix the part was marked FAILED, although the
+  // older try's payment had been committed; now the reference is read first and the payment is found and compared.
+  const g = gate(); const reached = gate();
+  const token = randomUUID();
+  const older = core.runTransfer(pool, user, token, start(), deps(async (step, n) => {
+    if (step === "after-part-made" && n === 2) { reached.open(); await g.wait(); } // payment committed, part not marked
+  }));
+  await reached.wait();
+  const t = await core.readTransfer(pool, P, { opKey: ops.formKey(token) });
+  const funding = () => count("SELECT COUNT(*) AS n FROM acct_funding_transactions WHERE legal_business_id = ? AND transfer_no = ? AND transaction_type = 'PRINCIPAL_REPAID'", [P, t.transferNo]);
+  assert.equal(await funding(), 1, "the older try's payment is committed");
+  const dropped = { supplier: async () => ({ ok: false, reason: "connection lost" }), investor: async () => ({ ok: false, reason: "connection lost" }) };
+  const newer = await core.finishTransfer(pool, user, t.id, dropped);
+  const trail = await partTrail(t.id);
+  console.log("trail after newer:", JSON.stringify(trail));
+  assert.equal(newer.transfer.parts[1].status, "SAVED", JSON.stringify(trail));
+  g.open();
+  await older;
+  const end = await partTrail(t.id);
+  console.log("trail at end:", JSON.stringify(end));
+  assert.equal(end.parts[1].status, "SAVED");
+  assert.equal(await funding(), 1, "made once");
+  assert.equal(end.history.filter((h) => / PAYMENT_TRANSFER_PART_FAILED /.test(h) && /\\"part\\":2/.test(h)).length, 0, "part 2 never recorded as failed");
+  // Part 3 was genuinely not made by the newer try (its call failed and nothing is under its reference): FAILED is
+  // right there, and the older try then made it once.
+  assert.equal(end.parts[2].status, "SAVED");
+});
+
+test("D17 Close finds a payment that was cancelled after an interruption: the part needs checking and the transfer stays OPEN", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  await assert.rejects(core.runTransfer(pool, user, token, start(), deps((step, n) => { if (step === "after-part-made" && n === 1) throw new Error("connection lost"); })));
+  const t = await core.readTransfer(pool, P, { opKey: ops.formKey(token) });
+  await pool.query("UPDATE acct_purchase_payments SET status = 'VOID' WHERE legal_business_id = ? AND transfer_no = ?", [P, t.transferNo]);
+  await pool.query("UPDATE acct_payment_transfer_parts SET making_since = NOW() - INTERVAL 10 MINUTE WHERE legal_business_id = ? AND transfer_id = ? AND status = 'MAKING'", [P, t.id]); // the stopped try is old
+  const c = await core.closeTransfer(pool, user, t.id, "stop it");
+  console.log("close:", c.message, JSON.stringify(await partTrail(t.id)));
+  assert.equal(c.outcome, "refused"); assert.match(c.message, /was NOT closed/);
+  const after = await core.readTransfer(pool, P, { id: t.id });
+  assert.notEqual(after.status, "CLOSED");
+  assert.equal(after.parts[0].status, "NEEDS_CHECK");
+  assert.ok(after.parts.slice(1).every((p) => p.status !== "CANCELLED"), "nothing cancelled");
+  // "Made" is refused: the payment is cancelled in the books. "No money went out" is recorded and never counted as paid.
+  const paid = await core.resolvePart(pool, user, t.id, 1, "Looked at the bank: the draft was cancelled.", "PAID");
+  assert.equal(paid.outcome, "refused"); assert.match(paid.message, /cancelled in the books/);
+  const notPaid = await core.resolvePart(pool, user, t.id, 1, "Looked at the bank: no money went out; draft cancelled.", "NOT_PAID");
+  assert.equal(notPaid.transfer.parts[0].status, "CHECKED_NOT_PAID");
+  assert.match(notPaid.message, /no money went out/); assert.doesNotMatch(notPaid.message.split(".")[0], /saved/);
+  assert.notEqual(notPaid.transfer.status, "SAVED", "an unpaid part never makes the transfer saved");
+  // Now it can be closed; the unpaid part stays recorded as not paid.
+  const c2 = await core.closeTransfer(pool, user, t.id, "nothing more to pay");
+  assert.equal(c2.outcome, "done");
+  assert.equal(c2.transfer.parts[0].status, "CHECKED_NOT_PAID");
+});
+
+test("D17 'No money went out' is refused while the payment still stands in the books", { skip: !enabled }, async () => {
+  const r = await core.runTransfer(pool, user, randomUUID(), start(), deps());
+  await pool.query("UPDATE acct_payment_transfer_parts SET status = 'NEEDS_CHECK', last_error = 'amount differs' WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 2", [P, r.transfer.id]);
+  const x = await core.resolvePart(pool, user, r.transfer.id, 2, "I think no money went out here.", "NOT_PAID");
+  assert.equal(x.outcome, "refused"); assert.match(x.message, /still stands in the books/);
+  assert.equal((await core.readTransfer(pool, P, { id: r.transfer.id })).parts[1].status, "NEEDS_CHECK");
 });

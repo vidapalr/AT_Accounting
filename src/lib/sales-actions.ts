@@ -1,5 +1,6 @@
 
 "use server";
+import { paidDateProblem } from "@/lib/money-date";
 import { checkHandover, parseHandover } from "@/lib/cash-handover";
 import { saveCashHandover } from "@/lib/cash-handover-data";
 import { parseHelper, parseSoldBy } from "@/lib/sold-by-rules";
@@ -164,6 +165,8 @@ export async function createSaleAction(
     !Number.isSafeInteger(branchId) ||
     branchId <= 0 ||
     !validDate(saleDate) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere). A draft may be prepared ahead; a posted bill may not.
+    (mode === "POSTED" && paidDateProblem(saleDate, todayInIndia()) !== null) ||
     !["DRAFT", "POSTED"].includes(mode) ||
     customerName.length > 150 ||
     customerPhone.length > 20 ||
@@ -1200,6 +1203,11 @@ export async function updateSaleAction(
     );
     // The bill being changed must be in this person's branches too (not only the branch it moves to).
     const header = headers[0] && canUseBranch(user, DIVISION_ID, Number(headers[0].branch_id)) ? headers[0] : undefined;
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: a posted bill cannot be moved to a date after today
+    // (money-date.ts). A draft may still be prepared ahead.
+    if (header && header.status === "POSTED" && paidDateProblem(saleDate, todayInIndia()) !== null) {
+      throw new Error("FUTURE_DATE");
+    }
 
     const [inLedger] = header
       ? await conn.execute<RowDataPacket[]>(
@@ -1709,6 +1717,8 @@ export async function updateSaleAction(
     await conn.rollback().catch(() => {});
     if (error instanceof BatchError) {
       result = error.kind === "EXPIRED" ? "batch-expired" : error.kind === "ABOVE_MRP" ? "above-mrp" : "insufficient-stock";
+    } else if (error instanceof Error && error.message === "FUTURE_DATE") {
+      result = "future-date"; // review D17
     } else {
       console.error("Sale update failed:", error);
       result = "failed";

@@ -51,9 +51,11 @@ interface PaymentCashRow extends RowDataPacket {
 const messages: Record<string, string> = {
   created: "Invoice saved successfully.",
   updated: "Invoice and stock quantities updated successfully.",
-  invalid: "Check the invoice details.",
+  invalid: "Check the invoice details (a posted bill cannot be dated after today).",
   "reload-form": "This page was open too long to save safely. Refresh the page and enter the bill again.",
   "invalid-edit": "The invoice edit details are invalid.",
+  // Review D17 (17 Dec 2026).
+  "future-date": "Not saved: a bill that is posted cannot be dated after today.",
   "not-editable": "Only draft or posted invoices can be edited.",
   "period-closed":
     "That month is already closed, so this invoice cannot be edited. Use Returns, Refunds and Damaged Stock to correct it.",

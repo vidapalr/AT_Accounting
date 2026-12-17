@@ -42,6 +42,23 @@ export async function saveCashClosingCore(pool: Pool, user: { id: number; legal_
   }
 
   async function inside(): Promise<ClosingResult> {
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (17 Dec 2026, tracker 1.70, review D17 "closing and a late entry in the same second"):
+     * Before: the closing's time was set when its row was written, to the second, and a later entry dated on or before
+     * the closed day counts as "late" only when it was made AFTER that time (created_at > closed_at). An entry made in
+     * the same second as the closing (after it) was neither in the closing nor late, so it dropped out of the drawer.
+     * Now: the closing's time (`boundary`) is taken first, then the save waits until the database clock has passed
+     * that second before reading anything. So every entry made in the boundary second or earlier is already there when
+     * the closing reads (it is counted in this closing), and every entry made later has a time after the boundary
+     * (it is counted as late in the next one). The closing row stores exactly this boundary.
+     */
+    const [[{ boundary }]] = await conn.query<RowDataPacket[]>(`SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS boundary`);
+    for (let i = 0; i < 30; i++) {
+      const [[{ passed }]] = await conn.query<RowDataPacket[]>(`SELECT NOW() > ? AS passed`, [boundary]);
+      if (Number(passed) === 1) break;
+      await new Promise((r) => setTimeout(r, 60));
+    }
     const [accounts] = await conn.execute<RowDataPacket[]>(
       `SELECT id FROM acct_cash_accounts WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`,
       [accountId, businessId]
@@ -127,17 +144,17 @@ export async function saveCashClosingCore(pool: Pool, user: { id: number; legal_
       await conn.execute(
         `UPDATE acct_cash_closings
             SET opening_amount = ?, cash_in = ?, cash_out = ?, taken_out = ?, expected_amount = ?,
-                counted_amount = ?, difference = ?, note = ?, denominations_json = ?, taken_to = ?, taken_bank_id = ?, redone_by = ?, redone_at = NOW()
+                counted_amount = ?, difference = ?, note = ?, denominations_json = ?, taken_to = ?, taken_bank_id = ?, redone_by = ?, redone_at = ?
           WHERE id = ? AND legal_business_id = ?`,
-        [...values, user.id, existing[0].id, businessId]
+        [...values, user.id, boundary, existing[0].id, businessId]
       );
     } else {
       await conn.execute(
         `INSERT INTO acct_cash_closings
            (legal_business_id, cash_account_id, closing_date, opening_amount, cash_in, cash_out, taken_out,
-            expected_amount, counted_amount, difference, note, denominations_json, taken_to, taken_bank_id, closed_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [businessId, accountId, date, ...values, user.id]
+            expected_amount, counted_amount, difference, note, denominations_json, taken_to, taken_bank_id, closed_by, closed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [businessId, accountId, date, ...values, user.id, boundary]
       );
     }
     if (takenCashId !== null || takenOwnerId !== null || existing.length > 0) {

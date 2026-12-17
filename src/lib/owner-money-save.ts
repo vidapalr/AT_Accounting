@@ -5,6 +5,7 @@
  * the income tax double-booking check under the company lock), plus the form's one-time reference claimed with the
  * entry and, on a repeat, the saved entry read back and compared before anything is said.
  */
+import { paidDateProblem } from "@/lib/money-date";
 import "server-only";
 import type { Pool, PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -41,6 +42,8 @@ export async function saveOwnerMoneyCore(pool: Pool, user: { id: number; legal_b
   if (i.kind !== "CASH" && i.kind !== "BANK") return { outcome: "refused", message: "Choose the bank or cash account" };
   if (!(i.kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"]).includes(i.how)) return { outcome: "refused", message: i.kind === "CASH" ? "A cash drawer is used with cash" : "A bank is used with UPI, bank transfer or cheque" };
   if (i.amount <= 0n) return { outcome: "refused", message: "Type the amount in rupees" };
+  // Review D17 (17 Dec 2026): the same date rule as every money screen, also in the routine itself (money-date.ts).
+  { const dp = paidDateProblem(i.date, todayInIndia(), "Owner money"); if (dp) return { outcome: "refused", message: dp }; }
   const { direction, amount, date, kind, how, place } = i;
   const place0 = place;
   const note = i.note.slice(0, 300), reference = i.reference.slice(0, 80);

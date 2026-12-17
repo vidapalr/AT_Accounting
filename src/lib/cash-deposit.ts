@@ -3,6 +3,8 @@ import "server-only";
 import type { Pool, PoolConnection } from "mysql2/promise";
 
 import { loadCashMovements, previousClosing } from "@/lib/cash-closing";
+import { cashLeavingDrawerPaise } from "@/lib/cash-handover";
+import { todayInIndia } from "@/lib/format";
 
 /** The next calendar day of an ISO date. */
 function dayAfter(iso: string): string {
@@ -65,3 +67,28 @@ export function drawerCashRefusal(check: DrawerCheck, amount: bigint, drawerName
   }
   return null;
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (17 Dec 2026, tracker 1.70, review D17): the one drawer check for a payment in cash, used by every screen
+ * that pays out of a drawer with counted notes (expense, later instalment, shop spending, supplier payment, staff
+ * advance, refund to a customer). Takes the company lock (harmless when the caller already holds it), works out the
+ * cash that physically leaves the drawer (cashLeavingDrawerPaise: amount plus any change sent back by UPI) and checks
+ * it against every day from the payment date to today. Returns the refusal in plain words, or null.
+ * A future date is refused (paidDateProblem) before this is called; here it would be checked against nothing.
+ */
+export async function drawerCashOutProblem(conn: PoolConnection, p: { businessId: number; cashAccountId: number; date: string; amountPaise: bigint; cashNotes?: string | null }): Promise<string | null> {
+  await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [p.businessId]);
+  const today = todayInIndia();
+  if (p.date > today) return `The payment cannot be dated after today (${today}).`;
+  const out = cashLeavingDrawerPaise(p.cashNotes, p.amountPaise);
+  const [d] = await conn.execute<import("mysql2/promise").RowDataPacket[]>(`SELECT cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ?`, [p.businessId, p.cashAccountId]);
+  const name = String(d[0]?.cash_name ?? "The drawer");
+  const refusal = drawerCashRefusal(await drawerCashCheck(conn, p.businessId, p.cashAccountId, p.date, today), out.totalPaise, name, rupees);
+  if (refusal && out.onlineChangePaise > 0n) {
+    return `${refusal} The notes handed over are ₹${rupees(out.totalPaise)}: the payment plus ₹${rupees(out.onlineChangePaise)} change sent back by UPI, which goes to the bank, not back into the drawer.`;
+  }
+  return refusal;
+}
+
+const rupees = (p: bigint) => { const v = p < 0n ? -p : p; return `${p < 0n ? "-" : ""}${v / 100n}.${String(v % 100n).padStart(2, "0")}`; };

@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import type { WorkScope } from "@/lib/scope";
 import { refreshScreens } from "@/lib/refresh";
 import type { RowDataPacket } from "mysql2";
@@ -96,6 +99,8 @@ export async function paySupplierCore(
 
   if (
     supplierId === null || !validDate(date) || amount === null || amount <= 0n ||
+    // Review D17 (17 Dec 2026): no payment dated after today (money-date.ts).
+    paidDateProblem(date, todayInIndia()) !== null ||
     !METHODS.includes(method) || !SOURCES.includes(source) || !sourceShapeOk ||
     payerName.length > 160 || reference.length > 120 || evidence.length > 255 || remarks.length > 500
   ) {
@@ -131,6 +136,7 @@ export async function paySupplierCore(
   const SENT = Symbol("already-sent-for-approval");
   const conn = await db.getConnection();
   let outcome = "failed";
+  let why = "";
   let batchNo = "";
 
   try {
@@ -257,7 +263,17 @@ export async function paySupplierCore(
         );
         duplicate = d.length > 0;
       }
-      if (duplicate) {
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (17 Dec 2026, tracker 1.70, review D17): a payment from a cash drawer is checked against the cash that
+       * physically leaves it (the amount plus any change sent back by UPI) on every day from its date to today
+       * (drawerCashOutProblem, under the company lock already held). Before: not checked.
+       */
+      const cashProblem = !duplicate && cashId ? await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cashId), date, amountPaise: amount!, cashNotes: field(form, "cash_notes") }) : null;
+      if (cashProblem) {
+        outcome = "no-cash";
+        why = cashProblem;
+      } else if (duplicate) {
         outcome = "duplicate-reference";
       } else {
         batchNo = "ATX-BATCH-" + randomBytes(6).toString("hex").toUpperCase();
@@ -347,6 +363,7 @@ export async function paySupplierCore(
     refreshScreens("/accounting/purchases"); // shared helper since the review of 15 Dec 20:45
     redirect(`${BASE}/${batchNo}?result=created`);
   }
+  if (why) redirect(`${BASE}?${supplierId ? `supplier=${supplierId}&` : ""}result=${outcome}&why=${encodeURIComponent(why.slice(0, 400))}`);
   back(outcome);
 }
 

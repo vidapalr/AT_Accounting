@@ -10,7 +10,7 @@ import { paiseText, parseRupees } from "@/lib/cash-math";
 import { todayInIndia } from "@/lib/format";
 import { cancelCashDepositCore, saveCashDepositCore } from "@/lib/cash-deposit-save";
 import { moneyFormKey } from "@/lib/operation-keys";
-import { refreshPages } from "@/lib/refresh-pages";
+import { refreshScreens } from "@/lib/refresh";
 
 const PAGE = "/accounting/cash-deposit";
 
@@ -50,7 +50,7 @@ export async function depositCashAction(form: FormData): Promise<void> {
   const r = await saveCashDepositCore(db, user, { accountId, bankId, date, amount, reference, note, opKey: moneyFormKey(form) });
   if (r.outcome === "refused" || r.outcome === "unknown") back("error", r.message, accountId);
   if (r.outcome === "needs-check") back("error", `This form was saved before as ${r.no}, but that deposit now differs (${r.reason}). Nothing was saved again; check it in the list below.`, accountId);
-  refreshPages(PAGE, "/accounting/cash-closing");
+  refreshScreens(PAGE, "/accounting/cash-closing");
   if (r.outcome === "already") back("saved", `Already saved as ${r.no} (the form was sent twice). Nothing was deposited twice.`, accountId);
   if (r.outcome === "saved") back("saved", `${r.no}: ₹${paiseText(amount)} deposited from ${r.drawer} to ${r.bank}. The drawer now expects that much less; it goes into the books by itself.`, accountId);
 }
@@ -68,6 +68,6 @@ export async function cancelCashDepositAction(form: FormData): Promise<void> {
   /* Change (16 Dec 2026, tracker 1.70), Ravi Shanker Vidapalapati: the cancel itself is cancelCashDepositCore (cash-deposit-save.ts). */
   const { msg, err, account } = await cancelCashDepositCore(db, user, id, reason);
   if (err) back("error", err, account || undefined);
-  refreshPages(PAGE, "/accounting/cash-closing");
+  refreshScreens(PAGE, "/accounting/cash-closing");
   back("saved", msg, account);
 }

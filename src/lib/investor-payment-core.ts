@@ -1,5 +1,7 @@
 import "server-only";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import type { RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
 
@@ -58,6 +60,8 @@ export async function createInvestorPaymentCore(
     !["PRINCIPAL_REPAID", "RETURN_PAID"].includes(kind) ||
     (kind === "RETURN_PAID" && !["PROFIT_SHARE", "COST"].includes(treatment)) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(`${date}T00:00:00Z`).getTime()) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(date, todayInIndia()) !== null ||
     amount === null || amount <= 0n ||
     !["BANK_TRANSFER", "UPI", "CASH", "CHEQUE", "OTHER"].includes(method) ||
     (!bank && !cash) || (method === "CASH" ? !cash : !bank) ||

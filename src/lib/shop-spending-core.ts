@@ -1,5 +1,6 @@
 import "server-only";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import type { WorkScope } from "@/lib/scope";
 import type { RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
@@ -76,6 +77,16 @@ export async function saveShopSpending(user: ShopSpendUser, input: ShopSpendInpu
       return { id: used.recordId ?? 0, expenseNo: used.recordNo ?? "", duplicate: true };
     }
 
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (17 Dec 2026, tracker 1.70, review D17): money from a drawer is checked against the cash that physically
+     * leaves it (the amount plus any change sent back by UPI), on every day from today's date (drawerCashOutProblem,
+     * under the company lock). Before: not checked, so the drawer could go below zero.
+     */
+    if (!inv) {
+      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: input.drawerId, date: todayIst(), amountPaise: BigInt(Math.round(Number(input.amount) * 100)), cashNotes: input.cashNotes });
+      if (problem) throw new QuickExpenseError(problem);
+    }
     const saved = await recordQuickExpense(conn, {
       businessId,
       userId: user.id,

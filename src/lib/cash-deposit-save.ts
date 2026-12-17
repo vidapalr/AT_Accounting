@@ -10,6 +10,7 @@
  * lock; on a repeat the saved deposit is read back and compared (checkSavedRecord) before "already saved" is shown,
  * a different or cancelled one is "needs checking" and nothing is saved again.
  */
+import { paidDateProblem } from "@/lib/money-date";
 import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
@@ -60,6 +61,8 @@ export async function saveCashDepositCore(pool: Pool, user: { id: number; legal_
     }
   };
   if (!(i.amount > 0n) || !(i.accountId > 0) || !(i.bankId > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(i.date)) return { outcome: "refused", message: "Choose the drawer, the bank, the day and the amount." };
+  // Review D17 (17 Dec 2026): the same date rule as every money screen, also in the routine itself (money-date.ts).
+  { const dp = paidDateProblem(i.date, todayInIndia(), "The deposit"); if (dp) return { outcome: "refused", message: dp }; }
   const conn: PoolConnection = await pool.getConnection();
   try {
     await conn.beginTransaction();

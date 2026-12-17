@@ -1,5 +1,6 @@
 "use server";
 
+import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -237,6 +238,8 @@ export async function remitStatutoryAction(form: FormData): Promise<void> {
   const how = text(form, "how");
   if (!isMonth(month) || !["PF", "ESI", "PT", "TDS"].includes(statute)) redirect(DUES);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) go(DUES, { month, error: "Choose the date it was paid." });
+  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+  { const dp = paidDateProblem(paidOn, todayInIndia()); if (dp) go(DUES, { month, error: dp }); }
   if (!account) go(DUES, { month, error: "Choose the account it was paid from." });
   const [, kind, accountIdText] = account!;
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE", "OTHER"];

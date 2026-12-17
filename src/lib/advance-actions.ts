@@ -1,6 +1,8 @@
 
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -120,6 +122,8 @@ export async function createAdvanceAction(
     !PAYMENT_SOURCES.has(source) ||
     !PAYMENT_METHODS.has(method) ||
     !isDate(date) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(date, todayInIndia()) !== null ||
     !recipient ||
     recipient.length > 180 ||
     !description ||

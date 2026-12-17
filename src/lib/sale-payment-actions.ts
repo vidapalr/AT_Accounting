@@ -1,5 +1,7 @@
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { canUseBranch } from "@/lib/scope";
 import { redirect } from "next/navigation";
@@ -44,6 +46,8 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
     amount <= 0n ||
     !MONEY_METHODS.has(method) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(date, todayInIndia()) !== null ||
     !/^(CASH|BANK):\d{1,10}$/.test(account)
   ) {
     redirect(`${back}?pay=invalid`);

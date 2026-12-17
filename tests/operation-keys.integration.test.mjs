@@ -58,6 +58,14 @@ const inTx = async (work) => {
   catch (e) { await c.rollback(); throw e; } finally { c.release(); }
 };
 
+// Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: a drawer that was never counted cannot pay out (drawer check),
+// so each test drawer gets a first count of ₹1,00,000 the day before.
+async function firstCount(cashId) {
+  const y = new Date(Date.now() + 5.5 * 3600000 - 86400000).toISOString().slice(0, 10);
+  await pool.query(`INSERT INTO acct_cash_closings (legal_business_id, cash_account_id, closing_date, opening_amount, cash_in, cash_out, expected_amount, counted_amount, difference, closed_at, closed_by)
+                    VALUES (?, ?, ?, 0, 100000, 0, 100000, 100000, 0, ?, 1)`, [BIZ, cashId, y, `${y} 21:00:00`]);
+}
+
 test("a reference saves once; the second try gets the first record", { skip: !enabled }, async () => {
   const key = ops.approvalKey(4242);
   const first = await inTx(async (c) => {
@@ -234,6 +242,7 @@ test("replay with a reference already recorded answers with that record and adds
   await pool.query(
     `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
      VALUES (900571, ?, 900561, 'TC', 'Test drawer', 'SHOP_CASH', 'Test', 1, 1, 'ACTIVE')`, [BIZ]);
+  await firstCount(900571);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   try {
     // The first post made EXP-0042 and recorded it under the request's reference, then the app stopped.
@@ -252,6 +261,7 @@ test("replay with a reference already recorded answers with that record and adds
     assert.equal(Number(after.n), Number(before.n), "no second expense");
   } finally {
     await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_cash_closings WHERE cash_account_id = 900571");
     await pool.query("DELETE FROM acct_cash_accounts WHERE id = 900571");
     await pool.query("DELETE FROM acct_divisions WHERE id = 900561");
     await pool.query("DELETE FROM acct_user_access WHERE user_id = 900551");
@@ -280,6 +290,7 @@ test("'Post it now' end to end: one real expense, the right amount, one final ap
   await pool.query(
     `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
      VALUES (900572, ?, 900562, 'TC2', 'Test drawer 2', 'SHOP_CASH', 'Test', 2, 1, 'ACTIVE')`, [BIZ]);
+  await firstCount(900572);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   const payload = { kind: "TRANSPORT", note: "Auto to the bank", payee: "", amount: "700", drawer: "900572", cash_notes: "" };
   const [ins] = await pool.query(
@@ -318,6 +329,7 @@ test("'Post it now' end to end: one real expense, the right amount, one final ap
   } finally {
     await pool.query("SET FOREIGN_KEY_CHECKS = 0");
     await pool.query("DELETE FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ?", [requestId]);
+    await pool.query("DELETE FROM acct_cash_closings WHERE cash_account_id = 900572");
     await pool.query("DELETE FROM acct_cash_accounts WHERE id = 900572");
     await pool.query("DELETE FROM acct_divisions WHERE id = 900562");
     await pool.query("DELETE FROM acct_user_access WHERE user_id = 900552");
@@ -380,6 +392,7 @@ async function approvalWorld(tag) {
   await pool.query(
     `INSERT INTO acct_cash_accounts (id, legal_business_id, division_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
      VALUES (?, ?, ?, ?, 'Race drawer', 'SHOP_CASH', 'Test', ?, 1, 'ACTIVE')`, [ids.drawer, BIZ, ids.division, `RD${tag}`, 100 + tag]);
+  await firstCount(ids.drawer);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   const note = `Race ${tag} auto`;
   const payload = { kind: "TRANSPORT", note, payee: "", amount: "700", drawer: String(ids.drawer), cash_notes: "" };
@@ -394,6 +407,7 @@ async function approvalWorld(tag) {
   const cleanupWorld = async () => {
     await pool.query("SET FOREIGN_KEY_CHECKS = 0");
     await pool.query("DELETE FROM acct_audit_events WHERE subject_type = 'APPROVAL_REQUEST' AND subject_id = ?", [requestId]);
+    await pool.query("DELETE FROM acct_cash_closings WHERE cash_account_id = ?", [ids.drawer]);
     await pool.query("DELETE FROM acct_cash_accounts WHERE id = ?", [ids.drawer]);
     await pool.query("DELETE FROM acct_divisions WHERE id = ?", [ids.division]);
     await pool.query("DELETE FROM acct_user_access WHERE user_id IN (?, ?)", [ids.asker, ids.owner]);

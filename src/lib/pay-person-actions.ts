@@ -1,5 +1,7 @@
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { RowDataPacket } from "mysql2";
@@ -8,7 +10,7 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { splitParts, type TransferLine } from "@/lib/pay-person";
 import { closeTransfer, finishTransfer, realParts, resolvePart, runTransfer, type TransferOutcome } from "@/lib/pay-person-transfer";
-import { refreshPages } from "@/lib/refresh-pages";
+import { refreshScreens } from "@/lib/refresh";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -35,6 +37,8 @@ export async function payPersonAction(form: FormData): Promise<void> {
   const reference = read(form, "payment_reference");
   const remarks = read(form, "remarks").slice(0, 400);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail("Choose the date of the transfer.");
+  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+  { const dp = paidDateProblem(date, todayInIndia(), "The transfer"); if (dp) fail(dp); }
   if (!["BANK_TRANSFER", "UPI", "CHEQUE"].includes(method)) fail("Choose how it was paid.");
   if (!Number.isSafeInteger(bankId) || bankId <= 0) fail("Choose the group bank account the money left from.");
   if (!Number.isSafeInteger(paidTo) || paidTo <= 0) fail("Choose their bank account the money went to.");
@@ -98,10 +102,11 @@ export async function resolvePartAction(form: FormData): Promise<void> {
   const partNo = Number(read(form, "part_no"));
   const partyId = Number(read(form, "party_id"));
   const r = Number.isSafeInteger(transferId) && transferId > 0 && Number.isSafeInteger(partNo) && partNo > 0
-    ? await resolvePart(db, user, transferId, partNo, read(form, "note"))
+    ? await resolvePart(db, user, transferId, partNo, read(form, "note"), read(form, "found") as "PAID" | "NOT_PAID")
     : { outcome: "refused" as const, message: "That part was not found." };
-  refreshPages("/accounting/pay-person", "/accounting/money-by-place");
-  redirect(`/accounting/pay-person?party=${partyId}&${r.outcome === "refused" ? "error" : "saved"}=${encodeURIComponent(r.outcome === "refused" ? r.message : `Part ${partNo} marked as checked. ${r.message}`)}`);
+  refreshScreens("/accounting/pay-person", "/accounting/money-by-place");
+  // Review D17: the message says what was recorded (made, or no money went out); never "saved" for an unpaid part.
+  redirect(`/accounting/pay-person?party=${partyId}&${r.outcome === "refused" ? "error" : "saved"}=${encodeURIComponent(r.message)}`);
 }
 
 function done(partyId: number, r: TransferOutcome): never {

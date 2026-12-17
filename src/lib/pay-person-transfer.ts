@@ -26,6 +26,7 @@ import { nextAfter, type TransferLine } from "@/lib/pay-person";
 import { verifyFundingPayment, verifySupplierBatch, type Verified } from "@/lib/payment-verify";
 import { paySupplierCore, SupplierPayOutcome } from "@/lib/supplier-pay-create";
 import { createInvestorPaymentCore } from "@/lib/investor-payment-core";
+import { findAfterError } from "@/lib/commit-recovery";
 
 type Row = RowDataPacket & Record<string, unknown>;
 type User = { id: number; legal_business_id: number };
@@ -35,7 +36,7 @@ export type TransferStart = {
 };
 export type PartRow = {
   partNo: number; kind: "SUPPLIER" | "CAPITAL" | "PROFIT"; supplierId: number | null; divisionId: number | null; agreementId: number | null;
-  treatment: string | null; amountPaise: bigint; status: "PENDING" | "MAKING" | "SAVED" | "FAILED" | "CANCELLED" | "NEEDS_CHECK" | "CHECKED"; recordNo: string | null; lastError: string | null; attempts: number;
+  treatment: string | null; amountPaise: bigint; status: "PENDING" | "MAKING" | "SAVED" | "FAILED" | "CANCELLED" | "NEEDS_CHECK" | "CHECKED" | "CHECKED_PAID" | "CHECKED_NOT_PAID"; recordNo: string | null; lastError: string | null; attempts: number;
 };
 export type TransferState = { id: number; transferNo: string; partyId: number; status: "STARTED" | "PARTLY_SAVED" | "SAVED" | "CLOSED"; totalPaise: bigint; parts: PartRow[] };
 /** What a part maker reports: made (or found already made, `no` = what it is), or not made with the reason. */
@@ -175,19 +176,39 @@ export async function finishTransfer(pool: Pool, user: User, transferId: number,
     const t = claimed.transfer;
     const p = claimed.part;
     await deps.hook?.("before-part", p.partNo);
-    // 2. The start's checks, again, on the records as they are now.
-    const linkProblem = await checkLinks(pool, businessId, t.partyId, t.head, p);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (17 Dec 2026, tracker 1.70, review D17 "the newer try can record failure without checking whether the
+     * earlier payment exists"): before making a part, and again before marking it FAILED, the part's permanent
+     * reference is looked up (paymentUnderReference) and a payment found there is read back and compared, never made
+     * again and never called failed.
+     * Before: an earlier try could save the payment and stop before marking the part; the next try then checked the
+     * bills again, found them already paid ("more than owed") and marked the part FAILED although the money had gone.
+     * Now: a payment under the reference decides the part (SAVED, or NEEDS_CHECK when it differs); a lookup that
+     * cannot be read leaves the part as it is for the next Finish (never FAILED on a guess).
+     */
+    const key = partKey(businessId, t.head.opKey, p.partNo);
+    const earlier = await paymentUnderReference(pool, businessId, key);
+    // 2. The start's checks, again, on the records as they are now (only when nothing was made yet).
+    const linkProblem = earlier.state === "none" ? await checkLinks(pool, businessId, t.partyId, t.head, p) : null;
     let r: PartResult;
-    if (linkProblem) r = { ok: false, reason: linkProblem };
+    if (earlier.state === "unknown") continue;
+    if (earlier.state === "found") r = earlier.result;
+    else if (linkProblem) r = { ok: false, reason: linkProblem };
     else {
       try {
         const guard = partGuard(businessId, transferId, p.partNo, claimed.attempt);
-        r = p.kind === "SUPPLIER" ? await deps.supplier(user, p, t.head, partKey(businessId, t.head.opKey, p.partNo), guard) : await deps.investor(user, p, t.head, partKey(businessId, t.head.opKey, p.partNo), guard);
+        r = p.kind === "SUPPLIER" ? await deps.supplier(user, p, t.head, key, guard) : await deps.investor(user, p, t.head, key, guard);
       } catch (e) {
         r = { ok: false, reason: e instanceof Error ? e.message.slice(0, 300) : "could not be saved" };
       }
     }
     await deps.hook?.("after-part-made", p.partNo);
+    if (!r.ok) {
+      const again = await paymentUnderReference(pool, businessId, key);
+      if (again.state === "unknown") continue; // not established: the part stays MAKING for the next Finish
+      if (again.state === "found") r = again.result;
+    }
     // 3. A payment reported made is read back and compared before it counts as saved.
     let status: "SAVED" | "FAILED" | "NEEDS_CHECK" = r.ok ? "SAVED" : "FAILED";
     let reason = r.ok ? null : r.reason;
@@ -237,17 +258,19 @@ async function settle(pool: Pool, businessId: number, transferId: number): Promi
     await conn.execute(`SELECT id FROM acct_payment_transfers WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [businessId, transferId]);
     after = (await readTransfer(conn, businessId, { id: transferId }))!;
     if (after.status !== "CLOSED") {
-      // Review D16e: a part the owner marked CHECKED after investigating counts as settled.
-      const all = after.parts.every((p) => p.status === "SAVED" || p.status === "CHECKED");
+      // Review D17 (17 Dec 2026): only a payment that exists counts as paid: SAVED, or CHECKED_PAID (the owner found
+      // it and it stands). Before (D16e): any CHECKED part counted as saved, also when no money went out.
+      const all = after.parts.every((p) => p.status === "SAVED" || p.status === "CHECKED_PAID");
       await conn.execute(`UPDATE acct_payment_transfers SET status = ?, attempts = attempts + 1 WHERE legal_business_id = ? AND id = ?`, [all ? "SAVED" : "PARTLY_SAVED", businessId, transferId]);
       after.status = all ? "SAVED" : "PARTLY_SAVED";
     }
     await conn.commit();
   } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
   const words = (p: PartRow) => `${p.kind === "SUPPLIER" ? "supplier bills" : p.kind === "CAPITAL" ? "capital back" : "profit"} ${rupees(p.amountPaise)}`;
-  const saved = after.parts.filter((p) => p.status === "SAVED");
+  const saved = after.parts.filter((p) => p.status === "SAVED" || p.status === "CHECKED_PAID");
   const held = after.parts.filter((p) => p.status === "NEEDS_CHECK");
-  const notSaved = after.parts.filter((p) => !["SAVED", "NEEDS_CHECK", "CANCELLED", "CHECKED"].includes(p.status));
+  const notPaid = after.parts.filter((p) => p.status === "CHECKED_NOT_PAID" || p.status === "CHECKED");
+  const notSaved = after.parts.filter((p) => !["SAVED", "NEEDS_CHECK", "CANCELLED", "CHECKED", "CHECKED_PAID", "CHECKED_NOT_PAID"].includes(p.status));
   const done = after.status === "SAVED";
   return {
     outcome: done ? "done" : "partly", transfer: after,
@@ -255,6 +278,7 @@ async function settle(pool: Pool, businessId: number, transferId: number): Promi
       ? `Transfer ${after.transferNo} saved as drafts: ${saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ")}. Confirm each against the bank statement.`
       : `Transfer ${after.transferNo}: saved ${saved.length ? saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ") : "nothing yet"}.` +
         (held.length ? ` NEEDS CHECKING (not made again): ${held.map((p) => `${words(p)}: ${p.lastError}`).join("; ")}.` : "") +
+        (notPaid.length ? ` NOT PAID (checked by the owner: no money went out): ${notPaid.map(words).join("; ")}. Close the transfer when nothing more is to be paid.` : "") +
         (notSaved.length ? ` NOT saved: ${notSaved.map((p) => `${words(p)}: ${p.status === "MAKING" ? "being made by another try at this moment (look again shortly)" : p.lastError ?? "not tried"}`).join("; ")}. Fix the reason, then press "Finish this transfer": only the missing parts are made.` : ""),
   };
 }
@@ -282,6 +306,31 @@ async function claimPart(pool: Pool, businessId: number, transferId: number, par
     const part = t!.parts.find((x) => x.partNo === partNo)!;
     return { transfer: t!, part: { ...part, status: "MAKING", attempts: part.attempts + 1 }, attempt };
   } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (17 Dec 2026, tracker 1.70, review D17): the payment saved under a part's permanent reference, if any.
+ * A locking read: a payment still being saved under it is waited for (up to 10 seconds). "unknown" when it cannot be
+ * read; the caller then changes nothing.
+ */
+async function paymentUnderReference(pool: Pool, businessId: number, key: string): Promise<{ state: "none" } | { state: "unknown" } | { state: "found"; result: PartResult }> {
+  const f = await findAfterError(pool, businessId, key);
+  if (f.state === "unknown") return { state: "unknown" };
+  if (f.state === "not-saved") return { state: "none" };
+  const no = f.used.recordNo;
+  if (!no) return { state: "found", result: { ok: false, reason: `the reference is used, but by a ${f.used.recordType ?? "record"} with no payment number` } };
+  return { state: "found", result: { ok: true, no, type: f.used.recordType === "FUNDING_TRANSACTION" ? "FUNDING_TRANSACTION" : "SUPPLIER_PAYMENT_BATCH" } };
+}
+
+/** Whether a part's payment stands in the books: "live" (not cancelled), "void" (cancelled), "none" (no record). */
+async function paymentStanding(q: Pick<PoolConnection, "execute">, businessId: number, p: PartRow): Promise<"live" | "void" | "none"> {
+  if (!p.recordNo) return "none";
+  const [rows] = p.kind === "SUPPLIER"
+    ? await q.execute<Row[]>(`SELECT status FROM acct_purchase_payments WHERE legal_business_id = ? AND batch_no = ?`, [businessId, p.recordNo])
+    : await q.execute<Row[]>(`SELECT status FROM acct_funding_transactions WHERE legal_business_id = ? AND transaction_no = ?`, [businessId, p.recordNo]);
+  if (rows.length === 0) return "none";
+  return rows.every((r) => r.status === "VOID") ? "void" : "live";
 }
 
 /**
@@ -374,24 +423,43 @@ export async function closeTransfer(pool: Pool, user: User, transferId: number, 
       `SELECT part_no FROM acct_payment_transfer_parts WHERE legal_business_id = ? AND transfer_id = ? AND status = 'MAKING' AND making_since > NOW() - INTERVAL ? MINUTE FOR UPDATE`,
       [businessId, transferId, STALE_MINUTES]);
     if (busy.length > 0) { await conn.rollback(); return { outcome: "refused", message: `Part ${busy.map((b) => b.part_no).join(", ")} of transfer ${t.transferNo} is being made right now. Try again in a minute.`, transfer: t }; }
-    let cancelled = 0, savedNow = 0, held = 0;
+    /*
+     * Change (17 Dec 2026, tracker 1.70, review D17 "closing can still produce contradictory statuses"), Ravi Shanker
+     * Vidapalapati: Close first reads back every payment made under a missing part's reference. If one differs (for
+     * example it was cancelled or changed after an interruption), that part is held under "Needs checking", the parts
+     * found right are kept as saved, NOTHING is cancelled and the transfer stays OPEN; the owner resolves the part and
+     * closes afterwards. Before: the part was held but the transfer was marked CLOSED in the same step.
+     */
+    const found: Array<{ p: PartRow; no: string; ok: boolean; reason: string | null }> = [];
+    const missing: PartRow[] = [];
     for (const p of t.parts) {
       if (!["PENDING", "FAILED", "MAKING"].includes(p.status)) continue;
       const [k] = await conn.execute<Row[]>(`SELECT record_no FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ? LOCK IN SHARE MODE`, [businessId, partKey(businessId, t.head.opKey, p.partNo)]);
       if (k[0]?.record_no) {
         const v = await verifyPart(conn, businessId, t, p, String(k[0].record_no));
-        await conn.execute(`UPDATE acct_payment_transfer_parts SET status = ?, record_no = ?, last_error = ?, making_since = NULL, making_attempt = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`,
-          [v.ok ? "SAVED" : "NEEDS_CHECK", String(k[0].record_no), v.ok ? null : v.reason, businessId, transferId, p.partNo]);
-        if (v.ok) savedNow += 1; else held += 1;
-      } else {
-        await conn.execute(`UPDATE acct_payment_transfer_parts SET status = 'CANCELLED', making_since = NULL, making_attempt = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`, [businessId, transferId, p.partNo]);
-        cancelled += 1;
-      }
+        found.push({ p, no: String(k[0].record_no), ok: v.ok, reason: v.ok ? null : v.reason });
+      } else missing.push(p);
+    }
+    for (const f of found) {
+      await conn.execute(`UPDATE acct_payment_transfer_parts SET status = ?, record_no = ?, last_error = ?, making_since = NULL, making_attempt = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`,
+        [f.ok ? "SAVED" : "NEEDS_CHECK", f.no, f.reason, businessId, transferId, f.p.partNo]);
+    }
+    const savedNow = found.filter((f) => f.ok).length;
+    const held = found.filter((f) => !f.ok);
+    if (held.length > 0) {
+      await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSE_STOPPED", transferId, { transferNo: t.transferNo, foundMadeAndSaved: savedNow, needsChecking: held.map((f) => ({ part: f.p.partNo, record: f.no, reason: f.reason })), reason: reason.slice(0, 300) });
+      await conn.commit();
+      return { outcome: "refused", message: `Transfer ${t.transferNo} was NOT closed: part ${held.map((f) => `${f.p.partNo} (${f.no}: ${f.reason})`).join("; ")} was made but differs and needs checking. Nothing was cancelled. Look into it and mark it as checked, then close.`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
+    }
+    let cancelled = 0;
+    for (const p of missing) {
+      await conn.execute(`UPDATE acct_payment_transfer_parts SET status = 'CANCELLED', making_since = NULL, making_attempt = NULL WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ?`, [businessId, transferId, p.partNo]);
+      cancelled += 1;
     }
     await conn.execute(`UPDATE acct_payment_transfers SET status = 'CLOSED' WHERE legal_business_id = ? AND id = ?`, [businessId, transferId]);
-    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSED", transferId, { transferNo: t.transferNo, partsCancelled: cancelled, foundMadeAndSaved: savedNow, foundMadeNeedsCheck: held, reason: reason.slice(0, 300) });
+    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_CLOSED", transferId, { transferNo: t.transferNo, partsCancelled: cancelled, foundMadeAndSaved: savedNow, reason: reason.slice(0, 300) });
     await conn.commit();
-    return { outcome: "done", message: `Transfer ${t.transferNo} closed: ${cancelled} missing part(s) will not be made; the saved parts are kept.${savedNow ? ` ${savedNow} part(s) had in fact been made and are kept as saved.` : ""}${held ? ` ${held} part(s) had been made but differ: under "needs checking".` : ""}`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
+    return { outcome: "done", message: `Transfer ${t.transferNo} closed: ${cancelled} missing part(s) will not be made; the saved parts are kept.${savedNow ? ` ${savedNow} part(s) had in fact been made and are kept as saved.` : ""}`, transfer: (await readTransfer(pool, businessId, { id: transferId }))! };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
@@ -451,15 +519,22 @@ export const realParts: PartDeps = {
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (16 Dec 2026, tracker 1.70, review D16e): the owner marks a part under "Needs checking" as checked, with a
- * written reason (at least 10 characters), after looking into the payment in the books. The part becomes CHECKED with
- * who, when and the reason; its history line is saved in the same transaction. Nothing is paid or reversed here: a
- * wrong payment is put right on its own screen (cancel or reverse it), then this records that it was looked into.
+ * written reason (at least 10 characters), after looking into the payment in the books. Its history line is saved in
+ * the same transaction. Nothing is paid or reversed here: a wrong payment is put right on its own screen first.
+ * Change (17 Dec 2026, review D17 "Mark as checked incorrectly reports payment saved"): the owner says what he found,
+ * and it is checked against the payment in the books before it is recorded:
+ *  - "PAID": the payment exists and stands (not cancelled) -> CHECKED_PAID, counted as paid;
+ *  - "NOT_PAID": no money went out: the payment is cancelled or there is none -> CHECKED_NOT_PAID, never counted as
+ *    paid; the transfer can then be closed.
+ * Before: one CHECKED status for both, and the transfer then reported the part as saved.
  */
-export async function resolvePart(pool: Pool, user: User, transferId: number, partNo: number, note: string): Promise<TransferOutcome> {
+export async function resolvePart(pool: Pool, user: User, transferId: number, partNo: number, note: string, found: "PAID" | "NOT_PAID"): Promise<TransferOutcome> {
   const businessId = user.legal_business_id;
   const why = note.trim();
+  if (found !== "PAID" && found !== "NOT_PAID") return { outcome: "refused", message: "Say what you found: the payment was made, or no money went out." };
   if (why.length < 10) return { outcome: "refused", message: "Write what you found and what was done (at least 10 characters)." };
   const conn = await pool.getConnection();
+  let words = "";
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
@@ -467,19 +542,41 @@ export async function resolvePart(pool: Pool, user: User, transferId: number, pa
     const t = await readTransfer(conn, businessId, { id: transferId });
     const p = t?.parts.find((x) => x.partNo === partNo);
     if (!t || !p) { await conn.rollback(); return { outcome: "refused", message: "That part was not found." }; }
-    if (p.status !== "NEEDS_CHECK") { await conn.rollback(); return { outcome: "refused", message: `Part ${partNo} of ${t.transferNo} is ${p.status.toLowerCase().replace("_", " ")}, not waiting to be checked.`, transfer: t }; }
-    await conn.execute(
-      `UPDATE acct_payment_transfer_parts SET status = 'CHECKED', checked_by = ?, checked_at = NOW(), check_note = ? WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status = 'NEEDS_CHECK'`,
-      [user.id, why.slice(0, 500), businessId, transferId, partNo]);
-    await history(conn, businessId, user.id, "PAYMENT_TRANSFER_PART_CHECKED", transferId, { transferNo: t.transferNo, part: partNo, record: p.recordNo, before: { status: "NEEDS_CHECK", reason: p.lastError }, after: { status: "CHECKED" }, note: why.slice(0, 500) });
+    if (p.status !== "NEEDS_CHECK") { await conn.rollback(); return { outcome: "refused", message: `Part ${partNo} of ${t.transferNo} is ${p.status.toLowerCase().replace(/_/g, " ")}, not waiting to be checked.`, transfer: t }; }
+    // The payment in the books, read now, must agree with what the owner found.
+    const standing = await paymentStanding(conn, businessId, p);
+    if (found === "PAID" && standing !== "live") {
+      await conn.rollback();
+      return { outcome: "refused", message: `Payment ${p.recordNo ?? "(none)"} ${standing === "void" ? "is cancelled in the books" : "is not in the books"}, so it cannot be marked as made. Choose "No money went out", or put the payment right first.`, transfer: t };
+    }
+    if (found === "NOT_PAID" && standing === "live") {
+      await conn.rollback();
+      return { outcome: "refused", message: `Payment ${p.recordNo} still stands in the books, so "no money went out" cannot be recorded. Cancel or correct that payment on its own screen first, or choose "Payment was made".`, transfer: t };
+    }
+    const status = found === "PAID" ? "CHECKED_PAID" : "CHECKED_NOT_PAID";
+    try {
+      await conn.execute(
+        `UPDATE acct_payment_transfer_parts SET status = ?, checked_by = ?, checked_at = NOW(), check_note = ? WHERE legal_business_id = ? AND transfer_id = ? AND part_no = ? AND status = 'NEEDS_CHECK'`,
+        [status, user.id, why.slice(0, 500), businessId, transferId, partNo]);
+    } catch (e) {
+      if (String((e as { code?: string }).code) === "WARN_DATA_TRUNCATED" || String((e as { code?: string }).code) === "ER_TRUNCATED_WRONG_VALUE_FOR_FIELD" || String((e as { message?: string }).message).includes("Data truncated")) {
+        await conn.rollback();
+        return { outcome: "refused", message: "Database file 142 has not been run yet, so the outcome cannot be recorded. Nothing was changed. Run it in phpMyAdmin, then try again.", transfer: t };
+      }
+      throw e;
+    }
+    await history(conn, businessId, user.id, found === "PAID" ? "PAYMENT_TRANSFER_PART_CHECKED_PAID" : "PAYMENT_TRANSFER_PART_CHECKED_NOT_PAID", transferId,
+      { transferNo: t.transferNo, part: partNo, record: p.recordNo, paymentInBooks: standing, before: { status: "NEEDS_CHECK", reason: p.lastError }, after: { status }, note: why.slice(0, 500) });
     await conn.commit();
+    words = found === "PAID" ? `Part ${partNo}: payment ${p.recordNo} confirmed as made.` : `Part ${partNo}: recorded that no money went out${p.recordNo ? ` (payment ${p.recordNo} is cancelled)` : ""}. It is not counted as paid.`;
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
   } finally {
     conn.release();
   }
-  return settle(pool, businessId, transferId);
+  const r = await settle(pool, businessId, transferId);
+  return { ...r, message: `${words} ${r.message}` };
 }
 
 /** Every part waiting to be checked in this company, oldest first (the "Needs checking" list). Missing table: none. */
