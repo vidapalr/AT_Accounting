@@ -1,10 +1,10 @@
 import { refreshScreens } from "@/lib/refresh";
-import { findAfterError } from "@/lib/commit-recovery";
-import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
+import { kindOfExpenseSource, methodFits } from "@/lib/payment-methods";
+import { checkExpenseReference, enteredFields } from "@/lib/expense-recovery";
 import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
@@ -164,8 +164,10 @@ export async function createExpenseCore(
         !permittedMethods.includes(paymentMethod) ||
         paymentReference.length > 150 ||
         !validMoney(paidAmount) ||
-        ["BUSINESS_CASH", "INVESTOR_CASH"].includes(paymentSource)
-          && paymentMethod !== "CASH"
+        // Review D18 (17 Dec 2026), Ravi Shanker Vidapalapati: the shared account-and-method rule
+        // (payment-methods.ts). Before: only "a drawer must be cash" was checked, so a bank account with the method
+        // Cash was accepted. Now: a bank pays by UPI, transfer, card, cheque or other; a drawer only in cash.
+        !methodFits(kindOfExpenseSource(paymentSource), paymentMethod)
       )
     )
   ) {
@@ -531,7 +533,7 @@ export async function createExpenseCore(
   } catch (error) {
     await conn.rollback().catch(() => {});
     if (error === ALREADY) {
-      outcome = "created"; // saved by the earlier try of the same approval
+      outcome = "repeat"; // the same form was saved before: checked in full below (review D18)
     } else if (error === SENT) {
       outcome = "already-sent";
     } else if (error instanceof ReferenceRequired) {
@@ -554,20 +556,22 @@ export async function createExpenseCore(
    * Now: found as this expense with the same amount, date and kind -> "created"; found but different -> "needs-check";
    * sent for approval under it -> "already-sent"; certainly not saved -> "not-saved"; still unclear -> "unknown".
    */
-  if (outcome === "unclear") {
-    const f = await findAfterError(db, businessId, opKey);
-    if (f.state === "not-saved") outcome = "not-saved";
-    else if (f.state === "unknown") outcome = "unknown";
-    else if (f.used.recordType === "APPROVAL_REQUEST") outcome = "already-sent";
-    else {
-      const c = await db.getConnection().catch(() => null);
-      const v = c ? await checkSavedRecord(c, "acct_expenses", businessId, f.used.recordId, {
-        amount: field.money(amount), expense_date: field.date(expenseDate), category: field.text(category),
-      }, { label: "Expense", type: "EXPENSE", usedType: f.used.recordType, cancelled: { column: "status", values: ["VOID"] } }).catch(() => null).finally(() => c.release()) : null;
-      if (!v) outcome = "unknown";
-      else if (v.ok) { outcome = "created"; createdId = Number(f.used.recordId); }
-      else { outcome = "needs-check"; why = v.reason; createdId = Number(f.used.recordId); }
-    }
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (17 Dec 2026, tracker 1.70, review D18 "expense recovery can confirm the wrong saved expense"): the same
+   * form arriving again ("repeat": double press, retry, approval or assistant posting again) and a lost reply
+   * ("unclear") are both answered by ONE routine, checkExpenseReference, which compares the saved expense with this
+   * form in full (draft or confirmed, payee, description, place, amount, date, kind of cost, the payment saved with
+   * it and its account, method, date and reference). Before: a repeat answered "created" without any comparison, and
+   * a lost reply compared only amount, date and kind of cost. Now: same in full -> "created" with its number;
+   * different -> "needs-check" with the difference; nothing is ever saved twice.
+   */
+  if (outcome === "repeat" || outcome === "unclear") {
+    const c = await checkExpenseReference(db, businessId, opKey, enteredFields(form));
+    if (c.state === "saved") { outcome = "created"; createdId = c.id; }
+    else if (c.state === "needs-check") { outcome = "needs-check"; why = c.why; createdId = c.id ?? 0; }
+    else if (c.state === "sent-for-approval") outcome = "already-sent";
+    else outcome = c.state; // "not-saved" or "unknown"
   }
 
   /*
@@ -581,6 +585,8 @@ export async function createExpenseCore(
 
   redirect(
     `${PAGE}?result=${encodeURIComponent(outcome)}` +
-    (createdId ? `&id=${createdId}` : "") + (why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "")
+    (createdId ? `&id=${createdId}` : "") + (why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "") +
+    // Review D18: the form's reference is kept for "Check previous submission" (never the whole list).
+    (opKey && ["unknown", "needs-check", "not-saved"].includes(outcome) && !form.get("op_key") ? `&ref=${encodeURIComponent(String(form.get("submit_token") ?? ""))}` : "")
   );
 }

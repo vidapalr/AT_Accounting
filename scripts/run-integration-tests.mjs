@@ -15,9 +15,11 @@ import { readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 /** Suites that must exist. New files are run even before they are added here; add them so they cannot vanish. */
+// Review D18 (17 Dec 2026): added refunds, new-expense recovery, payroll and dues, supplier verify date, GST payment.
 const REQUIRED = [
   "money-flow", "agreement-versions", "month-close", "operation-keys", "books-integrity", "integrity-fix",
   "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
+  "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment",
 ];
 /** Suites that run without tsx (plain type stripping). */
 const PLAIN = new Set(["money-flow"]);

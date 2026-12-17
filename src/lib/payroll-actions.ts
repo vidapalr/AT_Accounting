@@ -3,17 +3,16 @@
 import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ResultSetHeader, RowDataPacket } from "mysql2";
+import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { ifNotMigrated, isMissingColumn } from "@/lib/db-errors";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { QuickExpenseError, recordExpensePayment, recordQuickExpense } from "@/lib/expense-quick";
-import { monthCostShares, saveExpenseShares } from "@/lib/staff-posting-data";
-import { takeBackAdvance } from "@/lib/staff-advance-recovery";
+// monthEnd / monthLabel shared with payroll/pay-core.ts (review D18: one copy).
+import { monthEnd, monthLabel, payPayslipsCore, payResultWords, remitStatutoryCore } from "@/lib/payroll/pay-core";
 import { saveBusinessSettings } from "@/lib/business-settings";
 import { todayInIndia } from "@/lib/format";
-import { advanceOwed, buildPayslip, employeesForPay, preparePayslips, rupeesText, saveDraftPayslip, toPaise, type EmployeeForPay } from "@/lib/payroll/data";
+import { buildPayslip, employeesForPay, preparePayslips, rupeesText, saveDraftPayslip, toPaise } from "@/lib/payroll/data";
 import { parsePtSlabs, PT_PRESETS } from "@/lib/payroll/rules";
 
 const RUN = "/accounting/payroll";
@@ -26,8 +25,6 @@ const text = (f: FormData, n: string) => String(f.get(n) ?? "").trim();
 const go = (page: string, params: Record<string, string>): never => redirect(`${page}?${new URLSearchParams(params).toString()}`);
 const isRedirect = (e: unknown) => !!e && typeof e === "object" && "digest" in e && String((e as { digest: unknown }).digest).startsWith("NEXT_REDIRECT");
 /** Last day of a YYYY-MM month, YYYY-MM-DD. */
-const monthEnd = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
-const monthLabel = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 
 /** Work out (or refresh) the payslips of everyone for a month. Paid ones are never changed. */
 export async function preparePayrollAction(form: FormData): Promise<void> {
@@ -116,110 +113,15 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
   ))[0], () => [] as Row[]);
   if (periods[0] && periods[0].status !== "OPEN")
     go(RUN, { month, error: `${monthLabel(month)} is closed in the books, so its salary cannot be added to it. Open the month again (Accounting > Periods) or ask your accountant, then pay.` });
-  const paidNames: string[] = [];
-  const problems: string[] = [];
-
-  for (const id of ids) {
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-      const [ps] = await conn.query<Row[]>(
-        `SELECT * FROM acct_payslips WHERE legal_business_id = ? AND id = ? AND salary_month = ? FOR UPDATE`,
-        [biz, id, month]
-      );
-      const p = ps[0];
-      if (!p || p.status !== "DRAFT") throw new QuickExpenseError("already paid");
-      const [emps] = await conn.query<Row[]>(`SELECT * FROM acct_employees WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [biz, Number(p.employee_id)]);
-      const e = emps[0] as EmployeeForPay | undefined;
-      if (!e) throw new QuickExpenseError("person not found");
-      // The month is checked again and held inside each person's payment (review D1-02): closing the month waits
-      // for this payment, and a payment after the close sees it closed. Only "periods table not there yet" passes.
-      const held: Row[] = await ifNotMigrated(async () => (await conn.query<Row[]>(
-        `SELECT status FROM acct_accounting_periods WHERE legal_business_id = ? AND ? BETWEEN start_date AND end_date FOR UPDATE`,
-        [biz, earnedOn]
-      ))[0], () => [] as Row[]);
-      if (held[0] && held[0].status !== "OPEN") throw new QuickExpenseError(`${monthLabel(month)} was closed in the books while salaries were being paid, so ${e.full_name} was not paid`);
-      const [old] = await conn.query<Row[]>(`SELECT id FROM acct_salary_payments WHERE legal_business_id = ? AND employee_id = ? AND salary_month = ?`, [biz, Number(e.id), month]);
-      if (old.length) throw new QuickExpenseError(`${e.full_name} was already paid for this month`);
-
-      // Pay exactly what was checked on the draft (its saved amounts), never a figure worked out again now.
-      // Only the advance is checked again, because it may have been taken back elsewhere since.
-      const P = (k: string) => toPaise(p[k] ?? 0);
-      const slip = {
-        gross: P("gross"), net: P("net_pay"),
-        employee: { pf: P("emp_pf"), esi: P("emp_esi"), pt: P("emp_pt"), tds: P("emp_tds"), advance: P("advance_deducted") },
-        employerCost: P("er_epf") + P("er_eps") + P("er_edli") + P("er_pf_admin") + P("er_esi"),
-      };
-      if (slip.employee.advance > (await advanceOwed(conn, biz, Number(e.id))))
-        throw new QuickExpenseError(`${e.full_name}: the advance to take back is more than is still owed. Correct it on the draft, then pay`);
-      if (slip.gross <= 0n) throw new QuickExpenseError(`${e.full_name} has no salary for this month (0 days)`);
-      // Owner decision D1: the month's cost is split by the days worked at each branch (postings and shift moves).
-      const who = { id: Number(e.id), divisionId: e.division_id === null ? null : Number(e.division_id), branchId: e.branch_id === null ? null : Number(e.branch_id) };
-      const salaryParts = await monthCostShares(conn, biz, who, month, slip.gross);
-      const division = salaryParts[0].divisionId;
-      const branch = salaryParts[0].branchId;
-      const today = todayInIndia();
-      const pay = { source: kind === "CASH" ? "BUSINESS_CASH" as const : kind === "INVESTOR" ? "INVESTOR_BANK" as const : "BUSINESS_BANK" as const, accountId: Number(accountIdText), method: how as "CASH" | "UPI" | "BANK_TRANSFER" | "CHEQUE", anyDrawer: true };
-
-      const salary = await recordQuickExpense(conn, {
-        businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "SALARY",
-        description: `Salary ${monthLabel(month)}: ${e.full_name}`, payee: String(e.full_name),
-        amount: rupeesText(slip.gross), payAmount: rupeesText(slip.net),
-        remarks: `Net ${rupeesText(slip.net)}; PF ${rupeesText(slip.employee.pf)}, ESI ${rupeesText(slip.employee.esi)}, PT ${rupeesText(slip.employee.pt)}, TDS ${rupeesText(slip.employee.tds)} owing to government`,
-        divisionId: division, branchId: branch, pay,
-      });
-      await saveExpenseShares(conn, biz, salary.id, salaryParts);
-      await takeBackAdvance(conn, { businessId: biz, employeeId: Number(e.id), expenseId: salary.id, divisionId: division, amount: slip.employee.advance, date: today, userId: user.id });
-
-      let employerExpenseId: number | null = null;
-      if (slip.employerCost > 0n) {
-        const er = await recordQuickExpense(conn, {
-          businessId: biz, userId: user.id, date: earnedOn, paidOn: today, category: "EMPLOYER_CONTRIBUTION",
-          description: `Employer PF and ESI ${monthLabel(month)}: ${e.full_name}`, payee: "Government (PF / ESI)",
-          amount: rupeesText(slip.employerCost), payAmount: "0",
-          divisionId: division, branchId: branch, pay,
-        });
-        employerExpenseId = er.id;
-        await saveExpenseShares(conn, biz, er.id, await monthCostShares(conn, biz, who, month, slip.employerCost));
-      }
-
-      await conn.query(
-        `INSERT INTO acct_salary_payments (legal_business_id, employee_id, salary_month, amount, advance_deducted, note, expense_id, paid_on, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [biz, Number(e.id), month, rupeesText(slip.gross), rupeesText(slip.employee.advance), "Paid through Payroll", salary.id, today, user.id]
-      );
-      await conn.query(
-        `UPDATE acct_payslips SET status = 'PAID', salary_expense_id = ?, employer_expense_id = ?, paid_on = ?
-          WHERE id = ? AND status = 'DRAFT'`,
-        [salary.id, employerExpenseId, today, id]
-      );
-      await conn.query(
-        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-         VALUES (?, ?, 'PAYROLL_PAID', 'PAYSLIP', ?, ?)`,
-        [biz, user.id, id, JSON.stringify({ month, gross: rupeesText(slip.gross), net: rupeesText(slip.net), expense: salary.expenseNo })]
-      );
-      await conn.commit();
-      paidNames.push(String(e.full_name));
-    } catch (error) {
-      await conn.rollback().catch(() => {});
-      if (isRedirect(error)) throw error;
-      if (error instanceof QuickExpenseError) problems.push(error.message);
-      else {
-        console.error("Payroll payment failed:", error);
-        // Say what went wrong in a few words, so it can be pasted back and fixed (no figures, no personal data).
-        const why = error && typeof error === "object" ? String((error as { sqlMessage?: string; message?: string }).sqlMessage ?? (error as Error).message ?? "").slice(0, 120) : "";
-        problems.push(`one payment could not be saved${why ? ` (${why})` : ""}`);
-      }
-    } finally {
-      conn.release();
-    }
-  }
+  // Review D18 (17 Dec 2026): the payment itself is in payroll/pay-core.ts (company lock first; paid, not paid,
+  // not confirmed and still unpaid reported separately).
+  const r = await payPayslipsCore(db, user, { month, ids, kind: kind as "CASH" | "BANK" | "INVESTOR", accountId: Number(accountIdText), how });
+  const words = payResultWords(r);
   revalidatePath(RUN);
   revalidatePath(DUES);
   revalidatePath("/accounting/salaries");
   revalidatePath("/accounting/cash-closing");
-  const msg = paidNames.length ? `Paid: ${paidNames.join(", ")}.` : "Nobody was paid.";
-  go(RUN, problems.length ? { month, error: `${msg} Not paid: ${problems.join("; ")}.` } : { month, saved: msg });
+  go(RUN, words.ok ? { month, saved: words.text } : { month, error: words.text });
 }
 
 /**
@@ -229,7 +131,6 @@ export async function payPayslipsAction(form: FormData): Promise<void> {
  */
 export async function remitStatutoryAction(form: FormData): Promise<void> {
   const user = await requireAccess("salary");
-  const biz = user.legal_business_id;
   const month = text(form, "month");
   const statute = text(form, "statute");
   const challan = text(form, "challan_no").slice(0, 60);
@@ -245,62 +146,20 @@ export async function remitStatutoryAction(form: FormData): Promise<void> {
   const allowed = kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE", "OTHER"];
   if (!allowed.includes(how)) go(DUES, { month, error: "Choose how it was paid." });
 
-  const col = statute.toLowerCase() + "_remittance_id";
-  const parts: Record<string, [string, string]> = {
-    PF: ["emp_pf", "er_epf + er_eps + er_edli + er_pf_admin"],
-    ESI: ["emp_esi", "er_esi"],
-    PT: ["emp_pt", "0"],
-    TDS: ["emp_tds", "0"],
-  };
-  const [empCol, erExpr] = parts[statute];
-
-  const conn = await db.getConnection();
+  // Review D18 (17 Dec 2026): the remittance is in payroll/pay-core.ts (company lock first; every linked expense
+  // checked; stops whole if any is missing, cancelled or another company's; payments read back against the total).
+  let r: Awaited<ReturnType<typeof remitStatutoryCore>>;
   try {
-    await conn.beginTransaction();
-    const [slips] = await conn.query<Row[]>(
-      `SELECT p.id, p.salary_expense_id, p.employer_expense_id, ${empCol} AS emp, (${erExpr}) AS er,
-              e.division_id
-         FROM acct_payslips p JOIN acct_employees e ON e.id = p.employee_id AND e.legal_business_id = p.legal_business_id
-        WHERE p.legal_business_id = ? AND p.salary_month = ? AND p.status = 'PAID' AND p.${col} IS NULL
-          AND (${empCol} > 0 OR (${erExpr}) > 0)
-        FOR UPDATE`,
-      [biz, month]
-    );
-    if (slips.length === 0) throw new QuickExpenseError(`Nothing is owing for ${statute} for this month.`);
-    const total = slips.reduce((t, s) => t + toPaise(s.emp) + toPaise(s.er), 0n);
-    const [rem] = await conn.query<ResultSetHeader>(
-      `INSERT INTO acct_statutory_remittances (legal_business_id, statute, salary_month, paid_on, amount, challan_no, bank_account_id, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [biz, statute, month, paidOn, rupeesText(total), challan || null, kind === "BANK" ? Number(accountIdText) : null, user.id]
-    );
-    const common = {
-      businessId: biz, date: paidOn, method: how, source: kind === "CASH" ? "BUSINESS_CASH" as const : "BUSINESS_BANK" as const,
-      bankId: kind === "BANK" ? Number(accountIdText) : null, cashId: kind === "CASH" ? Number(accountIdText) : null,
-      reference: challan || `${statute} ${month}`, remarks: `${statute} for ${month} paid to government`, userId: user.id,
-    };
-    for (const s of slips) {
-      const division = s.division_id === null ? null : Number(s.division_id);
-      if (toPaise(s.emp) > 0n && s.salary_expense_id) await recordExpensePayment(conn, { ...common, divisionId: division, expenseId: Number(s.salary_expense_id), amount: rupeesText(toPaise(s.emp)) });
-      if (toPaise(s.er) > 0n && s.employer_expense_id) await recordExpensePayment(conn, { ...common, divisionId: division, expenseId: Number(s.employer_expense_id), amount: rupeesText(toPaise(s.er)) });
-      await conn.query(`UPDATE acct_payslips SET ${col} = ? WHERE id = ?`, [rem.insertId, Number(s.id)]);
-    }
-    await conn.query(
-      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-       VALUES (?, ?, 'STATUTORY_PAID', 'REMITTANCE', ?, ?)`,
-      [biz, user.id, rem.insertId, JSON.stringify({ statute, month, amount: rupeesText(total), challan })]
-    );
-    await conn.commit();
-    revalidatePath(DUES);
-    go(DUES, { month, saved: `${statute} for ${monthLabel(month)}: ₹${rupeesText(total)} recorded as paid${challan ? ` (challan ${challan})` : ""}.` });
+    r = await remitStatutoryCore(db, user, { month, statute: statute as "PF" | "ESI" | "PT" | "TDS", challan, paidOn, kind: kind as "CASH" | "BANK", accountId: Number(accountIdText), how });
   } catch (error) {
-    await conn.rollback().catch(() => {});
-    if (isRedirect(error)) throw error;
-    if (error instanceof QuickExpenseError) go(DUES, { month, error: error.message });
     console.error("Statutory payment failed:", error);
-    go(DUES, { month, error: "The payment could not be saved. Nothing was changed." });
-  } finally {
-    conn.release();
+    // Not "nothing was changed": an error may hide a save that went through (a lost reply).
+    go(DUES, { month, error: "It could not be confirmed whether this was recorded. Do not record it again yet: open this page again in a minute; if it shows as paid, it was saved." });
+    return;
   }
+  revalidatePath(DUES);
+  if (!r.ok) go(DUES, { month, error: r.message });
+  else go(DUES, { month, saved: `${statute} for ${monthLabel(month)}: ₹${r.total} recorded as paid${challan ? ` (challan ${challan})` : ""}.` });
 }
 
 /** Switch statutes on or off and choose the professional tax state. Owner only. */

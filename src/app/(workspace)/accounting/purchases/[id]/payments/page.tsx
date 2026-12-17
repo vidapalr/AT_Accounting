@@ -120,6 +120,8 @@ const messages: Record<string, string> = {
   "business-not-found": "The legal business was not found.",
   "payment-not-found": "The selected payment was not found.",
   "payment-not-draft": "Only draft payments can be verified.",
+  // Review D18 (17 Dec 2026): the date rule is checked again when a draft is verified.
+  "future-date-verify": "Not verified: this payment is dated after today. Correct its date, then verify it.",
   "cutover-required":
     "Configure the accounting opening date before verifying payments.",
   "amount-invalid":

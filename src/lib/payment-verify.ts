@@ -44,11 +44,19 @@ export async function verifySupplierBatch(q: Q, businessId: number, batchNo: str
       WHERE p.legal_business_id = ? AND p.batch_no = ?`, [businessId, batchNo]);
   if (rows.length === 0) return { ok: false, reason: `supplier payment ${batchNo} not found in this company` };
   const why: string[] = [];
-  if (rows.some((r) => r.status === "VOID")) why.push("cancelled (void)");
+  /*
+   * Change (17 Dec 2026, tracker 1.70, review D18 "a partly cancelled payment can be confirmed as fully paid"), Ravi
+   * Shanker Vidapalapati: the amount compared is the ACTIVE amount (rows not cancelled), and a batch with some rows
+   * cancelled says so with both figures. Before: all rows were added up, cancelled ones included, and a cancelled row
+   * gave only "cancelled (void)".
+   */
+  const live = rows.filter((r) => r.status !== "VOID");
+  const active = live.reduce((t, r) => t + paise(r.amt), 0n);
+  if (live.length === 0) why.push("cancelled (void)");
+  else if (live.length < rows.length) why.push(`partly cancelled: ${r2(want.amountPaise)} expected, ${r2(active)} still active, ${r2(want.amountPaise - active)} to reconcile`);
   if (rows.some((r) => Number(r.supplier_id) !== want.supplierId)) why.push("another supplier");
   if (want.divisionId !== null && rows.some((r) => Number(r.division_id) !== want.divisionId)) why.push("another division");
-  const total = rows.reduce((t, r) => t + paise(r.amt), 0n);
-  if (total !== want.amountPaise) why.push(`amount ${r2(total)}, expected ${r2(want.amountPaise)}`);
+  if (live.length === rows.length && active !== want.amountPaise) why.push(`amount ${r2(active)}, expected ${r2(want.amountPaise)}`);
   if (rows.some((r) => r.payment_source !== "BUSINESS_BANK" || Number(r.source_bank_account_id) !== want.bankId)) why.push("paid from another account");
   if (rows.some((r) => String(r.d) !== want.date)) why.push("another date");
   if (rows.some((r) => String(r.payment_method) !== want.method)) why.push("another method");

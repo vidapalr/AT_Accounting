@@ -54,7 +54,8 @@ test("scheduled posting handles each company on its own", () => {
 });
 
 test("salary payment holds the accounting month inside each person's transaction", () => {
-  const src = readFileSync(new URL("../src/lib/payroll-actions.ts", import.meta.url), "utf8");
-  const loop = src.slice(src.indexOf("for (const id of ids)"));
+  // Review D18 (17 Dec 2026): the payment moved to payroll/pay-core.ts (also tested on a real database: payroll-pay).
+  const src = readFileSync(new URL("../src/lib/payroll/pay-core.ts", import.meta.url), "utf8");
+  const loop = src.slice(src.indexOf("for (const id of i.ids)"));
   assert.match(loop.slice(0, loop.indexOf("await conn.commit()")), /acct_accounting_periods[^`]*FOR UPDATE/);
 });

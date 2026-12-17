@@ -46,6 +46,11 @@ export type FoundRecord = {
   // reference as the one saved with the expense (null: no link, an older save; undefined: not read), and when the
   // expense was saved (seconds), to tell an older save's own payment from a later one.
   linkedPaymentId?: number | null;
+  // Added 17 Dec 2026 (review D18): an expense's status (DRAFT, CONFIRMED, VOID) and the place it was booked to.
+  status?: string;
+  divisionId?: number | null;
+  branchId?: number | null;
+  level?: string | null;
   // The payment the save itself named on its reference (&payment=<id>), written in the same save: a number means a
   // link is EXPECTED (an expense saved from 15 Dec 2026 on); null means an older save, or none named.
   expectedPaymentId?: number | null;
@@ -143,6 +148,22 @@ export function identityProblem(kind: string, payload: Record<string, string>, f
     if (!same(found.payee, payload.payee_name)) return `The saved expense${ref} is to a different payee than was approved.`;
     if (!same(found.description, String(payload.description ?? "").slice(0, 500))) return `The saved expense${ref} has a different description than was approved.`;
     if (payload.expense_date && found.date !== undefined && found.date !== payload.expense_date) return `The saved expense${ref} has a different date than was approved.`;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (17 Dec 2026, tracker 1.70, review D18 "expense recovery can confirm the wrong saved expense"): also
+     * draft or confirmed, and the place (group, division, branch). Before: a ₹700 expense entered as confirmed and
+     * saved as a draft, or booked to another branch, still matched. A detail the request or form does not carry (older
+     * approvals) is not compared.
+     */
+    const mode = String(payload.mode ?? "").trim();
+    if (mode && found.status !== undefined && found.status !== mode) return `The saved expense${ref} is ${found.status.toLowerCase()}, not ${mode.toLowerCase()} as entered.`;
+    const level = String(payload.allocation_level ?? "").trim();
+    if (level && found.level !== undefined) {
+      if (found.level !== level) return `The saved expense${ref} is booked to the ${String(found.level).toLowerCase()}, not the ${level.toLowerCase()}.`;
+      const div = level === "GROUP" ? null : Number(payload.division_id);
+      const br = level === "BRANCH" ? Number(payload.branch_id) : null;
+      if ((found.divisionId ?? null) !== div || (found.branchId ?? null) !== br) return `The saved expense${ref} is booked to a different division or branch.`;
+    }
     return expensePaymentProblem(payload, found, ref);
   }
   if (kind === "SHOP_SPENDING") {

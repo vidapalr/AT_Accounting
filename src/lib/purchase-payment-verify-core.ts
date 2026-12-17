@@ -1,4 +1,6 @@
 import "server-only";
+import { paidDateProblem } from "@/lib/money-date";
+import { todayInIndia } from "@/lib/format";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
@@ -115,6 +117,15 @@ export async function verifyPurchasePaymentCore(
         outcome = "payment-not-draft";
       } else if (payment.purchase_status !== "POSTED") {
         outcome = "purchase-not-posted";
+      } else if (paidDateProblem(payment.payment_date, todayInIndia()) !== null) {
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (17 Dec 2026, tracker 1.70, review D18 "verifying an existing future-dated draft"): the date rule is
+         * repeated when a draft is verified (posted to the books), with the same shared rule as when it was made
+         * (money-date.ts). Before: a draft saved with a later date (before that rule, or by another way in) was
+         * verified and posted as paid on a day that has not come. Now: refused; correct the date first.
+         */
+        outcome = "future-date-verify";
       } else {
         const [cutovers] = await conn.execute<RowDataPacket[]>(
           `SELECT DATE_FORMAT(opening_date, '%Y-%m-%d')

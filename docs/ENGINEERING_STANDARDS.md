@@ -191,6 +191,20 @@ time is fixed before it reads (cash-closing-save.ts); Pay a person reads the par
 calling it failed; "checked" records what was found (paid / no money went out) after comparing it with the books;
 transfer tests print each part's attempt id, reference, status and history so an intermittent failure can be read.
 
+18. Verification at every stage (owner's instruction, 17 Dec 2026, 20:10, review D18)
+1. Marking a payment as checked must repeat the complete payment validation, including partial cancellations, original amount, actual active amount, supplier, beneficiary and accounts.
+2. Editing a refund must also correct its cash notes, UPI change, drawer movements, bank movements and accounting entries together.
+3. A refund moved across cash closing dates must calculate the actual corrected drawer balance. Checking only the additional amount is insufficient.
+4. Prevent verification of existing future-dated supplier payment drafts. Apply date validation at every stage of the transaction.
+5. Keep older CHECKED records separate from confirmed paid and confirmed unpaid records in every screen, message and report.
+6. Remove automatic Cash selection from both new-refund forms.
+7. Add permanent database tests for each defect using the real application routines. Demonstrate that each test fails on the previous version and passes after correction.
+8. Test records created before the migration, partial cancellations, account changes, date changes across closing, simultaneous actions and interrupted transactions.
+9. Compare the saved transaction, ledger, cash balance, bank balance, audit history and screen message after every test.
+10. Complete the release identity and live database evidence. Confirm the eight GitHub security alerts separately.
+
+Also (same review): never tell a person to enter a financial transaction again because it is missing from a limited list; a source-code search is not test evidence that every operation in a file is covered; comments avoid absolute claims ("every", "always", "never lost") unless the whole lifecycle was tested.
+
 12. Most important instruction
 Think like a business owner, accountant, developer, database administrator, QA lead, auditor and end user before completing any functionality.
 
