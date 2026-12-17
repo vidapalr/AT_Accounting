@@ -1,4 +1,6 @@
 import { refreshScreens } from "@/lib/refresh";
+import { findAfterError } from "@/lib/commit-recovery";
+import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
@@ -536,11 +538,36 @@ export async function createExpenseCore(
       outcome = "reload-form"; // review D16b: no reference, nothing saved
     } else {
       console.error("Create expense failed:", error);
-      outcome = error instanceof HandoverError ? "cash-notes" : error instanceof NoCash ? "no-cash" : "failed";
+      outcome = error instanceof HandoverError ? "cash-notes" : error instanceof NoCash ? "no-cash" : "unclear";
       if (error instanceof NoCash) why = error.message;
     }
   } finally {
     conn.release();
+  }
+
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (17 Dec 2026, tracker 1.70 part 2, review D16e "lost save confirmation"): an error that does not say whether
+   * the expense was saved (the commit's reply lost, the connection dropped) is checked on a fresh connection by the
+   * form's reference (findAfterError) before anything is said. Before: "Unable to save the expense", even when it had
+   * been saved, so the person entered it again on a new form.
+   * Now: found as this expense with the same amount, date and kind -> "created"; found but different -> "needs-check";
+   * sent for approval under it -> "already-sent"; certainly not saved -> "not-saved"; still unclear -> "unknown".
+   */
+  if (outcome === "unclear") {
+    const f = await findAfterError(db, businessId, opKey);
+    if (f.state === "not-saved") outcome = "not-saved";
+    else if (f.state === "unknown") outcome = "unknown";
+    else if (f.used.recordType === "APPROVAL_REQUEST") outcome = "already-sent";
+    else {
+      const c = await db.getConnection().catch(() => null);
+      const v = c ? await checkSavedRecord(c, "acct_expenses", businessId, f.used.recordId, {
+        amount: field.money(amount), expense_date: field.date(expenseDate), category: field.text(category),
+      }, { label: "Expense", type: "EXPENSE", usedType: f.used.recordType, cancelled: { column: "status", values: ["VOID"] } }).catch(() => null).finally(() => c.release()) : null;
+      if (!v) outcome = "unknown";
+      else if (v.ok) { outcome = "created"; createdId = Number(f.used.recordId); }
+      else { outcome = "needs-check"; why = v.reason; createdId = Number(f.used.recordId); }
+    }
   }
 
   /*

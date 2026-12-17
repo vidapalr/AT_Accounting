@@ -1,5 +1,6 @@
 import "server-only";
 
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
 import type { RowDataPacket } from "mysql2";
@@ -71,6 +72,7 @@ export async function createInvestorPaymentCore(
   let no: string | null = null;
   const conn = await db.getConnection();
   let outcome = "pay-failed";
+  let reason: string | undefined;
   try {
     await conn.beginTransaction();
     /*
@@ -122,6 +124,16 @@ export async function createInvestorPaymentCore(
              FROM acct_funding_transactions WHERE legal_business_id = ? AND agreement_id = ?`, [businessId, agreementId]);
         if (amount > BigInt(String(bal[0].p))) outcome = "pay-too-much";
       }
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (17 Dec 2026, tracker 1.70 part 2): money paid to an investor from a cash drawer is checked against the
+       * cash in it on every day from its date to today (drawerCashOutProblem, under the company lock already held).
+       * Before: not checked.
+       */
+      if (outcome === "pay-failed" && cash) {
+        const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cash[1]), date, amountPaise: amount });
+        if (problem) { outcome = "pay-no-cash"; reason = problem; }
+      }
       if (outcome === "pay-failed") {
         no = await nextCode(conn, { table: "acct_funding_transactions", column: "transaction_no", prefix: "FTX-", width: 4, where: "legal_business_id = ?", params: [businessId] });
         await conn.execute(
@@ -159,5 +171,5 @@ export async function createInvestorPaymentCore(
   } finally {
     conn.release();
   }
-  return { outcome, no: outcome === "pay-created" ? no : null };
+  return { outcome, no: outcome === "pay-created" ? no : null, ...(reason ? { reason } : {}) };
 }

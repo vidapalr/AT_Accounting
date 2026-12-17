@@ -28,6 +28,7 @@ import { getBrand } from "@/lib/brand";
 type Props = {
   searchParams: Promise<{
     result?: string;
+    why?: string;
   }>;
 };
 
@@ -37,6 +38,8 @@ const messages: Record<string, string> = {
   "pay-invalid": "Please check the payment details (agreement, type, amount, date, account).",
   "pay-account": "Choose an active bank or cash account of the group.",
   "pay-too-much": "That is more than the principal still owed to this investor.",
+  // Review D17 (17 Dec 2026).
+  "pay-no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "pay-paid-to": "The 'Paid to' account must be one of this investor's own bank accounts.",
   "pay-failed": "Unable to save the payment.",
   // Review D16d (16 Dec 2026): one-time reference on the payment form.
@@ -133,7 +136,7 @@ async function FundingTransactionsContent({
   const query = await searchParams;
 
   const message = query.result
-    ? messages[query.result]
+    ? (query.why && ["pay-no-cash", "pay-needs-check"].includes(query.result) ? `${messages[query.result] ?? "Not saved."} ${query.why.slice(0, 400)}` : messages[query.result])
     : undefined;
 
   const draftReceipts = transactions.filter(

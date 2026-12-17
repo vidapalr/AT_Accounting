@@ -19,7 +19,7 @@ import {
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ result?: string }>;
+  searchParams: Promise<{ result?: string; why?: string }>;
 };
 
 interface Bank extends RowDataPacket {
@@ -106,6 +106,8 @@ const messages: Record<string, string> = {
   "purchase-not-posted": "Post the goods receipt first.",
   "source-invalid": "Payment source, investor or agreement is not valid.",
   "amount-exceeds-balance": "Payment exceeds the unallocated purchase amount.",
+  // Review D17 (17 Dec 2026).
+  "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "duplicate-reference": "A payment with this reference already exists.",
   verified: "Payment verified successfully. No GL journal has been posted.",
   "split-done":
@@ -265,7 +267,7 @@ async function PaymentContent({ params, searchParams }: Props) {
 
       {query.result && (
         <p role="status" style={card}>
-          {messages[query.result] ?? "Request processed."}
+          {query.result === "no-cash" && query.why ? `Not saved: ${query.why.slice(0, 400)}` : messages[query.result] ?? "Request processed."}
         </p>
       )}
 

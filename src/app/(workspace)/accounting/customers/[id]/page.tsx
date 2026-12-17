@@ -30,7 +30,7 @@ import { todayInIndia } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ result?: string; other?: string }>;
+  searchParams: Promise<{ result?: string; other?: string; why?: string }>;
 };
 
 const inr = (paise: number) =>
@@ -52,6 +52,8 @@ const MESSAGES: Record<string, { ok: boolean; text: string }> = {
   "credit-invalid": { ok: false, text: "Please check the amount, payment method, account and date." },
   "credit-account": { ok: false, text: "That account cannot be used. Pick another one." },
   "credit-too-much": { ok: false, text: "That is more than the credit we hold for this customer." },
+  // Review D17 (17 Dec 2026).
+  "credit-no-cash": { ok: false, text: "Not paid back: the cash drawer does not hold enough cash." },
   "credit-setup": { ok: false, text: "Customer credit is not set up yet: run the database file 082_customer_credit." },
   "merge-denied": { ok: false, text: "Ask the owner or accountant to join these two customers." },
 };
@@ -74,7 +76,7 @@ async function CustomerPage({ params, searchParams }: Props) {
   const user = await requireAccess("customers");
   const brand = await getBrand();
   const { id } = await params;
-  const { result, other: otherParam } = await searchParams;
+  const { result, other: otherParam, why } = await searchParams;
   const customerId = Number(id);
   if (!Number.isSafeInteger(customerId) || customerId <= 0) notFound();
   const businessId = user.legal_business_id;
@@ -163,7 +165,8 @@ async function CustomerPage({ params, searchParams }: Props) {
   [cashRows] = await db.execute<RowDataPacket[]>(
     `SELECT id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND status = 'ACTIVE'${scopeSql(user, "division_id", "branch_id").sql} ORDER BY cash_name, id`, [businessId, ...scopeSql(user, "division_id", "branch_id").params]);
   const today = todayInIndia();
-  const msg = result ? MESSAGES[result] : undefined;
+  // Review D17: a drawer refusal shows its reason (how much the drawer holds and when).
+  const msg = result === "credit-no-cash" && why ? { ok: false, text: `Not paid back: ${why.slice(0, 400)}` } : result ? MESSAGES[result] : undefined;
   const timeline = await loadCustomerTimeline(db, businessId, customerId, c.phone ? String(c.phone) : null, mine);
 
   return (

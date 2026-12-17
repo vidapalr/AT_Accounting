@@ -50,3 +50,18 @@ test("Mark as checked asks what was found and never chooses for the owner", () =
   assert.match(page, /name="found" required defaultValue=""/);
   assert.match(page, /value="PAID">Payment was made/); assert.match(page, /value="NOT_PAID">No money went out/);
 });
+
+// 1.70 part 2 (17 Dec 2026), Author: Ravi Shanker Vidapalapati.
+test("part 2: every remaining screen that pays cash out of a drawer checks the drawer", () => {
+  for (const f of ["gst-actions", "tax/challan-save", "investor-payment-core", "customer-credit-actions", "advance-actions", "purchase-payment-actions", "expense-quick"]) {
+    assert.match(read(`src/lib/${f}.ts`), /drawerCashOutProblem\(conn/, f);
+  }
+});
+
+test("part 2: a new expense checks its reference after an unclear error before saying anything", () => {
+  const s = read("src/lib/expense-create.ts");
+  assert.match(s, /findAfterError\(db, businessId, opKey\)/);
+  assert.doesNotMatch(s, /: error instanceof NoCash \? "no-cash" : "failed"/);
+  const page = read("src/app/(workspace)/accounting/expenses/page.tsx");
+  for (const k of ['"not-saved"', "unknown:", '"needs-check"']) assert.ok(page.includes(k), k);
+});

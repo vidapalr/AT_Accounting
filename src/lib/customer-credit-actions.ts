@@ -1,5 +1,6 @@
 "use server";
 
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { paidDateProblem } from "@/lib/money-date";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -47,9 +48,12 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
   ) redirect(`${back}?result=credit-invalid`);
 
   let result = "failed";
+  let why: string | null = null;
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: the company lock first, the order every cash save uses.
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     if (!(await lockCustomer(conn, businessId, customerId))) {
       result = "credit-invalid";
     } else {
@@ -74,6 +78,10 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
         result = "credit-account";
       } else if (kind === "REFUNDED" && amount > (await customerCreditPaise(conn, businessId, customerId, { lock: true }))) {
         result = "credit-too-much";
+      } else if (kind === "REFUNDED" && acctKind === "CASH" && (why = await drawerCashOutProblem(conn, { businessId, cashAccountId: accountId, date, amountPaise: amount }))) {
+        // Change (17 Dec 2026, tracker 1.70 part 2), Ravi Shanker Vidapalapati: credit paid back from a drawer is
+        // checked against the cash in it on every day from its date to today. Before: not checked.
+        result = "credit-no-cash";
       } else {
         await conn.execute(
           `INSERT INTO acct_customer_credits
@@ -101,7 +109,7 @@ async function run(form: FormData, kind: "RECEIVED" | "REFUNDED"): Promise<void>
     conn.release();
   }
   revalidatePath(back);
-  redirect(`${back}?result=${result}`);
+  redirect(`${back}?result=${result}${why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : ""}`);
 }
 
 export async function receiveCreditAction(form: FormData): Promise<void> { return run(form, "RECEIVED"); }

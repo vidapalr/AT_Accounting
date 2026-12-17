@@ -1,6 +1,7 @@
 
 "use server";
 
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
 import { randomBytes } from "node:crypto";
@@ -78,21 +79,24 @@ function validDate(value: string): boolean {
 function destination(
   purchaseId: number | null,
   code: string,
-  returnTo?: string
+  returnTo?: string,
+  why = ""
 ): string {
+  // Review D17 (17 Dec 2026): a refusal's reason (the drawer's cash) travels with the result.
+  const w = why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "";
   if (returnTo === "purchase-management") {
-    return `/accounting/purchase-management?result=${encodeURIComponent(code)}`;
+    return `/accounting/purchase-management?result=${encodeURIComponent(code)}${w}`;
   }
 
   if (returnTo === "purchase" && purchaseId !== null) {
-    return `${PAGE}/${purchaseId}?result=pay-${encodeURIComponent(code)}#pay`;
+    return `${PAGE}/${purchaseId}?result=pay-${encodeURIComponent(code)}${w}#pay`;
   }
 
   if (purchaseId === null) {
     return "/accounting/purchases";
   }
 
-  return `${PAGE}/${purchaseId}/payments?result=${encodeURIComponent(code)}`;
+  return `${PAGE}/${purchaseId}/payments?result=${encodeURIComponent(code)}${w}`;
 }
 
 export async function createPurchasePaymentDraftAction(
@@ -209,6 +213,7 @@ export async function createPurchasePaymentDraftAction(
   const conn = await db.getConnection();
 
   let outcome = "failed";
+  let why = "";
 
   try {
     await conn.beginTransaction();
@@ -402,7 +407,19 @@ export async function createPurchasePaymentDraftAction(
             duplicate = existing.length > 0;
           }
 
-          if (duplicate) {
+          /*
+           * Author: Ravi Shanker Vidapalapati
+           * Change (17 Dec 2026, tracker 1.70 part 2): a payment from a cash drawer is checked against the cash in it on
+           * every day from its date to today (drawerCashOutProblem, under the company lock already held). Before: not
+           * checked.
+           */
+          const cashProblem = !duplicate && source === "BUSINESS_CASH" && cashId !== null
+            ? await drawerCashOutProblem(conn, { businessId, cashAccountId: cashId, date: paymentDate, amountPaise: amount! })
+            : null;
+          if (cashProblem) {
+            outcome = "no-cash";
+            why = cashProblem;
+          } else if (duplicate) {
             outcome = "duplicate-reference";
           } else {
             const paymentNo =
@@ -508,5 +525,5 @@ export async function createPurchasePaymentDraftAction(
     revalidatePath(`${PAGE}/${purchaseId}/payments`);
   }
 
-  redirect(destination(purchaseId, outcome, returnTo));
+  redirect(destination(purchaseId, outcome, returnTo, why));
 }
