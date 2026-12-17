@@ -1,5 +1,8 @@
 import { refreshScreens } from "@/lib/refresh";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { scopeOf, type WorkScope } from "@/lib/scope";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
@@ -13,6 +16,9 @@ import { applyExpenseGst, readExpenseGst } from "@/lib/gst/data";
 const PAGE = "/accounting/expenses";
 
 /** Thrown where the old code redirected, so the same code can run from a page or from an approval. */
+/** Review D17: the drawer cannot spare the cash (message in plain words). */
+class NoCash extends Error {}
+
 export class ExpenseOutcome extends Error {
   constructor(public url: string) { super(url); }
 }
@@ -168,6 +174,12 @@ export async function createExpenseCore(
     redirect(`${PAGE}?result=payment-exceeds-expense`);
   }
 
+  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: a payment made with the expense cannot be dated after today
+  // (money-date.ts, the one rule for every money screen). Before: any valid date was accepted.
+  if (hasPayment && paidDateProblem(paymentDate, todayInIndia())) {
+    redirect(`${PAGE}?result=future-date`);
+  }
+
   /*
    * Author: Ravi Shanker Vidapalapati
    * Change (14 Dec 2026, tracker 1.54, review 04): an approved request posts with its fixed reference (op_key).
@@ -187,6 +199,7 @@ export async function createExpenseCore(
   const SENT = Symbol("already-sent-for-approval");
   const conn = await db.getConnection();
   let outcome = "failed";
+  let why = "";
   let createdId = 0;
   // Tracker 1.60: the payment row saved with the expense (linked to the reference below), or null when unpaid.
   let initialPaymentId: number | null = null;
@@ -440,6 +453,15 @@ export async function createExpenseCore(
           throw new Error("Owner personal is not a Group account");
         }
 
+        /*
+         * Change (17 Dec 2026, tracker 1.70, review D17), Ravi Shanker Vidapalapati: a payment from a cash drawer is
+         * checked against the cash that physically leaves it (the amount plus any change sent back by UPI) on every day
+         * from its date to today (drawerCashOutProblem). Before: not checked.
+         */
+        if (cashId) {
+          const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cashId), date: paymentDate, amountPaise: paise(paidAmount), cashNotes });
+          if (problem) throw new NoCash(problem);
+        }
         const [paymentMade] = await conn.execute(
           `INSERT INTO acct_expense_payments (
              legal_business_id,
@@ -514,7 +536,8 @@ export async function createExpenseCore(
       outcome = "reload-form"; // review D16b: no reference, nothing saved
     } else {
       console.error("Create expense failed:", error);
-      outcome = error instanceof HandoverError ? "cash-notes" : "failed";
+      outcome = error instanceof HandoverError ? "cash-notes" : error instanceof NoCash ? "no-cash" : "failed";
+      if (error instanceof NoCash) why = error.message;
     }
   } finally {
     conn.release();
@@ -531,6 +554,6 @@ export async function createExpenseCore(
 
   redirect(
     `${PAGE}?result=${encodeURIComponent(outcome)}` +
-    (createdId ? `&id=${createdId}` : "")
+    (createdId ? `&id=${createdId}` : "") + (why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "")
   );
 }

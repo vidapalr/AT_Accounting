@@ -10,7 +10,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { saveOwnerMoneyCore } from "@/lib/owner-money-save";
 import { moneyFormKey } from "@/lib/operation-keys";
 import { WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
-import { refreshPages } from "@/lib/refresh-pages";
+import { refreshScreens } from "@/lib/refresh";
 import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/owner-money";
@@ -71,7 +71,7 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
     console.error("Owner money failed:", error);
     target = `${PAGE}?error=${encodeURIComponent(WAITING_TO_CONFIRM)}`;
   }
-  refreshPages(PAGE, "/accounting/account-balances");
+  refreshScreens(PAGE, "/accounting/account-balances");
   redirect(target);
 }
 

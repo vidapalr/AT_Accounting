@@ -145,3 +145,62 @@ test("withdrawal against deposit, and expense cash against deposit, at the same 
     }
   }
 });
+
+// ---------- Review D17 (17 Dec 2026), Author: Ravi Shanker Vidapalapati ----------
+const notes = (given, back = {}, onlineRs = 0) => JSON.stringify({ given, back, onlineRs, onlineBankId: onlineRs ? BANK : null });
+const payExpenseWith = (cash, date, paise, cashNotes) => exp.saveExpensePaymentCore(pool, user, { expenseId: EXP, source: "BUSINESS_CASH", method: "CASH", date, amount: paise, accountKind: "CASH", accountId: cash,
+  partyId: 0, reference: "", ownerAccountId: null, cashNotes, opKey: key() });
+
+test("D17: ₹450 in the drawer; a ₹400 expense paid with a ₹500 note and ₹100 change sent back by UPI is refused (₹500 leaves the drawer)", { skip: !enabled }, async () => {
+  const cash = await drawer(450, daysAgo(1));
+  const r = await payExpenseWith(cash, today, 40_000n, notes({ 500: 1 }, {}, 100));
+  assert.equal(r.result, "no-cash", JSON.stringify(r));
+  assert.match(r.why, /should hold only ₹450\.00/); assert.match(r.why, /₹100\.00 change sent back by UPI/);
+  assert.equal(Number((await pool.query("SELECT COUNT(*) AS n FROM acct_change_settlements WHERE cash_account_id = ?", [cash]))[0][0].n), 0, "no cash-to-bank move recorded");
+  // The same ₹400 paid with two ₹200 notes fits.
+  assert.equal((await payExpenseWith(cash, today, 40_000n, notes({ 200: 2 }))).result, "recorded");
+  const check = await drawerMod.drawerCashCheck(pool, P, cash, today, today);
+  assert.equal(check.lowest, 5_000n);
+});
+
+test("D17: ₹600 in the drawer; ₹500 handed over for ₹400 with ₹100 back by UPI: saved, and the drawer then holds ₹100 (not ₹200)", { skip: !enabled }, async () => {
+  const cash = await drawer(600, daysAgo(1));
+  assert.equal((await payExpenseWith(cash, today, 40_000n, notes({ 500: 1 }, {}, 100))).result, "recorded");
+  assert.equal((await drawerMod.drawerCashCheck(pool, P, cash, today, today)).lowest, 10_000n);
+});
+
+test("D17: a payment dated after today is refused, so it cannot slip past the drawer check", { skip: !enabled }, async () => {
+  const cash = await drawer(1000, daysAgo(1));
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const first = await payExpense(cash, tomorrow, 90_000n);
+  assert.equal(first.result, "future-date"); assert.match(first.why, /cannot be dated after today/);
+  assert.equal((await payExpense(cash, today, 90_000n)).result, "recorded");
+  assert.equal((await payExpense(cash, tomorrow, 90_000n)).result, "future-date");
+  assert.equal((await deposit(cash, tomorrow, 100n)).outcome, "refused");
+  assert.equal((await withdraw(cash, tomorrow, 100n)).outcome, "refused");
+});
+
+test("D17: a closing and a backdated withdrawal at the same moment: the withdrawal is counted exactly once", { skip: !enabled }, async () => {
+  for (let round = 0; round < 4; round++) {
+    const cash = await drawer(5000, daysAgo(3));
+    const day = daysAgo(1);
+    const [c, w] = await Promise.all([closeDay(cash, day, 500_000n), (async () => { await new Promise((r) => setTimeout(r, round * 150)); return withdraw(cash, day, 100_000n); })()]);
+    assert.equal(c.kind, "saved", c.message); assert.equal(w.outcome, "saved", JSON.stringify(w));
+    const [[row]] = await pool.query("SELECT ROUND(cash_out*100) AS o, DATE_FORMAT(closed_at, '%Y-%m-%d %H:%i:%s') AS t FROM acct_cash_closings WHERE cash_account_id = ? AND closing_date = ?", [cash, day]);
+    const [[om]] = await pool.query("SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS t FROM acct_owner_money WHERE cash_account_id = ? ORDER BY id DESC LIMIT 1", [cash]);
+    const inClosing = Number(row.o) === 100_000;
+    if (!inClosing) assert.ok(om.t > row.t, `a late entry is made after the closing's second (${om.t} > ${row.t})`);
+    const check = await drawerMod.drawerCashCheck(pool, P, cash, today, today);
+    assert.equal(check.lowest, inClosing ? 500_000n : 400_000n, `counted once (in the closing: ${inClosing})`);
+  }
+});
+
+test("D17: shop spending from a drawer is checked against the notes handed over", { skip: !enabled }, async () => {
+  const { saveShopSpending } = await import("../src/lib/shop-spending-core.ts");
+  const cash = await drawer(300, daysAgo(1));
+  const owner = { id: 1, legal_business_id: P, role: "GROUP_OWNER" };
+  await assert.rejects(saveShopSpending(owner, { kind: "TRANSPORT", note: "auto", payee: "", amount: "250", drawerId: cash, cashNotes: notes({ 500: 1 }, {}, 250) }, { opKey: key() }), /would go below zero/);
+  const ok = await saveShopSpending(owner, { kind: "TRANSPORT", note: "auto", payee: "", amount: "250", drawerId: cash, cashNotes: notes({ 200: 1, 50: 1 }) }, { opKey: key() });
+  assert.equal(ok.duplicate, false);
+  await assert.rejects(saveShopSpending(owner, { kind: "TRANSPORT", note: "auto", payee: "", amount: "60", drawerId: cash }, { opKey: key() }), /would go below zero/);
+});

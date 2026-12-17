@@ -1,6 +1,7 @@
 "use server";
 
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
@@ -10,7 +11,7 @@ import { holdApprovedRequest, markRequestGiven, RequestProblem } from "@/lib/sta
 import { claimRequiredOperation, ReferenceRequired, REOPEN_FORM, moneyFormKey, recordOperation, type UsedOperation } from "@/lib/operation-keys";
 import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
-import { refreshPages } from "@/lib/refresh-pages";
+import { refreshScreens } from "@/lib/refresh";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 
@@ -81,6 +82,9 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   let unclear = false;
   try {
     await conn.beginTransaction();
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: the company lock first (the order every cash save uses),
+    // so the drawer check below and a deposit, closing or other payment from the same drawer cannot pass each other.
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     let used;
     try { used = await claimRequiredOperation(conn, businessId, opKey, user.id); }
     catch (e) { if (e instanceof ReferenceRequired) throw new Stop(REOPEN_FORM); throw e; }
@@ -127,6 +131,13 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
       const [r] = await conn.execute<Row[]>(`SELECT id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, Number(accountId)]);
       if (r.length !== 1) throw new Stop("That cash drawer cannot be used");
       cashId = Number(accountId);
+      /*
+       * Change (17 Dec 2026, tracker 1.70, review D17), Ravi Shanker Vidapalapati: the cash that physically leaves the
+       * drawer (the advance plus any change sent back by UPI) is checked on every day from its date to today
+       * (drawerCashOutProblem). Before: not checked, so the drawer could go below zero.
+       */
+      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: cashId, date, amountPaise: amount, cashNotes: text("cash_notes") });
+      if (problem) throw new Stop(problem);
     } else {
       // A business bank, or an investor's bank (the books then count it as money the investor put in).
       const [r] = await conn.execute<Row[]>(
@@ -190,6 +201,6 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
         : `${back}error=${encodeURIComponent(`Saved as ${f.used.recordNo ?? "an advance"}, but it differs from the form (${v.reason}). Check it in the list.`)}`;
     }
   }
-  refreshPages(PAGE, "/accounting/salaries", "/accounting/cash-closing");
+  refreshScreens(PAGE, "/accounting/salaries", "/accounting/cash-closing");
   redirect(target);
 }

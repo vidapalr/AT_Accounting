@@ -13,7 +13,8 @@ import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { claimRequiredOperation, recordOperation, ReferenceRequired, type UsedOperation } from "@/lib/operation-keys";
 import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { findAfterError } from "@/lib/commit-recovery";
-import { drawerCashCheck, drawerCashRefusal } from "@/lib/cash-deposit";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
+import { paidDateProblem } from "@/lib/money-date";
 import { todayInIndia } from "@/lib/format";
 
 function toPaise(value: string): bigint {
@@ -45,7 +46,9 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
     : source === "OWNER_PERSONAL" ? ["CASH", ...BANK_METHODS].includes(method)
     : false;
   if (!pairOk) return { result: "invalid-method" };
-  if (!(amount > 0n) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { result: "invalid" };
+  if (!(amount > 0n)) return { result: "invalid" };
+  // Review D17 (17 Dec 2026): no payment dated after today (one rule for every money screen, money-date.ts).
+  { const dp = paidDateProblem(date, todayInIndia()); if (dp) return { result: "future-date", why: dp }; }
   const compareSaved = async (q: PoolConnection, used: UsedOperation) => {
     let party: number | null = source === "INVESTOR_CASH" ? partyId : null;
     if (source === "INVESTOR_BANK") {
@@ -224,9 +227,13 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
          * against the drawer's cash on every day from its date to today (drawerCashCheck), under the company lock.
          * Before: not checked, so the drawer could go below zero and a deposit at the same time did not see it.
          */
+        /*
+         * Change (17 Dec 2026, review D17 "UPI change"), Ravi Shanker Vidapalapati: the check uses the cash that
+         * physically leaves the drawer (drawerCashOutProblem): the payment plus any change sent back by UPI. Before:
+         * only the payment, so ₹500 handed over for ₹400 with ₹100 back by UPI was checked as ₹400.
+         */
         if (result === "failed" && cashId) {
-          const [dn] = await conn.execute<RowDataPacket[]>(`SELECT cash_name FROM acct_cash_accounts WHERE id = ?`, [cashId]);
-          refusal = drawerCashRefusal(await drawerCashCheck(conn, businessId, cashId, date, todayInIndia()), amount, String(dn[0]?.cash_name ?? "The drawer"), money);
+          refusal = await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cashId), date, amountPaise: amount, cashNotes: i.cashNotes });
           if (refusal) result = "no-cash";
         }
         if (result === "failed") {

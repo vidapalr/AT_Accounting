@@ -1,6 +1,8 @@
 
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type {
@@ -106,6 +108,8 @@ export async function createFundingReceiptAction(
     !validId(agreementText) ||
     !/^[A-Z0-9][A-Z0-9/_-]{2,39}$/.test(transactionNo) ||
     !validDate(transactionDate) ||
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(transactionDate, todayInIndia()) !== null ||
     amountPaise === null ||
     amountPaise <= BigInt(0) ||
     ![

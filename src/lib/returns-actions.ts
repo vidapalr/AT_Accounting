@@ -2,6 +2,7 @@
 
 import { moveBack } from "@/lib/batches";
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
+import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
@@ -95,9 +96,22 @@ async function insertRefund(
   }
 ) {
   const { bankId, cashId } = await refundAccount(conn, input.businessId, input.account, input.who);
-  const method = ["CASH", "UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(input.method)
-    ? input.method
-    : cashId ? "CASH" : "BANK_TRANSFER";
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (17 Dec 2026, tracker 1.70, review D17 "nothing defaults; cash leaving the drawer"):
+   * Before: an unknown method became "CASH" (drawer) or "BANK_TRANSFER" (bank), and a refund from a drawer was not
+   * checked against the cash in it. Now: the method must be given and fit the account (a drawer pays in cash, a bank
+   * by UPI, transfer, card or other); a drawer refund is checked against the cash that physically leaves it (the
+   * refund plus any change sent back by UPI) on every day from its date to today (drawerCashOutProblem).
+   */
+  const method = input.method;
+  if (cashId ? method !== "CASH" : !["UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(method)) {
+    throw new UserError(cashId ? "A refund from a cash drawer is paid in cash." : "Choose how the refund was sent: UPI, bank transfer, card or other.");
+  }
+  if (cashId) {
+    const problem = await drawerCashOutProblem(conn, { businessId: input.businessId, cashAccountId: cashId, date: input.date, amountPaise: input.amountPaise, cashNotes: input.cashNotes });
+    if (problem) throw new UserError(problem);
+  }
 
   const [made] = await conn.execute(
     `INSERT INTO acct_sales_refunds
@@ -602,7 +616,8 @@ export async function editRefundAction(formData: FormData) {
       if (amount <= 0n) throw new UserError("Enter the refund amount.");
 
       const [rows] = await conn.execute<Row[]>(
-        `SELECT f.id, f.return_id, ROUND(f.amount * 100) AS paise, r.return_no,
+        `SELECT f.id, f.return_id, ROUND(f.amount * 100) AS paise, r.return_no, f.cash_account_id AS old_cash,
+                DATE_FORMAT(f.refund_date, '%Y-%m-%d') AS old_date,
                 DATE_FORMAT(r.return_date, '%Y-%m-%d') AS return_date
            FROM acct_sales_refunds f JOIN acct_sales_returns r ON r.id = f.return_id AND r.legal_business_id = f.legal_business_id
           WHERE f.id = ? AND f.legal_business_id = ? AND f.status = 'RECORDED' FOR UPDATE`,
@@ -620,8 +635,25 @@ export async function editRefundAction(formData: FormData) {
       if (amount > room) throw new UserError(`At most ₹${money(room)} can be refunded for this return.`);
 
       const { bankId, cashId } = await refundAccount(conn, businessId, text("account"), user);
-      const method = ["CASH", "UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(text("method"))
-        ? text("method") : cashId ? "CASH" : "BANK_TRANSFER";
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (17 Dec 2026, tracker 1.70, review D17): as for a new refund, the method must be given and fit the
+       * account (before: an unknown method became CASH or BANK_TRANSFER), and a refund paid from a drawer is checked
+       * against the cash in it. The edited refund is still in the drawer's movements, so only the extra cash is
+       * checked when it stays in the same drawer on a date not earlier than before; otherwise the whole amount.
+       */
+      const method = text("method");
+      if (cashId ? method !== "CASH" : !["UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(method)) {
+        throw new UserError(cashId ? "A refund from a cash drawer is paid in cash." : "Choose how the refund was sent: UPI, bank transfer, card or other.");
+      }
+      if (cashId) {
+        const sameDrawer = Number(refund.old_cash) === cashId && date >= String(refund.old_date);
+        const extra = sameDrawer ? amount - old : amount;
+        if (extra > 0n) {
+          const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: cashId, date, amountPaise: extra });
+          if (problem) throw new UserError(problem);
+        }
+      }
 
       const undone = await autoReverseForEdit(conn, {
         businessId, userId: user.id, sourceType: "SALES_REFUND", sourceId: refundId,

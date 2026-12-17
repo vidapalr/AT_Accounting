@@ -81,3 +81,19 @@ export function liveChangeSql(alias: string): string {
     WHEN 'SUPPLIER_PAYMENT' THEN EXISTS (SELECT 1 FROM acct_purchase_payments x WHERE x.id = ${a}.source_id AND x.status <> 'VOID')
     ELSE TRUE END)`;
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (17 Dec 2026, tracker 1.70, review D17 "expense payments with UPI change can leave the drawer negative"):
+ * the cash that physically leaves the drawer on a payment OUT, for the drawer check.
+ * Actual cash leaving the drawer = notes and coins handed over − notes and coins given back. When the person sends
+ * part of the change back by UPI, that part goes to the bank, not back into the drawer, so the drawer loses the
+ * amount PLUS the online change (₹500 handed over for a ₹400 bill with ₹100 back by UPI: ₹500 leaves the drawer).
+ * No notes counted: the amount itself. Notes that do not add up: the amount (the save refuses them separately).
+ */
+export function cashLeavingDrawerPaise(json: string | null | undefined, amountPaise: bigint): { totalPaise: bigint; onlineChangePaise: bigint } {
+  const r = checkHandover(parseHandover(json ?? ""), "OUT", amountPaise);
+  if (r.kind !== "OK") return { totalPaise: amountPaise, onlineChangePaise: 0n };
+  const out = -drawerChangePaise(r);
+  return { totalPaise: out, onlineChangePaise: r.online?.paise ?? 0n };
+}

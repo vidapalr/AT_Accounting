@@ -1,5 +1,7 @@
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { audit } from "@/lib/audit";
 
 import { revalidatePath } from "next/cache";
@@ -154,6 +156,8 @@ export async function recordGstPaymentAction(formData: FormData) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) fail("Choose the month.");
   const paidOn = String(formData.get("paid_on") ?? "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) fail("Write the date the GST was paid.");
+  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+  { const dp = paidDateProblem(paidOn, todayInIndia(), "The GST payment"); if (dp) fail(dp); }
   const account = String(formData.get("account") ?? "");
   const bank = /^BANK:([1-9]\d*)$/.exec(account);
   const cash = /^CASH:([1-9]\d*)$/.exec(account);

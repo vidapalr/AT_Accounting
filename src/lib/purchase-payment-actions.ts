@@ -1,6 +1,8 @@
 
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -159,6 +161,8 @@ export async function createPurchasePaymentDraftAction(
   const basicValid =
     purchaseId !== null &&
     validDate(paymentDate) &&
+    // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+    paidDateProblem(paymentDate, todayInIndia()) === null &&
     amount !== null &&
     amount > 0n &&
     METHODS.some((x) => x === method) &&

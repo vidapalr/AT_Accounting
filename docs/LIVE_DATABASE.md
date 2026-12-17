@@ -167,7 +167,8 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 138 | 138_tax_challan_owner_money_link.sql | Verified | 16 Dec 2026 | Owner | Present (live check 16 Dec 2026) | [live-checks/2026-12-16-after-138.md](live-checks/2026-12-16-after-138.md) |
 | 139 | 139_payment_transfers_and_receipt_uploads.sql | Unknown | 16 Dec 2026 | Owner | Run (owner reports it is in the database; check output not yet saved) | Needed by release 2026-12-16-c. The live check counts its two tables and keys; the receipt status list (UPLOADING) is checked by Accounting > Health "database files" |
 | 140 | 140_transfer_part_states_and_receipt_fingerprint.sql | Unknown | 16 Dec 2026 | Owner | Run (owner reports it is in the database; check output not yet saved) | Needed by release 2026-12-16-d (after 139). Owner ran it on 16 Dec 2026; confirm with `scripts/verify-migrations.sql` |
-| 141 | 141_transfer_attempt_and_checked_parts.sql | Pending |  |  |  | Needed by release 2026-12-16-f (after 139 and 140). Run before merging; confirm with `scripts/verify-migrations.sql` |
+| 141 | 141_transfer_attempt_and_checked_parts.sql | Unknown |  |  |  | Needed by release 2026-12-17-a (prepared as 2026-12-16-f), live since 17 Dec 2026 11:45. Not confirmed on live: if it was not run, Pay a person refuses to make parts with a message. Confirm with `scripts/verify-migrations.sql` (corrected 17 Dec 2026) |
+| 142 | 142_transfer_check_outcomes.sql | Pending |  |  |  | Needed by release 2026-12-17-b (after 141). Run before merging; confirm with `scripts/verify-migrations.sql` |
 
 ## Evidence (live checks)
 

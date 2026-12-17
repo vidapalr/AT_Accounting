@@ -1,5 +1,7 @@
 "use server";
 
+import { todayInIndia } from "@/lib/format";
+import { paidDateProblem } from "@/lib/money-date";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
@@ -180,6 +182,8 @@ export async function setOffAction(form: FormData): Promise<void> {
   if (!Number.isSafeInteger(supplierId) || supplierId <= 0) redirect(PAGE);
   if (amount <= 0n) redirect(`${back}?error=Enter+the+amount+to+set+off`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) redirect(`${back}?error=Choose+the+date`);
+  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
+  if (paidDateProblem(date, todayInIndia(), "The set-off")) redirect(`${back}?error=${encodeURIComponent(paidDateProblem(date, todayInIndia(), "The set-off")!)}`);
   if (saleIds.size === 0 || purchaseIds.size === 0) redirect(`${back}?error=Tick+at+least+one+bill+on+each+side`);
 
   await inTransaction(back, async (conn) => {

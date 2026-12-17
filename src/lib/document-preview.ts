@@ -5,7 +5,7 @@ import "server-only";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import mammoth from "mammoth";
-import sanitizeHtml from "sanitize-html";
+import { cleanWordHtml } from "@/lib/safe-html";
 
 const PRIVATE_ROOT = path.resolve(PRIVATE_BASE);
 
@@ -80,25 +80,8 @@ export async function convertWordToSafeHtml(
     buffer,
   });
 
-  const cleaned = sanitizeHtml(result.value, {
-    allowedTags: [
-      "p", "br", "strong", "b", "em", "i",
-      "u", "s", "h1", "h2", "h3", "h4",
-      "ul", "ol", "li", "table", "thead",
-      "tbody", "tr", "td", "th", "blockquote",
-      "div", "span", "img",
-    ],
-    allowedAttributes: {
-      img: ["src", "alt", "width", "height"],
-      td: ["colspan", "rowspan"],
-      th: ["colspan", "rowspan"],
-    },
-    allowedSchemes: [],
-    allowedSchemesByTag: {
-      img: ["data"],
-    },
-    allowedStyles: {},
-  });
+  // 17 Dec 2026 (review D17): the cleaning rules moved unchanged to safe-html.ts (tested there).
+  const cleaned = cleanWordHtml(result.value);
 
   return cleaned;
 }

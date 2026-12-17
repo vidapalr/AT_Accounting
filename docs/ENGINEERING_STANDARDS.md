@@ -175,6 +175,22 @@ routine (a lost commit reply is checked on a fresh connection: saved / not saved
 compares every field with typed rules (amount, id, reference, date, text; required and optional); every database test
 file runs in GitHub and the check fails when a required suite is missing or skipped as a whole.
 
+17. Complete impact, physical cash, dates and investigations (owner's instruction, 17 Dec 2026, 18:36, review D17)
+Before validating a financial transaction, calculate its complete financial impact across cash, bank, inventory, customer, supplier, investor and accounting records.
+Validate the actual cash physically leaving or entering a drawer, including change returned through another payment method.
+Distinguish transaction dates, payment execution dates, scheduled dates, creation timestamps and closing timestamps.
+Before marking any operation failed, cancelled, closed or completed, verify the actual underlying financial transaction again.
+An investigation being completed does not automatically mean that a payment was made.
+For concurrent operations, test interruption before the transaction, during the transaction, immediately after committing the money, before updating the status, before writing history and before returning the screen response.
+When an intermittent test fails, capture the attempt ID, transaction reference, timestamps, database error, affected rows and status transitions. Repeated successful executions alone are insufficient to close the original failure.
+
+How 17 is applied (Author: Ravi Shanker Vidapalapati, 17 Dec 2026): cash leaving a drawer is the notes handed over
+minus the notes given back (cash-handover.ts cashLeavingDrawerPaise), checked by drawerCashOutProblem on every screen
+that pays from a drawer with counted notes; money dated after today is refused everywhere (money-date.ts); a closing's
+time is fixed before it reads (cash-closing-save.ts); Pay a person reads the part's payment by its reference before
+calling it failed; "checked" records what was found (paid / no money went out) after comparing it with the books;
+transfer tests print each part's attempt id, reference, status and history so an intermittent failure can be read.
+
 12. Most important instruction
 Think like a business owner, accountant, developer, database administrator, QA lead, auditor and end user before completing any functionality.
 

@@ -43,8 +43,14 @@ async function Content({ searchParams }: Props) {
             <input type="hidden" name="transfer_id" value={w.transferId} />
             <input type="hidden" name="part_no" value={w.partNo} />
             <input type="hidden" name="party_id" value={partyId > 0 ? partyId : w.partyId} />
+            {/* Review D17 (17 Dec 2026): the owner says what he found; no answer is chosen for him. */}
+            <select name="found" required defaultValue="" style={{ ...field, flex: "0 1 220px" }}>
+              <option value="" disabled>What did you find?</option>
+              <option value="PAID">Payment was made</option>
+              <option value="NOT_PAID">No money went out</option>
+            </select>
             <input name="note" required minLength={10} maxLength={500} placeholder="What you found and what was done" style={{ ...field, flex: "1 1 260px" }} />
-            <SubmitButton label="Mark as checked" question="Mark this part as checked? Your note is kept in the history." />
+            <SubmitButton label="Mark as checked" question="Record what you found? It is checked against the payment in the books and kept in the history." />
           </form>
         </div>
       ))}
@@ -117,7 +123,7 @@ async function Content({ searchParams }: Props) {
           {unfinished.map((t) => (
             <div key={t.id} style={{ marginBottom: 8 }}>
               <strong>Transfer {t.transferNo} is not fully saved.</strong>{" "}
-              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : x.status === "CHECKED" ? "checked by the owner" : x.status === "NEEDS_CHECK" ? `NEEDS CHECKING, not made again: ${x.lastError ?? ""}` : x.status === "MAKING" ? "being made" : "not tried yet"}`).join("; ")}.
+              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : x.status === "CHECKED_PAID" ? `paid ${x.recordNo ?? ""} (checked by the owner)` : x.status === "CHECKED_NOT_PAID" ? "NOT paid: checked by the owner, no money went out" : x.status === "CHECKED" ? "checked by the owner (outcome not recorded; not counted as paid)" : x.status === "NEEDS_CHECK" ? `NEEDS CHECKING, not made again: ${x.lastError ?? ""}` : x.status === "MAKING" ? "being made" : "not tried yet"}`).join("; ")}.
               <form action={finishTransferAction} style={{ display: "inline", marginLeft: 8 }}>
                 <input type="hidden" name="transfer_id" value={t.id} />
                 <input type="hidden" name="party_id" value={partyId} />

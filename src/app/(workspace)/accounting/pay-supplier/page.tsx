@@ -14,7 +14,7 @@ import SubmitButton from "@/components/SubmitButton";
 import PaidFromPicker, { type PaidFromOption } from "@/components/PaidFromPicker";
 import { box } from "@/lib/ui/styles";
 
-type Props = { searchParams: Promise<{ supplier?: string; result?: string }> };
+type Props = { searchParams: Promise<{ supplier?: string; result?: string; why?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const paise = (v: unknown): bigint => {
@@ -26,7 +26,7 @@ const cell: React.CSSProperties = { padding: "10px", borderBottom: "1px solid #e
 const input: React.CSSProperties = { display: "block", width: "100%", padding: 12, fontSize: 16, marginTop: 6, border: "1px solid #cbd5e1", borderRadius: 6 };
 
 const MESSAGES: Record<string, string> = {
-  invalid: "Check the amount, date and where the money came from.",
+  invalid: "Check the amount, the date (not after today) and where the money came from.",
   "source-invalid": "That account, investor or agreement can't be used for this payment.",
   "more-than-owed": "That is more than you owe this supplier.",
   "parts-differ": "The amounts typed against the bills do not add up to the payment amount.",
@@ -34,6 +34,8 @@ const MESSAGES: Record<string, string> = {
   "duplicate-reference": "A payment with this reference was already saved for this supplier.",
   failed: "The payment could not be saved. Nothing was changed.",
   "cash-notes": "Not saved: the counted notes do not add up to the amount. Check the notes and the change (in notes or by UPI).",
+  // Review D17 (17 Dec 2026).
+  "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "sent-for-approval": "This is above your approval limit, so it was not recorded. It has been sent for approval. Follow it on the Approvals page.",
   "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
   // Review D16b (16 Dec 2026): a form with no valid one-time reference is refused.
@@ -73,7 +75,8 @@ async function Content({ searchParams }: Props) {
 
   const supplierId = /^[1-9]\d*$/.test(query.supplier ?? "") ? Number(query.supplier) : null;
   const supplier = suppliers.find((s) => Number(s.id) === supplierId);
-  const message = query.result ? MESSAGES[query.result] : null;
+  // Review D17 (17 Dec 2026): a refusal that names the drawer and the amount is shown in full.
+  const message = query.result === "no-cash" && query.why ? `Not saved: ${query.why.slice(0, 400)}` : query.result ? MESSAGES[query.result] : null;
   // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59): "sent for approval" and "already sent" are not errors, so not red.
   const calm = query.result === "sent-for-approval" || query.result === "already-sent";
   const tone = calm ? "#166534" : "#b91c1c";
