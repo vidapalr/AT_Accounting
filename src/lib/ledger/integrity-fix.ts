@@ -226,7 +226,7 @@ export async function fixCheck(pool: Pool, actor: { id: number; legal_business_i
   if (!(FIXABLE_CHECKS as readonly string[]).includes(checkKey)) { summary.failed.push("This check has no automatic fix."); return summary; }
   const report = await getBooksIntegrity(pool, actor.legal_business_id, today);
   const check = report.checks.find((c) => c.key === checkKey);
-  if (reviewed !== undefined && findingsStamp(check?.findings ?? []) !== reviewed) {
+  if (reviewed !== undefined && findingsStamp(check?.findings ?? [], checkKey) !== reviewed) {
     return { ...summary, changed: (check?.findings ?? []).filter((f) => f.fix).length };
   }
   if (!check || check.ok) return summary;

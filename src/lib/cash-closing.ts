@@ -4,6 +4,8 @@ import type { RowDataPacket } from "mysql2";
 import type { Pool, PoolConnection } from "mysql2/promise";
 
 type Q = Pool | PoolConnection;
+/** A table or column that a later database file adds: before it is run there are no rows of that kind. */
+const MISSING = new Set(["ER_NO_SUCH_TABLE", "ER_BAD_FIELD_ERROR"]);
 
 export type CashLine = { date: string; label: string; amount: bigint; direction: "IN" | "OUT" };
 
@@ -12,6 +14,18 @@ export type CashLine = { date: string; label: string; amount: bigint; direction:
  * `upToDate` (inclusive), from the records the app already keeps.
  * `since` is when the previous closing was saved: anything dated on or before that
  * closing day but entered after it also counts, so a late entry is never lost.
+ *
+ * Author: Ravi Shanker Vidapalapati
+ * Change (16 Dec 2026, tracker 1.70, review D16e "cash availability"):
+ * Before: (1) a failed read of handovers, change settlements or deposits was swallowed as "no rows" (meant for a
+ * database file not yet run), so a database error counted as zero; (2) Owner money in or out of a drawer, customer
+ * credit received or paid back in cash, investor money received or paid in cash, supplier and expense advances in
+ * cash, GST paid in cash and income tax paid from the drawer were not counted at all.
+ * Now: (1) only a missing table or column (a database file not yet run) counts as none, and only for those
+ * optional sources; any other failure stops the caller ("the cash could not be checked"); (2) all six are counted,
+ * each exactly once: income tax paid by an Owner money entry is counted through that entry, not twice; customer
+ * credit moved from a bill payment is counted once because the bill payment is lowered or voided when it is made.
+ * Why: a drawer's cash decides whether money may leave it; a missing or unread movement shows cash that is not there.
  */
 export async function loadCashMovements(
   db: Q,
@@ -22,8 +36,15 @@ export async function loadCashMovements(
   since: string | null = null
 ): Promise<CashLine[]> {
   const lines: CashLine[] = [];
-  const run = async (sql: string, direction: "IN" | "OUT", label: (r: RowDataPacket) => string) => {
-    const [rows] = await db.execute<RowDataPacket[]>(sql, [businessId, cashAccountId, afterDate, upToDate, afterDate, since ?? "9999-12-31 00:00:00"]);
+  // optional = a source that needs a later database file; only "table or column not there" counts as none.
+  const run = async (sql: string, direction: "IN" | "OUT", label: (r: RowDataPacket) => string, optional = false) => {
+    let rows: RowDataPacket[];
+    try {
+      [rows] = await db.execute<RowDataPacket[]>(sql, [businessId, cashAccountId, afterDate, upToDate, afterDate, since ?? "9999-12-31 00:00:00"]);
+    } catch (e) {
+      if (optional && MISSING.has(String((e as { code?: string }).code))) return;
+      throw e;
+    }
     for (const r of rows) {
       const late = String(r.d) <= afterDate;
       lines.push({ date: String(r.d), label: label(r) + (late ? " (entered after the last closing)" : ""), amount: BigInt(r.paise), direction });
@@ -84,37 +105,83 @@ export async function loadCashMovements(
     "IN", (r) => `Sold: ${String(r.asset_name).slice(0, 50)}`
   );
   // Cash another drawer handed over to this one at its closing (needs migration 076).
-  try {
-    await run(
+  await run(
       `SELECT DATE_FORMAT(c.closing_date, '%Y-%m-%d') AS d, ROUND(c.taken_out * 100) AS paise, a.cash_name
          FROM acct_cash_closings c JOIN acct_cash_accounts a ON a.id = c.cash_account_id
         WHERE c.legal_business_id = ? AND c.taken_to = 'CASH' AND c.taken_cash_id = ? AND c.taken_out > 0
           AND ((c.closing_date > ? AND c.closing_date <= ?) OR (c.closing_date <= ? AND c.closed_at > ?))`,
-      "IN", (r) => `Cash handed over from ${String(r.cash_name)}`
+      "IN", (r) => `Cash handed over from ${String(r.cash_name)}`, true
     );
-  } catch { /* before migration 076 */ }
   // Change settled by UPI (116): the drawer gave extra notes (CASH_TO_BANK) or kept a bigger note (BANK_TO_CASH).
   for (const [dir, way, text] of [["CASH_TO_BANK", "OUT", "Extra notes given; change came back by UPI"], ["BANK_TO_CASH", "IN", "Bigger note kept; change sent by UPI"]] as const) {
-    try {
       await run(
         `SELECT DATE_FORMAT(moved_on, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise
            FROM acct_change_settlements cs
           WHERE legal_business_id = ? AND cash_account_id = ? AND ${liveChangeSql("cs")} AND direction = '${dir}'
             AND ((moved_on > ? AND moved_on <= ?) OR (moved_on <= ? AND created_at > ?))`,
-        way, () => text
+        way, () => text, true
       );
-    } catch { /* before migration 116 */ }
   }
   // Cash deposited to the bank from this drawer (Deposit cash to bank, 131).
-  try {
-    await run(
+  await run(
       `SELECT DATE_FORMAT(deposit_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, deposit_no
          FROM acct_cash_deposits
         WHERE legal_business_id = ? AND cash_account_id = ? AND status = 'ACTIVE'
           AND ((deposit_date > ? AND deposit_date <= ?) OR (deposit_date <= ? AND created_at > ?))`,
-      "OUT", (r) => `Deposited to the bank, ${r.deposit_no}`
+      "OUT", (r) => `Deposited to the bank, ${r.deposit_no}`, true
     );
-  } catch { /* before migration 131 */ }
+  // Review D16e (16 Dec 2026): the cash sources that were missing.
+  for (const dir of ["IN", "OUT"] as const) {
+    await run(
+      `SELECT DATE_FORMAT(entry_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, entry_no
+         FROM acct_owner_money
+        WHERE legal_business_id = ? AND cash_account_id = ? AND account_kind = 'CASH' AND direction = '${dir}'
+          AND ((entry_date > ? AND entry_date <= ?) OR (entry_date <= ? AND created_at > ?))`,
+      dir, (r) => `Owner money ${dir === "IN" ? "put in" : "taken out"}, ${r.entry_no}`, true
+    );
+  }
+  for (const [type, dir, text] of [["RECEIVED", "IN", "Customer paid money on account"], ["REFUNDED", "OUT", "Customer credit paid back"]] as const) {
+    await run(
+      `SELECT DATE_FORMAT(entry_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise
+         FROM acct_customer_credits
+        WHERE legal_business_id = ? AND cash_account_id = ? AND status = 'RECORDED' AND entry_type = '${type}'
+          AND ((entry_date > ? AND entry_date <= ?) OR (entry_date <= ? AND created_at > ?))`,
+      dir, () => text, true
+    );
+  }
+  for (const [type, dir, text] of [["FUNDING_RECEIVED", "IN", "Investor money received"], ["PRINCIPAL_REPAID", "OUT", "Capital paid back"], ["RETURN_PAID", "OUT", "Investor return paid"]] as const) {
+    await run(
+      `SELECT DATE_FORMAT(transaction_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, transaction_no
+         FROM acct_funding_transactions
+        WHERE legal_business_id = ? AND cash_account_id = ? AND status <> 'VOID' AND transaction_type = '${type}'
+          AND ((transaction_date > ? AND transaction_date <= ?) OR (transaction_date <= ? AND created_at > ?))`,
+      dir, (r) => `${text}, ${r.transaction_no}`, true
+    );
+  }
+  for (const [type, dir, text] of [["ADVANCE_PAID", "OUT", "Advance paid"], ["REFUND_RECEIVED", "IN", "Advance money returned"]] as const) {
+    await run(
+      `SELECT DATE_FORMAT(transaction_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise
+         FROM acct_advance_transactions
+        WHERE legal_business_id = ? AND cash_account_id = ? AND status <> 'VOID' AND transaction_type = '${type}'
+          AND ((transaction_date > ? AND transaction_date <= ?) OR (transaction_date <= ? AND created_at > ?))`,
+      dir, () => text, true
+    );
+  }
+  await run(
+    `SELECT DATE_FORMAT(paid_on, '%Y-%m-%d') AS d, ROUND(cash_total * 100) AS paise, payment_no
+       FROM acct_gst_payments
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_from = 'CASH' AND status = 'ACTIVE'
+        AND ((paid_on > ? AND paid_on <= ?) OR (paid_on <= ? AND created_at > ?))`,
+    "OUT", (r) => `GST paid, ${r.payment_no}`, true
+  );
+  // Income tax paid from the drawer itself (BUSINESS_CASH). One paid through an Owner money entry is in that entry.
+  await run(
+    `SELECT DATE_FORMAT(paid_on, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise
+       FROM acct_tax_challans
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_from = 'BUSINESS_CASH' AND status = 'ACTIVE'
+        AND ((paid_on > ? AND paid_on <= ?) OR (paid_on <= ? AND created_at > ?))`,
+    "OUT", () => "Income tax paid from the drawer", true
+  );
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 

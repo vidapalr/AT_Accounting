@@ -56,7 +56,7 @@ function validDate(v: string): boolean {
 export async function paySupplierCore(
   user: SupplierPayUser,
   form: FormData,
-  opts: { activeDivisionId?: number; guard?: (conn: PoolConnection) => Promise<void> } = {}
+  opts: { activeDivisionId?: number; guard?: (conn: PoolConnection) => Promise<void>; transfer?: { transferNo: string; paidTo: number } } = {}
 ): Promise<never> {
   const divisionId = opts.activeDivisionId ?? await getActiveDivisionId(user);
   const businessId = user.legal_business_id;
@@ -287,6 +287,19 @@ export async function paySupplierCore(
             businessId, cashAccountId: Number(cashId), date, direction: "OUT", amountPaise: amount!, json: field(form, "cash_notes"),
             source: "SUPPLIER_PAYMENT", sourceId: firstPaymentId, userId: user.id,
           });
+        }
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (16 Dec 2026, tracker 1.70, review D16e): a Pay a person part saves their account and the transfer
+         * number with the payment, in this same transaction. Before: Pay a person wrote them onto the batch afterwards
+         * (and also onto a batch found again by its reference), so a wrong payment could be corrected before it was
+         * compared. Now: written only here, when the payment is made; a payment found again is only read and compared.
+         */
+        if (opts.transfer) {
+          await conn.execute(
+            `UPDATE acct_purchase_payments SET transfer_no = ?, paid_to_bank_account_id = ? WHERE legal_business_id = ? AND batch_no = ?`,
+            [opts.transfer.transferNo, opts.transfer.paidTo, businessId, batchNo]
+          );
         }
         if (ownerAccountId !== null) {
           await conn.execute(

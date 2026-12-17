@@ -159,7 +159,7 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
                         <form action={fixIntegrityCheckAction}>
                           <input type="hidden" name="check" value={c.key} />
                           {/* Review D16d: exactly the findings shown; the server refuses if they changed. */}
-                          <input type="hidden" name="stamp" value={findingsStamp(c.findings)} />
+                          <input type="hidden" name="stamp" value={findingsStamp(c.findings, c.key)} />
                           <SubmitButton label={`Put ${c.findings.filter((f) => f.fix).length === 1 ? "this" : `these ${c.findings.filter((f) => f.fix).length}`} right`}
                             question={`Put right ${c.findings.filter((f) => f.fix).length} finding(s) of "${c.title}"? Entries are reversed (they stay in the books, marked reversed) and records are posted again from their current figures; drafts left behind are removed. Nothing in a closed month is changed. This is recorded with your name.`} />
                         </form>

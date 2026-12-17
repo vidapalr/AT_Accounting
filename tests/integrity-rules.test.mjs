@@ -228,4 +228,9 @@ test("findings stamp: same findings in any order give the same stamp; a new or c
   assert.notEqual(findingsStamp([f("A")]), findingsStamp([f("A", { recordSig: "t" })]), "the record's figures changed");
   assert.notEqual(findingsStamp([f("A")]), findingsStamp([f("A", { liveIds: [1, 2, 3] })]), "another entry appeared");
   assert.equal(findingsStamp([f("A"), { ref: "N", text: "no fix" }]), findingsStamp([f("A")]), "findings with no button do not count");
+  // Review D16e (16 Dec 2026): the same records with another amount, date or detail, or for another check.
+  assert.notEqual(findingsStamp([f("A", { amountPaise: 100n })]), findingsStamp([f("A", { amountPaise: 101n })]), "amount");
+  assert.notEqual(findingsStamp([f("A", { date: "2026-12-01" })]), findingsStamp([f("A", { date: "2026-12-02" })]), "date");
+  assert.notEqual(findingsStamp([f("A", { text: "draft 1, Rs 100" })]), findingsStamp([f("A", { text: "draft 1, Rs 200" })]), "draft detail");
+  assert.notEqual(findingsStamp([f("A")], "changed"), findingsStamp([f("A")], "unposted"), "another check");
 });

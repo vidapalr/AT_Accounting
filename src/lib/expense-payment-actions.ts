@@ -3,7 +3,7 @@
 
 import { saveExpensePaymentCore } from "@/lib/expense-payment-save";
 import { moneyFormKey } from "@/lib/operation-keys";
-import { revalidatePath } from "next/cache";
+import { refreshPages } from "@/lib/refresh-pages";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
@@ -107,10 +107,8 @@ export async function recordExpensePaymentAction(
   });
 
   if (result === "recorded") {
-    revalidatePath("/accounting/expenses");
-    revalidatePath(returnUrl);
-    revalidatePath("/accounting/account-balances");
-    revalidatePath("/accounting/sales-purchase-report");
+    // Review D16e (16 Dec 2026): a failed page refresh never turns a saved payment into an error.
+    refreshPages("/accounting/expenses", returnUrl, "/accounting/account-balances", "/accounting/sales-purchase-report");
   }
 
   redirect(`${returnUrl}?result=${encodeURIComponent(result)}${why ? `&why=${encodeURIComponent(why.slice(0, 300))}` : ""}`);

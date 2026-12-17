@@ -9,6 +9,8 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { saveOwnerMoneyCore } from "@/lib/owner-money-save";
 import { moneyFormKey } from "@/lib/operation-keys";
+import { WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
+import { refreshPages } from "@/lib/refresh-pages";
 import { audit } from "@/lib/audit";
 
 const PAGE = "/accounting/owner-money";
@@ -28,7 +30,8 @@ const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`
 export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
   const user = await requireGroupOwner();
   const text = (n: string) => String(form.get(n) ?? "").trim();
-  const direction = text("direction") === "OUT" ? "OUT" : "IN";
+  // Review D16e (16 Dec 2026): no default; a missing or unknown direction is refused by the save.
+  const direction = text("direction") as "IN" | "OUT";
   const amount = paise(text("amount"));
   const date = text("entry_date");
   const note = text("note").slice(0, 300);
@@ -63,11 +66,12 @@ export async function recordOwnerMoneyAction(form: FormData): Promise<void> {
       : r.outcome === "needs-check" ? `${PAGE}?error=${encodeURIComponent(`This form was saved before as ${r.no}, but that entry now differs (${r.reason}). Nothing was saved again; check it in the list.`)}`
       : `${PAGE}?error=${encodeURIComponent(r.message)}`;
   } catch (error) {
+    // Review D16e (16 Dec 2026): never "nothing was changed" unless that was established; the save routine has
+    // already checked its reference after any error inside it, so an error here is one it could not settle.
     console.error("Owner money failed:", error);
-    target = `${PAGE}?error=${encodeURIComponent("It could not be saved. Nothing was changed.")}`;
+    target = `${PAGE}?error=${encodeURIComponent(WAITING_TO_CONFIRM)}`;
   }
-  revalidatePath(PAGE);
-  revalidatePath("/accounting/account-balances");
+  refreshPages(PAGE, "/accounting/account-balances");
   redirect(target);
 }
 
@@ -105,7 +109,8 @@ export async function setOwnerMoneyPlaceAction(form: FormData): Promise<void> {
   const back = (q: string) => redirect(`${PAGE}?${q}#history`);
   if (!Number.isSafeInteger(entryId) || entryId <= 0) back(`error=${encodeURIComponent("Entry not found")}`);
   const conn: PoolConnection = await db.getConnection();
-  let target = `error=${encodeURIComponent("It could not be saved. Nothing was changed.")}`;
+  // Review D16e (16 Dec 2026): after an unclear error it is not known whether the change was saved; say so.
+  let target = `error=${encodeURIComponent("It could not be confirmed whether the place was changed. Look at the place the list shows now before changing it again.")}`;
   try {
     await conn.beginTransaction();
     const [rows] = await conn.execute<Row[]>(

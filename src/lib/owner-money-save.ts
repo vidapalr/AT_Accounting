@@ -11,8 +11,11 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { businessTaxOnSameDay } from "@/lib/tax/challan-save";
 import { nextCode } from "@/lib/codes";
-import { claimRequiredOperation, recordOperation, ReferenceRequired, REOPEN_FORM } from "@/lib/operation-keys";
-import { checkSavedRecord } from "@/lib/saved-record-check";
+import { drawerCashCheck, drawerCashRefusal } from "@/lib/cash-deposit";
+import { todayInIndia } from "@/lib/format";
+import { claimRequiredOperation, recordOperation, ReferenceRequired, REOPEN_FORM, type UsedOperation } from "@/lib/operation-keys";
+import { checkSavedRecord, field } from "@/lib/saved-record-check";
+import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 class Stop extends Error {}
@@ -25,13 +28,54 @@ export type OwnerMoneyInput = {
 };
 export type OwnerMoneyResult =
   | { outcome: "saved"; no: string; id: number } | { outcome: "already"; no: string }
-  | { outcome: "needs-check"; no: string; reason: string } | { outcome: "refused"; message: string };
+  | { outcome: "needs-check"; no: string; reason: string } | { outcome: "refused"; message: string }
+  | { outcome: "unknown"; message: string };
 
 export async function saveOwnerMoneyCore(pool: Pool, user: { id: number; legal_business_id: number }, i: OwnerMoneyInput): Promise<OwnerMoneyResult> {
   const businessId = user.legal_business_id;
+  /*
+   * Change (16 Dec 2026, review D16e "missing direction"), Ravi Shanker Vidapalapati: the direction, account type
+   * and method must be given exactly; nothing defaults. Before: the screen turned anything but "OUT" into "IN".
+   */
+  if (i.direction !== "IN" && i.direction !== "OUT") return { outcome: "refused", message: "Choose whether the money was put in or taken out." };
+  if (i.kind !== "CASH" && i.kind !== "BANK") return { outcome: "refused", message: "Choose the bank or cash account" };
+  if (!(i.kind === "CASH" ? ["CASH"] : ["UPI", "BANK_TRANSFER", "CHEQUE"]).includes(i.how)) return { outcome: "refused", message: i.kind === "CASH" ? "A cash drawer is used with cash" : "A bank is used with UPI, bank transfer or cheque" };
+  if (i.amount <= 0n) return { outcome: "refused", message: "Type the amount in rupees" };
   const { direction, amount, date, kind, how, place } = i;
+  const place0 = place;
   const note = i.note.slice(0, 300), reference = i.reference.slice(0, 80);
   const accountId = String(i.accountId);
+  /*
+   * Change (16 Dec 2026, review D16e "changed payment details"), Ravi Shanker Vidapalapati: a repeat compares every
+   * field that decides the money: direction, date, amount, account type, bank, drawer, method, reference, owner
+   * account, division and branch (the place the save would give: a shop's drawer decides it), and the record type.
+   * Before: direction, date, amount, account and method only.
+   */
+  const compareSaved = async (q: PoolConnection, used: UsedOperation) => {
+    const place = await expectedPlace(q, businessId, kind === "CASH" ? Number(accountId) : null, place0);
+    return checkSavedRecord(q, "acct_owner_money", businessId, used.recordId, {
+      direction: field.text(direction), entry_date: field.date(date), amount: field.money(amount), account_kind: field.text(kind),
+      bank_account_id: field.id(kind === "BANK" ? Number(accountId) : null, kind === "BANK"), cash_account_id: field.id(kind === "CASH" ? Number(accountId) : null, kind === "CASH"),
+      payment_method: field.text(how), reference: field.ref(reference || null), owner_account_id: field.id(i.ownerAccountId, false),
+      division_id: field.id(place.divisionId, false), branch_id: field.id(place.branchId, false),
+    }, { label: `Owner money ${used.recordNo ?? ""}`.trim(), type: "OWNER_MONEY", usedType: used.recordType,
+      words: { entry_date: "date", account_kind: "account type", bank_account_id: "bank", cash_account_id: "cash drawer", payment_method: "how", owner_account_id: "owner account", division_id: "division", branch_id: "branch" } });
+  };
+  const afterError = async (): Promise<OwnerMoneyResult> => {
+    const f = await findAfterError(pool, businessId, i.opKey);
+    if (f.state === "not-saved") return { outcome: "refused", message: NOT_SAVED_AFTER_ERROR };
+    if (f.state === "unknown") return { outcome: "unknown", message: WAITING_TO_CONFIRM };
+    let c: PoolConnection | null = null;
+    try {
+      c = await pool.getConnection();
+      const v = await compareSaved(c, f.used);
+      return v.ok ? { outcome: "saved", no: f.used.recordNo ?? "", id: Number(f.used.recordId) } : { outcome: "needs-check", no: f.used.recordNo ?? "", reason: v.reason };
+    } catch {
+      return { outcome: "unknown", message: WAITING_TO_CONFIRM };
+    } finally {
+      c?.release();
+    }
+  };
   const conn: PoolConnection = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -52,10 +96,7 @@ export async function saveOwnerMoneyCore(pool: Pool, user: { id: number; legal_b
      */
     const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
     if (used) {
-      const v = await checkSavedRecord(conn, "acct_owner_money", businessId, used.recordId, {
-        direction, entry_date: date, amount: rupees(amount), account_kind: kind, bank_account_id: kind === "BANK" ? Number(accountId) : null,
-        cash_account_id: kind === "CASH" ? Number(accountId) : null, payment_method: how,
-      }, { label: `Owner money ${used.recordNo ?? ""}`.trim(), words: { entry_date: "date", account_kind: "account type", bank_account_id: "bank", cash_account_id: "cash drawer", payment_method: "how" } });
+      const v = await compareSaved(conn, used);
       await conn.rollback();
       return v.ok ? { outcome: "already", no: used.recordNo ?? "" } : { outcome: "needs-check", no: used.recordNo ?? "", reason: v.reason };
     }
@@ -100,6 +141,17 @@ export async function saveOwnerMoneyCore(pool: Pool, user: { id: number; legal_b
       const clash = await businessTaxOnSameDay(conn, businessId, date, amount);
       if (clash) throw new Stop(`An ${clash} of the same amount on the same day is already in the books from the business (Tax > Tax paid). Do not enter it again here. If this is a different withdrawal, tick "Not the income tax" and save again.`);
     }
+    /*
+     * Change (16 Dec 2026, review D16e "cash availability"), Ravi Shanker Vidapalapati: cash taken out of a drawer is
+     * checked against the drawer's cash on every day from its date to today (drawerCashCheck), under the company lock.
+     * Before: not checked, so a withdrawal could leave the drawer below zero, and a deposit made at the same time
+     * did not see it.
+     */
+    if (direction === "OUT" && cashId !== null) {
+      const [dn] = await conn.execute<Row[]>(`SELECT cash_name FROM acct_cash_accounts WHERE id = ?`, [cashId]);
+      const refusal = drawerCashRefusal(await drawerCashCheck(conn, businessId, cashId, date, todayInIndia()), amount, String(dn[0]?.cash_name ?? "The drawer"), rupees);
+      if (refusal) throw new Stop(refusal);
+    }
     const no = await nextCode(conn, { table: "acct_owner_money", column: "entry_no", prefix: "OWN-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_owner_money (legal_business_id, entry_no, direction, entry_date, amount, account_kind, bank_account_id, cash_account_id, payment_method, reference, note, created_by)
@@ -129,7 +181,14 @@ export async function saveOwnerMoneyCore(pool: Pool, user: { id: number; legal_b
     await conn.rollback().catch(() => {});
     if (error instanceof Stop) return { outcome: "refused", message: error.message };
     if (error instanceof ReferenceRequired) return { outcome: "refused", message: error.why === "missing" ? REOPEN_FORM : "Duplicate protection is not set up (database file 135). Nothing was saved." };
-    throw error;
+    /*
+     * Change (16 Dec 2026, review D16e "lost save confirmation"), Ravi Shanker Vidapalapati: any other error (the
+     * commit's reply lost, the connection dropped, the commit failed) is checked on a fresh connection by the form's
+     * reference (findAfterError) before anything is said. Before: "It could not be saved. Nothing was changed." even
+     * when it had been saved.
+     */
+    console.error("Owner money save stopped:", error);
+    return afterError();
   } finally {
     conn.release();
   }
@@ -148,4 +207,23 @@ async function checkPlace(conn: PoolConnection, businessId: number, divisionId: 
     if (d.length !== 1) return { ok: false, message: "That division cannot be used" };
   }
   return { ok: true, divisionId };
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, review D16e): the place a save gives an entry, read without refusing anything (for comparing
+ * a repeat): a shop's cash drawer decides it; otherwise the branch chosen (with its division) or the division chosen.
+ */
+async function expectedPlace(q: PoolConnection, businessId: number, cashId: number | null, place: { divisionId: number | null; branchId: number | null }) {
+  if (cashId !== null) {
+    const [d] = await q.execute<Row[]>(`SELECT division_id, branch_id FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ?`, [businessId, cashId]);
+    if (d[0] && (d[0].division_id !== null || d[0].branch_id !== null)) {
+      return { divisionId: d[0].division_id === null ? null : Number(d[0].division_id), branchId: d[0].branch_id === null ? null : Number(d[0].branch_id) };
+    }
+  }
+  if (place.branchId !== null) {
+    const [b] = await q.execute<Row[]>(`SELECT division_id FROM acct_branches WHERE legal_business_id = ? AND id = ?`, [businessId, place.branchId]);
+    return { divisionId: b[0]?.division_id == null ? null : Number(b[0].division_id), branchId: place.branchId };
+  }
+  return place;
 }

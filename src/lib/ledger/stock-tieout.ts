@@ -33,7 +33,7 @@ export type StockTieOut = {
    * Change (16 Dec 2026, tracker 1.61 review D16c), Author: Ravi Shanker Vidapalapati: records whose total agrees but
    * whose value sits in different divisions in the stock records and the books (profit by division would be wrong).
    */
-  divisionDiffers: Array<{ kind: string; id: number; stock: Array<[number, bigint]>; books: Array<[number | null, bigint]> }>;
+  divisionDiffers: Array<{ kind: string; id: number; stock: Array<[number, bigint]>; books: Array<[number | null, bigint]>; diff: Array<[number | null, bigint]> }>;
 };
 
 /** Stock records name some sources differently from the books. This maps them to the books' name. */
@@ -103,13 +103,24 @@ export function compareStockToBooks(moves: StockMove[], books: BookLine[]): Stoc
     if (!booked.has(key)) continue;
     const sd = [...(stockDiv.get(key) ?? new Map<number, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => a[0] - b[0]);
     const bd = [...(booksDiv.get(key) ?? new Map<number | null, bigint>())].filter(([, v]) => v !== 0n).sort((a, b) => (a[0] ?? -1) - (b[0] ?? -1));
-    const sameTotal = stock.get(key) === booked.get(key);
-    const differs = sameTotal
-      ? JSON.stringify(sd.map(([d, v]) => [d, String(v)])) !== JSON.stringify(bd.map(([d, v]) => [d, String(v)]))
-      : JSON.stringify(sd.map(([d]) => d)) !== JSON.stringify(bd.map(([d]) => d));
+    /*
+     * Change (16 Dec 2026, tracker 1.70, review D16e "stock allocation across divisions"), Ravi Shanker Vidapalapati:
+     * with different totals, the value in each division is compared too. Before: only which divisions were used, so
+     * stock 600 in A and 100 in B against books 100 in A and 500 in B (both divisions present) was not reported. Now:
+     * per division, books minus stock; a division problem is reported when the divisions differ, or when one division
+     * has more in the books and another less (value sits in the wrong division), whether or not the totals agree. A
+     * difference all in one direction is only the amount problem (reported under "value"). Each finding carries the
+     * difference by division for the investigation.
+     */
+    const all = new Set<number | null>([...sd.map(([d]) => d), ...bd.map(([d]) => d)]);
+    const diff = [...all].map((d) => [d, (bd.find(([x]) => x === d)?.[1] ?? 0n) - (d === null ? 0n : (sd.find(([x]) => x === d)?.[1] ?? 0n))] as [number | null, bigint])
+      .filter(([, v]) => v !== 0n).sort((a, b) => (a[0] ?? -1) - (b[0] ?? -1));
+    const sameDivisions = JSON.stringify(sd.map(([d]) => d)) === JSON.stringify(bd.map(([d]) => d));
+    const moved = diff.some(([, v]) => v > 0n) && diff.some(([, v]) => v < 0n);
+    const differs = stock.get(key) === booked.get(key) ? diff.length > 0 : !sameDivisions || moved;
     if (differs) {
       const [kind, id] = key.split("#");
-      divisionDiffers.push({ kind, id: Number(id), stock: sd, books: bd });
+      divisionDiffers.push({ kind, id: Number(id), stock: sd, books: bd, diff });
     }
   }
 

@@ -101,7 +101,7 @@ test("owner money: the entry changed after it was saved -> the resend is 'needs 
   await pool.query("UPDATE acct_owner_money SET amount = 6999.00 WHERE id = ?", [a.id]);
   const n0 = await ownerRows();
   const b = await owner.saveOwnerMoneyCore(pool, user, f);
-  assert.equal(b.outcome, "needs-check"); assert.match(b.reason, /amount is 6999/);
+  assert.equal(b.outcome, "needs-check"); assert.match(b.reason, /amount different \(saved 6999\.00, form 7000\.00\)/);
   // A resend with different details under the same reference is also not "already saved".
   const c = await owner.saveOwnerMoneyCore(pool, user, { ...ownerIn({ amount: 6_999_00n }), opKey: f.opKey, accountId: BANK2 });
   assert.equal(c.outcome, "needs-check"); assert.match(c.reason, /bank/);
@@ -182,4 +182,112 @@ test("expense instalment: voided after saving -> the resend is 'needs checking';
   assert.equal((await exp.saveExpensePaymentCore(pool, user, instalment({ amount: 100_000_000n }))).result, "exceeds-balance");
   assert.equal((await exp.saveExpensePaymentCore(pool, user, instalment({ opKey: null }))).result, "reopen");
   assert.equal(await paidRows(), n0);
+});
+
+// ---------- Review D16e (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----------
+// A pool whose connections lose the commit reply. "after": the database commits, the reply is lost. "before": the
+// commit fails and nothing is committed. "dark": as "after", and the lookup cannot get a connection either.
+function lossy(mode) {
+  let calls = 0;
+  return {
+    async getConnection() {
+      calls += 1;
+      if (mode === "dark" && calls > 1) throw Object.assign(new Error("database unreachable"), { code: "ECONNREFUSED" });
+      const c = await pool.getConnection();
+      return new Proxy(c, { get(t, k) {
+        if (k === "commit") return async () => { if (mode !== "before") await t.commit(); throw Object.assign(new Error("Connection lost: The server closed the connection."), { code: "PROTOCOL_CONNECTION_LOST" }); };
+        const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
+      } });
+    },
+  };
+}
+
+test("D16e lost reply: committed but the reply lost -> 'saved' (read back), never 'nothing was changed'", { skip: !enabled }, async () => {
+  const o0 = await ownerRows(), d0 = await depositRows(), p0 = await paidRows();
+  const of = ownerIn({ amount: 4_400n });
+  const r1 = await owner.saveOwnerMoneyCore(lossy("after"), user, of);
+  assert.equal(r1.outcome, "saved", JSON.stringify(r1));
+  const df = deposit({ amount: 500n });
+  const r2 = await dep.saveCashDepositCore(lossy("after"), user, df);
+  assert.equal(r2.outcome, "already", JSON.stringify(r2)); // shown as "Already saved as DEP-…"
+  const ef = instalment({ amount: 1_000n });
+  assert.deepEqual(await exp.saveExpensePaymentCore(lossy("after"), user, ef), { result: "recorded" });
+  assert.deepEqual([await ownerRows(), await depositRows(), await paidRows()], [o0 + 1, d0 + 1, p0 + 1]);
+  // The same forms sent again afterwards: still once.
+  assert.equal((await owner.saveOwnerMoneyCore(pool, user, of)).outcome, "already");
+  assert.equal((await exp.saveExpensePaymentCore(pool, user, ef)).result, "already");
+});
+
+test("D16e lost reply: the commit failed -> 'not saved' only after checking; the same form then saves once", { skip: !enabled }, async () => {
+  const o0 = await ownerRows();
+  const of = ownerIn({ amount: 4_500n });
+  const r = await owner.saveOwnerMoneyCore(lossy("before"), user, of);
+  assert.equal(r.outcome, "refused"); assert.match(r.message, /not saved \(checked after the error\)/);
+  assert.equal(await ownerRows(), o0);
+  assert.equal((await owner.saveOwnerMoneyCore(pool, user, of)).outcome, "saved");
+  assert.equal((await exp.saveExpensePaymentCore(lossy("before"), user, instalment({ amount: 1_100n }))).result, "not-saved");
+  assert.equal((await dep.saveCashDepositCore(lossy("before"), user, deposit({ amount: 600n }))).outcome, "refused");
+});
+
+test("D16e lost reply: the lookup cannot reach the database -> 'waiting to be confirmed'", { skip: !enabled }, async () => {
+  const r = await owner.saveOwnerMoneyCore(lossy("dark"), user, ownerIn({ amount: 4_600n }));
+  assert.equal(r.outcome, "unknown"); assert.match(r.message, /Do NOT enter it again/);
+  assert.equal((await dep.saveCashDepositCore(lossy("dark"), user, deposit({ amount: 700n }))).outcome, "unknown");
+  assert.equal((await exp.saveExpensePaymentCore(lossy("dark"), user, instalment({ amount: 1_200n }))).result, "unknown");
+});
+
+test("D16e lost reply: the lookup waits for a save still running, then answers", { skip: !enabled }, async () => {
+  const { findAfterError } = await import("../src/lib/commit-recovery.ts");
+  const k = key();
+  const c = await pool.getConnection();
+  try {
+    await c.beginTransaction();
+    await c.execute("INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by, record_type, record_id, record_no) VALUES (?, ?, 1, 'OWNER_MONEY', 1, 'X')", [P, k]);
+    const look = findAfterError(pool, P, k);
+    await new Promise((r) => setTimeout(r, 700));
+    await c.commit();
+    assert.equal((await look).state, "saved");
+    const k2 = key();
+    await c.beginTransaction();
+    await c.execute("INSERT INTO acct_operation_keys (legal_business_id, op_key, created_by) VALUES (?, ?, 1)", [P, k2]);
+    const look2 = findAfterError(pool, P, k2);
+    await new Promise((r) => setTimeout(r, 700));
+    await c.rollback();
+    assert.equal((await look2).state, "not-saved");
+  } finally { c.release(); }
+});
+
+test("D16e every financial field is compared on a repeat (reference, owner account, division, record type)", { skip: !enabled }, async () => {
+  const f = ownerIn({ amount: 4_700n, reference: "UTR-1" });
+  const a = await owner.saveOwnerMoneyCore(pool, user, f);
+  assert.equal((await owner.saveOwnerMoneyCore(pool, user, { ...f, reference: "UTR-2" })).outcome, "needs-check");
+  await pool.query("UPDATE acct_owner_money SET reference = 'UTR-1' WHERE id = ?", [a.id]);
+  await pool.query("UPDATE acct_owner_money SET division_id = 999 WHERE id = ?", [a.id]);
+  const d = await owner.saveOwnerMoneyCore(pool, user, f);
+  assert.equal(d.outcome, "needs-check"); assert.match(d.reason, /division/);
+  await pool.query("UPDATE acct_owner_money SET division_id = NULL WHERE id = ?", [a.id]);
+  assert.equal((await owner.saveOwnerMoneyCore(pool, user, f)).outcome, "already");
+  await pool.query("UPDATE acct_operation_keys SET record_type = 'CASH_DEPOSIT' WHERE legal_business_id = ? AND op_key = ?", [P, f.opKey]);
+  const t = await owner.saveOwnerMoneyCore(pool, user, f);
+  assert.equal(t.outcome, "needs-check"); assert.match(t.reason, /CASH_DEPOSIT record/);
+  // Deposit: the bank reference; expense: the payment reference.
+  const g = deposit({ amount: 800n, reference: "SLIP-9" });
+  await dep.saveCashDepositCore(pool, user, g);
+  assert.equal((await dep.saveCashDepositCore(pool, user, { ...g, reference: "SLIP-8" })).outcome, "needs-check");
+  const e = instalment({ amount: 1_300n, reference: "CHQ-1" });
+  await exp.saveExpensePaymentCore(pool, user, e);
+  const r = await exp.saveExpensePaymentCore(pool, user, { ...e, reference: "" });
+  assert.equal(r.result, "needs-check"); assert.match(r.why, /reference one side is empty/);
+});
+
+test("D16e nothing defaults: a missing direction, or a bank source paid in cash, is refused", { skip: !enabled }, async () => {
+  const n0 = await ownerRows(), p0 = await paidRows();
+  for (const direction of ["", undefined, "in", "SIDEWAYS"]) {
+    const r = await owner.saveOwnerMoneyCore(pool, user, ownerIn({ direction }));
+    assert.equal(r.outcome, "refused", String(direction)); assert.match(r.message, /put in or taken out/);
+  }
+  assert.equal((await exp.saveExpensePaymentCore(pool, user, instalment({ method: "CASH" }))).result, "invalid-method");
+  assert.equal((await exp.saveExpensePaymentCore(pool, user, instalment({ source: "BUSINESS_CASH", method: "UPI", accountKind: "CASH" }))).result, "invalid-method");
+  assert.equal((await exp.saveExpensePaymentCore(pool, user, instalment({ source: "SOMEWHERE" }))).result, "invalid-method");
+  assert.deepEqual([await ownerRows(), await paidRows()], [n0, p0]);
 });

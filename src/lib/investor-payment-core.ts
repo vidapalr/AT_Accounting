@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { nextCode } from "@/lib/codes";
@@ -28,6 +29,12 @@ export type InvestorPaymentInput = {
    * Before: no reference, so retrying a transfer could pay an investor part twice.
    */
   opKey?: string | null;
+  /**
+   * Change (16 Dec 2026, tracker 1.70, review D16e), Ravi Shanker Vidapalapati: run inside the payment's own
+   * transaction, after the company lock and before anything is saved (Pay a person: "this try still owns the part
+   * and the transfer is open"). Throwing refuses the payment; nothing is saved.
+   */
+  guard?: (conn: PoolConnection) => Promise<void>;
 };
 
 /**
@@ -35,6 +42,9 @@ export type InvestorPaymentInput = {
  * confirms against the bank statement (then it posts by itself). Used by Money received and returned and by
  * Pay a person. Returns an outcome code and the new number.
  */
+/** Thrown by a guard to refuse a payment (Pay a person: the try no longer owns its part). */
+export class GuardRefused extends Error {}
+
 export async function createInvestorPaymentCore(
   user: { id: number; legal_business_id: number },
   i: InvestorPaymentInput
@@ -59,6 +69,13 @@ export async function createInvestorPaymentCore(
   let outcome = "pay-failed";
   try {
     await conn.beginTransaction();
+    /*
+     * Change (16 Dec 2026, review D16e), Ravi Shanker Vidapalapati: the company lock first, then the caller's guard.
+     * Before: no company lock, so this save and Close (which takes the company lock, then the transfer) could wait on
+     * each other in opposite orders. Now: the same order everywhere: company, then transfer, then the reference.
+     */
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    if (i.guard) await i.guard(conn);
     if (i.opKey !== undefined) {
       const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
       if (used) {
@@ -69,7 +86,8 @@ export async function createInvestorPaymentCore(
          * "pay-needs-check" with the reason; nothing is made again.
          */
         const v = used.recordNo
-          ? await verifyFundingPayment(conn, businessId, used.recordNo, { agreementId, kind: kind as "PRINCIPAL_REPAID" | "RETURN_PAID", amountPaise: amount, bankId: bank ? Number(bank[1]) : null, cashId: cash ? Number(cash[1]) : null, paidTo: i.paidToBankAccountId, transferNo: i.transferNo })
+          ? await verifyFundingPayment(conn, businessId, used.recordNo, { agreementId, kind: kind as "PRINCIPAL_REPAID" | "RETURN_PAID", amountPaise: amount, bankId: bank ? Number(bank[1]) : null, cashId: cash ? Number(cash[1]) : null, paidTo: i.paidToBankAccountId, transferNo: i.transferNo,
+              date, method, reference: reference || null, treatment: kind === "RETURN_PAID" ? treatment : null })
           : { ok: false as const, reason: "the earlier try left no payment number" };
         await conn.rollback();
         return v.ok ? { outcome: "pay-created", no: used.recordNo } : { outcome: "pay-needs-check", no: used.recordNo, reason: v.reason };
@@ -131,6 +149,7 @@ export async function createInvestorPaymentCore(
   } catch (error) {
     await conn.rollback().catch(() => {});
     if (error instanceof ReferenceRequired) return { outcome: "pay-no-reference", no: null };
+    if (error instanceof GuardRefused) return { outcome: "pay-refused", no: null, reason: error.message };
     console.error("Investor payment failed:", error);
     outcome = "pay-failed";
   } finally {

@@ -10,8 +10,8 @@ import { cell, box, field, muted, bigButton, formGrid } from "@/lib/ui/styles";
 import { EmptyState, Field, Notice, PageHeader, Section } from "@/components/ui";
 import { loadSupplierBills } from "@/lib/party-link";
 import { loadLinkedSuppliers, loadPersonAccounts, personLinksReady } from "@/lib/person-data";
-import { closeTransferAction, finishTransferAction, payPersonAction } from "@/lib/pay-person-actions";
-import { unfinishedTransfers } from "@/lib/pay-person-transfer";
+import { closeTransferAction, finishTransferAction, payPersonAction, resolvePartAction } from "@/lib/pay-person-actions";
+import { partsNeedingCheck, unfinishedTransfers } from "@/lib/pay-person-transfer";
 import SubmitButton from "@/components/SubmitButton";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -31,10 +31,32 @@ async function Content({ searchParams }: Props) {
   const [p] = Number.isSafeInteger(partyId) && partyId > 0
     ? await db.execute<Row[]>(`SELECT id, full_name FROM acct_funding_parties WHERE legal_business_id = ? AND id = ?`, [businessId, partyId])
     : [[] as Row[]];
+  // Review D16e (16 Dec 2026): every part waiting to be checked, in the whole company, stays listed here until resolved.
+  const waiting = await partsNeedingCheck(db, businessId);
+  const waitingList = waiting.length > 0 && (
+    <Section title={`Needs checking (${waiting.length})`}>
+      <Notice tone="warn">A payment was found for these parts, but it does not match the transfer. Nothing is paid again. Look at the payment, put it right on its own screen if needed, then mark the part as checked with what you found.</Notice>
+      {waiting.map((w) => (
+        <div key={`${w.transferId}-${w.partNo}`} style={{ ...box, marginBottom: 8 }}>
+          <strong>{w.transferNo}, part {w.partNo}</strong> ({w.partyName}, {w.kind === "SUPPLIER" ? "supplier bills" : w.kind === "CAPITAL" ? "capital back" : "profit"} {inr(w.amountPaise)}{w.recordNo ? `, payment ${w.recordNo}` : ""}): {w.reason ?? ""}
+          <form action={resolvePartAction} style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+            <input type="hidden" name="transfer_id" value={w.transferId} />
+            <input type="hidden" name="part_no" value={w.partNo} />
+            <input type="hidden" name="party_id" value={partyId > 0 ? partyId : w.partyId} />
+            <input name="note" required minLength={10} maxLength={500} placeholder="What you found and what was done" style={{ ...field, flex: "1 1 260px" }} />
+            <SubmitButton label="Mark as checked" question="Mark this part as checked? Your note is kept in the history." />
+          </form>
+        </div>
+      ))}
+    </Section>
+  );
   if (!p[0]) {
     return (
       <main style={{ maxWidth: 900 }}>
         <PageHeader title="Pay a person" />
+        {q.saved && <Notice tone="ok">{q.saved.slice(0, 400)}</Notice>}
+        {q.error && <Notice tone="error">Not done: {q.error.slice(0, 400)}</Notice>}
+        {waitingList}
         <EmptyState>Open a person from <Link href="/accounting/money-by-place?tab=statement">Money in each place &gt; Statement</Link> and press &ldquo;Pay this person&rdquo;.</EmptyState>
       </main>
     );
@@ -89,12 +111,13 @@ async function Content({ searchParams }: Props) {
       {q.error && <Notice tone="error">Not done: {q.error.slice(0, 400)}</Notice>}
       {/* Review D16c (16 Dec 2026), Ravi Shanker Vidapalapati: transfers not fully saved, with what is missing and a button
           that makes only the missing parts (each part has its own reference, so nothing is made twice). */}
+      {waitingList}
       {unfinished.length > 0 && (
         <Notice tone="warn">
           {unfinished.map((t) => (
             <div key={t.id} style={{ marginBottom: 8 }}>
               <strong>Transfer {t.transferNo} is not fully saved.</strong>{" "}
-              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : x.status === "NEEDS_CHECK" ? `NEEDS CHECKING, not made again: ${x.lastError ?? ""}` : x.status === "MAKING" ? "being made" : "not tried yet"}`).join("; ")}.
+              {t.parts.map((x) => `Part ${x.partNo} (${x.kind === "SUPPLIER" ? "supplier bills" : x.kind === "CAPITAL" ? "capital back" : "profit"} ${inr(x.amountPaise)}): ${x.status === "SAVED" ? `saved ${x.recordNo}` : x.status === "FAILED" ? `not saved, ${x.lastError ?? ""} (${x.attempts} tries)` : x.status === "CANCELLED" ? "closed" : x.status === "CHECKED" ? "checked by the owner" : x.status === "NEEDS_CHECK" ? `NEEDS CHECKING, not made again: ${x.lastError ?? ""}` : x.status === "MAKING" ? "being made" : "not tried yet"}`).join("; ")}.
               <form action={finishTransferAction} style={{ display: "inline", marginLeft: 8 }}>
                 <input type="hidden" name="transfer_id" value={t.id} />
                 <input type="hidden" name="party_id" value={partyId} />

@@ -131,6 +131,10 @@ export const MIGRATION_MARKERS: Marker[] = [
   { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_payment_transfer_parts", column: "status", enumValue: "NEEDS_CHECK" },
   { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_payment_transfer_parts", column: "making_since" },
   { file: "140_transfer_part_states_and_receipt_fingerprint", table: "acct_tax_documents", column: "file_sha256" },
+  // Tracker 1.70 review D16e (16 Dec 2026): the id of each try at a part, and "Checked" with its reason.
+  { file: "141_transfer_attempt_and_checked_parts", table: "acct_payment_transfer_parts", column: "status", enumValue: "CHECKED" },
+  { file: "141_transfer_attempt_and_checked_parts", table: "acct_payment_transfer_parts", column: "making_attempt" },
+  { file: "141_transfer_attempt_and_checked_parts", table: "acct_payment_transfer_parts", column: "check_note" },
   // 120 and 123 only change data (cost accounts no longer demand a branch); checked when a group or division cost is saved.
   { file: "086_business_payment_account", table: "acct_sales_payments", column: "payment_account", enumValue: "BUSINESS" },
   { file: "085_account_map", table: "acct_account_map" },

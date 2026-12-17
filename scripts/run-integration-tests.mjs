@@ -1,0 +1,52 @@
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.70, review D16e "include the new database suite in GitHub execution"): runs EVERY
+ * database test file (tests/*.integration.test.mjs, found automatically) against the fresh test database, and fails
+ * the check when:
+ *  - a required suite listed below is missing from the repository;
+ *  - a suite fails, cannot start, runs no tests, or skips ALL of its tests (for example because no test database was
+ *    given, which would otherwise look green);
+ * and prints, per suite and in total, how many tests ran, passed, failed and were skipped.
+ * Before: each suite was named by hand in .github/workflows/checks.yml, so a new suite (money-form-references, added
+ * on 16 Dec 2026) did not run in GitHub at all, and a suite that skipped everything still passed.
+ * Usage: node scripts/run-integration-tests.mjs   (needs DB_* of a database whose name ends in _test)
+ */
+import { readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+/** Suites that must exist. New files are run even before they are added here; add them so they cannot vanish. */
+const REQUIRED = [
+  "money-flow", "agreement-versions", "month-close", "operation-keys", "books-integrity", "integrity-fix",
+  "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
+];
+/** Suites that run without tsx (plain type stripping). */
+const PLAIN = new Set(["money-flow"]);
+
+if (!/_test$/.test(process.env.DB_DATABASE ?? "")) {
+  console.error("DB_DATABASE must name a test database (ending in _test); otherwise every suite would be skipped.");
+  process.exit(1);
+}
+const found = readdirSync("tests").filter((f) => f.endsWith(".integration.test.mjs")).map((f) => f.replace(".integration.test.mjs", "")).sort();
+const missing = REQUIRED.filter((r) => !found.includes(r));
+const rows = [];
+let bad = missing.length > 0;
+for (const name of found) {
+  const args = PLAIN.has(name) ? ["--experimental-strip-types", "--test", "--test-reporter=tap", `tests/${name}.integration.test.mjs`]
+    : ["--import", "tsx", "--test", "--test-reporter=tap", `tests/${name}.integration.test.mjs`];
+  const r = spawnSync(process.execPath, args, { encoding: "utf8", env: { ...process.env, NODE_PATH: "tests/stubs" }, maxBuffer: 64 * 1024 * 1024 });
+  const out = `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
+  const n = (k) => Number(out.match(new RegExp(`^# ${k} (\\d+)$`, "m"))?.[1] ?? NaN);
+  const row = { suite: name, tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), required: REQUIRED.includes(name) };
+  const problem = r.status !== 0 ? "failed" : !(row.tests > 0) ? "ran no tests" : row.fail > 0 ? "failed" : row.skipped >= row.tests ? "skipped entirely" : "";
+  rows.push({ ...row, result: problem || "ok" });
+  if (problem) {
+    bad = true;
+    console.log(out.split("\n").filter((l) => /^not ok|^\s+error:|^#/.test(l)).slice(0, 60).join("\n"));
+  }
+}
+console.log("\nDatabase test suites (executed, passed, failed, skipped):");
+console.table(rows);
+const sum = (k) => rows.reduce((t, r) => t + (Number.isFinite(r[k]) ? r[k] : 0), 0);
+console.log(`Total: ${rows.length} suites; ${sum("tests")} tests executed, ${sum("pass")} passed, ${sum("fail")} failed, ${sum("skipped")} skipped.`);
+if (missing.length) console.error(`Required suites missing: ${missing.join(", ")}`);
+if (bad) process.exit(1);

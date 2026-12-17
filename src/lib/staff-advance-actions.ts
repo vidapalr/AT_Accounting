@@ -1,14 +1,16 @@
 "use server";
 
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { holdApprovedRequest, markRequestGiven, RequestProblem } from "@/lib/staff-advance-request";
-import { claimRequiredOperation, ReferenceRequired, REOPEN_FORM, moneyFormKey, recordOperation } from "@/lib/operation-keys";
+import { claimRequiredOperation, ReferenceRequired, REOPEN_FORM, moneyFormKey, recordOperation, type UsedOperation } from "@/lib/operation-keys";
+import { checkSavedRecord, field } from "@/lib/saved-record-check";
+import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
+import { refreshPages } from "@/lib/refresh-pages";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 
@@ -68,14 +70,33 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
   // Change (16 Dec 2026, tracker 1.61 review D16b): the screen form's one-time token too, and REQUIRED. Before: only an
   // assistant draft had a reference, so a double tap on the screen gave the advance twice; a missing one was "fresh".
   const opKey = moneyFormKey(form);
+  const compareAdvance = (q: PoolConnection, used: UsedOperation) => checkSavedRecord(q, "acct_staff_advances", businessId, used.recordId, {
+    employee_id: field.id(employeeId), given_on: field.date(date), amount: field.money(amount), paid_from: field.text(kind === "CASH" ? "CASH" : "BANK"),
+    bank_account_id: field.id(kind === "CASH" ? null : Number(accountId), kind !== "CASH"), cash_account_id: field.id(kind === "CASH" ? Number(accountId) : null, kind === "CASH"),
+    payment_method: field.text(how), instalment: field.money(instalment, false),
+  }, { label: `Advance ${used.recordNo ?? ""}`.trim(), type: "STAFF_ADVANCE", usedType: used.recordType,
+    words: { employee_id: "person", given_on: "date", paid_from: "paid from", bank_account_id: "bank", cash_account_id: "cash drawer", payment_method: "how", instalment: "monthly deduction" } });
   const conn: PoolConnection = await db.getConnection();
-  let target = `${PAGE}?error=${encodeURIComponent("The advance could not be saved. Nothing was changed.")}`;
+  let target = `${PAGE}?error=${encodeURIComponent(WAITING_TO_CONFIRM)}`;
+  let unclear = false;
   try {
     await conn.beginTransaction();
     let used;
     try { used = await claimRequiredOperation(conn, businessId, opKey, user.id); }
     catch (e) { if (e instanceof ReferenceRequired) throw new Stop(REOPEN_FORM); throw e; }
-    if (used) throw new AlreadyGiven(used.link ?? `${PAGE}?saved=${encodeURIComponent("Already given earlier from this draft. Nothing was given twice.")}`);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (16 Dec 2026, tracker 1.70, review D16e "staff advances: actual payment verification on retry"): the
+     * advance found under the reference is read back and compared (person, date, amount, paid from, bank, drawer,
+     * method, monthly deduction, record type) before "already given". Before: the reference's link was trusted.
+     * Now: a difference is shown as "needs checking" and nothing is given again. The duplicate protection itself
+     * (14 and 16 Dec) is unchanged.
+     */
+    if (used) {
+      const v = await compareAdvance(conn, used);
+      if (!v.ok) throw new Stop(`This form was saved before${used.recordNo ? ` as ${used.recordNo}` : ""}, but that advance now differs (${v.reason}). Nothing was given again; check it in the list.`);
+      throw new AlreadyGiven(used.link ?? `${PAGE}?saved=${encodeURIComponent("Already given earlier from this draft. Nothing was given twice.")}`);
+    }
     const [emps] = await conn.execute<Row[]>(
       `SELECT id, full_name FROM acct_employees WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' FOR UPDATE`,
       [businessId, employeeId]
@@ -145,12 +166,30 @@ export async function giveStaffAdvanceAction(form: FormData): Promise<void> {
     if (isRedirect(error)) throw error;
     if (error instanceof AlreadyGiven) target = error.link;
     else if (error instanceof Stop || error instanceof RequestProblem) target = `${back}error=${encodeURIComponent(error.message)}`;
-    else console.error("Staff advance failed:", error);
+    else {
+      /*
+       * Change (16 Dec 2026, review D16e "lost save confirmation"), Ravi Shanker Vidapalapati: an unclear error is
+       * checked by the form's reference on a fresh connection before anything is said. Before: "could not be saved,
+       * nothing was changed" even if it had been saved.
+       */
+      console.error("Staff advance stopped:", error);
+      unclear = true;
+    }
   } finally {
     conn.release();
   }
-  revalidatePath(PAGE);
-  revalidatePath("/accounting/salaries");
-  revalidatePath("/accounting/cash-closing");
+  if (unclear) {
+    const f = await findAfterError(db, businessId, opKey);
+    if (f.state === "not-saved") target = `${back}error=${encodeURIComponent(NOT_SAVED_AFTER_ERROR)}`;
+    else if (f.state === "unknown") target = `${back}error=${encodeURIComponent(WAITING_TO_CONFIRM)}`;
+    else {
+      const c = await db.getConnection().catch(() => null);
+      const v = c ? await compareAdvance(c, f.used).catch(() => null).finally(() => c.release()) : null;
+      target = !v ? `${back}error=${encodeURIComponent(WAITING_TO_CONFIRM)}`
+        : v.ok ? (f.used.link ?? `${PAGE}?saved=${encodeURIComponent(`Saved as ${f.used.recordNo ?? "an advance"}.`)}`)
+        : `${back}error=${encodeURIComponent(`Saved as ${f.used.recordNo ?? "an advance"}, but it differs from the form (${v.reason}). Check it in the list.`)}`;
+    }
+  }
+  refreshPages(PAGE, "/accounting/salaries", "/accounting/cash-closing");
   redirect(target);
 }

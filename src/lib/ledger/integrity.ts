@@ -243,7 +243,8 @@ export async function getBooksIntegrity(conn: Queryable, businessId: number, tod
     openingCount: tie.differences.filter((d) => d.reason === "BOOKS_ONLY" && OPENING.has(d.kind)).length,
     value: tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS" && d.stockPaise !== 0n).map((d) => ({ kind: d.kind, id: d.id, stockPaise: d.stockPaise, booksPaise: d.booksPaise })),
     cancelled: tie.differences.filter((d) => d.reason === "AMOUNT_DIFFERS" && d.stockPaise === 0n).map((d) => ({ kind: d.kind, id: d.id, booksPaise: d.booksPaise })),
-    division: tie.divisionDiffers.map((d) => ({ kind: d.kind, id: d.id, text: `stock records in ${d.stock.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}; books in ${d.books.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}` })),
+    // Review D16e (16 Dec 2026): also the difference by division (books minus stock), for the investigation.
+    division: tie.divisionDiffers.map((d) => ({ kind: d.kind, id: d.id, text: `stock records in ${d.stock.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}; books in ${d.books.map(([x, v]) => `${div(x)} ${formatMoney(v)}`).join(", ")}; difference by division (books minus stock): ${d.diff.map(([x, v]) => `${div(x)} ${v > 0n ? "+" : ""}${formatMoney(v)}`).join(", ")}` })),
     duplicates: dupRows.map((r) => ({ kind: String(r.source_type), id: Number(r.source_id), line: Number(r.source_line_id), times: Number(r.n) })),
   };
   const report = checkBooks({ today, entries, mirrors, drafts, counters, totals, waiting, stale, problems: sync.problems, taxUnrecorded, badNumbers, stock });

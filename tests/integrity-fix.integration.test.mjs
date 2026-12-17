@@ -296,21 +296,23 @@ test("D16d: a finding that appears after the screen was opened is never put righ
   await pool.query("UPDATE acct_owner_money SET amount = '131.00' WHERE id = ?", [a]);
   // The owner opens Health: one changed record.
   const seen = ok(await getBooksIntegrity(pool, C, today), "changed");
-  const stamp = findingsStamp(seen.findings);
+  const stamp = findingsStamp(seen.findings, "changed");
   // While the screen is open, another record changes.
   const b = await ownerMoney("140.00"); await postNow();
   await pool.query("UPDATE acct_owner_money SET amount = '141.00' WHERE id = ?", [b]);
   const s = await fixCheck(pool, owner, "changed", today, stamp);
+  // Review D16e: a stamp made without the check's name (another check) is refused too.
+  assert.equal((await fixCheck(pool, owner, "changed", today, findingsStamp(seen.findings))).fixed, 0);
   assert.ok(s.changed >= 2, JSON.stringify(s)); assert.equal(s.fixed, 0);
   assert.deepEqual((await live(a)).map((x) => x.amount), ["130.00"], "the reviewed one is not changed either");
   assert.deepEqual((await live(b)).map((x) => x.amount), ["140.00"], "the unseen one is not changed");
   // The owner looks again and confirms the new list: both are put right.
   const again = ok(await getBooksIntegrity(pool, C, today), "changed");
-  const s2 = await fixCheck(pool, owner, "changed", today, findingsStamp(again.findings));
+  const s2 = await fixCheck(pool, owner, "changed", today, findingsStamp(again.findings, "changed"));
   assert.ok(s2.fixed >= 2);
   assert.deepEqual((await live(a)).map((x) => x.amount), ["131.00"]); assert.deepEqual((await live(b)).map((x) => x.amount), ["141.00"]);
   // The screen action requires the stamp and the page sends it.
   const { readFileSync } = require("node:fs");
   assert.match(readFileSync(new URL("../src/lib/integrity-fix-actions.ts", import.meta.url), "utf8"), /if \(!reviewed\) redirect/);
-  assert.match(readFileSync(new URL("../src/app/(workspace)/accounting/health/page.tsx", import.meta.url), "utf8"), /name="stamp" value=\{findingsStamp\(c\.findings\)\}/);
+  assert.match(readFileSync(new URL("../src/app/(workspace)/accounting/health/page.tsx", import.meta.url), "utf8"), /name="stamp" value=\{findingsStamp\(c\.findings, c\.key\)\}/);
 });
