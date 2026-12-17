@@ -1,19 +1,18 @@
 "use server";
 
 import { moveBack } from "@/lib/batches";
-import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
-import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { nextPaperNumber } from "@/lib/doc-numbers";
 import { lockReturnCredit, settleBillFromReturn } from "@/lib/return-credit";
+import { editRefundCore, insertRefund, recordRefundCore } from "@/lib/refund-save";
+import { refreshScreens } from "@/lib/refresh";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
-import { canUseBranch, locationInScope, type ScopedUser } from "@/lib/scope";
+import { canUseBranch, locationInScope } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
 // Author: Ravi Shanker Vidapalapati. Change (14 Dec 2026, tracker 1.55, review finding 09): "today" for returns and
 // refunds is India's date. Before: UTC's date, so between midnight and 5:30 am a same-day return or refund was
 // refused as "in the future". Now: todayInIndia() in all five checks.
 import { todayInIndia } from "@/lib/format";
 import { redirect } from "next/navigation";
-import type { PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
@@ -44,97 +43,6 @@ function fail(message: string): never {
   redirect(`${PAGE}?error=${encodeURIComponent(message.slice(0, 200))}`);
 }
 
-
-/** Resolve "bank:3" / "cash:1" into the account ids, checking they are usable. */
-async function refundAccount(
-  conn: PoolConnection,
-  businessId: number,
-  value: string,
-  who?: ScopedUser
-): Promise<{ bankId: number | null; cashId: number | null }> {
-  const [kind, idText] = value.split(":");
-  const id = Number(idText);
-  if (!Number.isInteger(id) || id <= 0) throw new UserError("Choose the account the refund was paid from.");
-
-  if (kind === "bank") {
-    const [rows] = await conn.execute<Row[]>(
-      `SELECT id FROM acct_bank_accounts
-       WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`,
-      [id, businessId]
-    );
-    if (rows.length !== 1) throw new UserError("That bank account is not available.");
-    return { bankId: id, cashId: null };
-  }
-  if (kind === "cash") {
-    const [rows] = await conn.execute<Row[]>(
-      `SELECT id, division_id, branch_id FROM acct_cash_accounts
-       WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE'`,
-      [id, businessId]
-    );
-    if (rows.length !== 1) throw new UserError("That cash account is not available.");
-    // A branch login pays refunds only from its own branches' drawers.
-    if (who && !canUseBranch(who, Number(rows[0].division_id), rows[0].branch_id === null ? null : Number(rows[0].branch_id))) throw new UserError("That cash drawer is not at your branch.");
-    return { bankId: null, cashId: id };
-  }
-  throw new UserError("Choose the account the refund was paid from.");
-}
-
-async function insertRefund(
-  conn: PoolConnection,
-  input: {
-    businessId: number;
-    divisionId: number;
-    returnId: number;
-    date: string;
-    amountPaise: bigint;
-    method: string;
-    account: string;
-    userId: number;
-    who?: ScopedUser;
-    /** Notes counted when the refund is paid in cash (CashCounter). */
-    cashNotes?: string;
-  }
-) {
-  const { bankId, cashId } = await refundAccount(conn, input.businessId, input.account, input.who);
-  /*
-   * Author: Ravi Shanker Vidapalapati
-   * Change (17 Dec 2026, tracker 1.70, review D17 "nothing defaults; cash leaving the drawer"):
-   * Before: an unknown method became "CASH" (drawer) or "BANK_TRANSFER" (bank), and a refund from a drawer was not
-   * checked against the cash in it. Now: the method must be given and fit the account (a drawer pays in cash, a bank
-   * by UPI, transfer, card or other); a drawer refund is checked against the cash that physically leaves it (the
-   * refund plus any change sent back by UPI) on every day from its date to today (drawerCashOutProblem).
-   */
-  const method = input.method;
-  if (cashId ? method !== "CASH" : !["UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(method)) {
-    throw new UserError(cashId ? "A refund from a cash drawer is paid in cash." : "Choose how the refund was sent: UPI, bank transfer, card or other.");
-  }
-  if (cashId) {
-    const problem = await drawerCashOutProblem(conn, { businessId: input.businessId, cashAccountId: cashId, date: input.date, amountPaise: input.amountPaise, cashNotes: input.cashNotes });
-    if (problem) throw new UserError(problem);
-  }
-
-  const [made] = await conn.execute(
-    `INSERT INTO acct_sales_refunds
-       (legal_business_id, division_id, return_id, refund_date, amount,
-        payment_method, bank_account_id, cash_account_id, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      input.businessId, input.divisionId, input.returnId, input.date,
-      money(input.amountPaise), method, bankId, cashId, input.userId,
-    ]
-  );
-  if (cashId && input.cashNotes) {
-    try {
-      await saveCashHandover(conn, {
-        businessId: input.businessId, cashAccountId: cashId, date: input.date, direction: "OUT", amountPaise: input.amountPaise,
-        json: input.cashNotes, source: "SALE_REFUND", sourceId: (made as { insertId: number }).insertId, userId: input.userId,
-      });
-    } catch (e) {
-      if (e instanceof HandoverError) throw new UserError(e.message);
-      throw e;
-    }
-  }
-}
 
 // ---------------------------------------------------------------- return
 
@@ -527,65 +435,12 @@ export async function editSalesReturnAction(formData: FormData) {
 
 export async function recordRefundAction(formData: FormData) {
   const user = await requireAccess("returns");
-  const businessId = user.legal_business_id;
   const text = (name: string) => String(formData.get(name) ?? "").trim();
-
-  const returnId = Number(text("return_id"));
-  const date = text("refund_date");
-  if (!Number.isInteger(returnId) || returnId <= 0) fail("Choose a return.");
-  if (!validDate(date)) fail("Enter a valid refund date.");
-
-  let ok = false;
-  let message = "";
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    try {
-      const amount = parsePaise(text("amount"));
-      if (amount <= 0n) throw new UserError("Enter the refund amount.");
-
-      // Locked and re-read, so a refund and an exchange bill at the same moment cannot both take the credit.
-      const credit = await lockReturnCredit(conn, businessId, returnId);
-      if (!credit || !canUseBranch(user, credit.divisionId, credit.branchId)) throw new UserError("That return was not found.");
-      const [rows] = await conn.execute<Row[]>(
-        `SELECT id, DATE_FORMAT(return_date, '%Y-%m-%d') AS return_date FROM acct_sales_returns WHERE id = ? AND legal_business_id = ?`,
-        [returnId, businessId]
-      );
-      const ret = { return_date: String(rows[0]?.return_date ?? ""), division_id: credit.divisionId };
-      if (date < String(ret.return_date)) throw new UserError("A refund cannot be dated before the return.");
-      if (date > todayInIndia()) throw new UserError("A refund cannot be dated in the future.");
-
-      const outstanding = credit.availablePaise;
-      if (amount > outstanding) {
-        throw new UserError(`Only ₹${money(outstanding)} is still owed to the customer for this return.`);
-      }
-
-      await insertRefund(conn, {
-        businessId, divisionId: Number(ret.division_id), returnId, date,
-        amountPaise: amount, method: text("method"), account: text("account"), userId: user.id, who: user, cashNotes: text("cash_notes"),
-      });
-      await conn.execute(
-        `INSERT INTO acct_audit_events
-           (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-         VALUES (?, ?, 'SALES_REFUND_RECORDED', 'SALES_RETURN', ?, ?)`,
-        [businessId, user.id, returnId, JSON.stringify({ amount: money(amount) })]
-      );
-      await conn.commit();
-      ok = true;
-      message = `Refund of ₹${money(amount)} recorded.`;
-    } catch (error) {
-      await conn.rollback();
-      message = error instanceof UserError || (error instanceof Error && /Invalid/.test(error.message))
-        ? (error as Error).message
-        : "Could not save the refund. Nothing was changed.";
-    }
-  } finally {
-    conn.release();
-  }
-
-  revalidatePath(PAGE);
-  if (!ok) fail(message);
-  redirect(`${PAGE}?saved=${encodeURIComponent(message)}`);
+  // Review D18 (17 Dec 2026): the save is recordRefundCore (refund-save.ts), tested on the database.
+  const r = await recordRefundCore(db, user, { returnId: Number(text("return_id")), date: text("refund_date"), amount: text("amount"), method: text("method"), account: text("account"), cashNotes: text("cash_notes") });
+  refreshScreens(PAGE);
+  if (!r.ok) fail(r.message);
+  redirect(`${PAGE}?saved=${encodeURIComponent(r.message)}`);
 }
 
 /**
@@ -595,100 +450,14 @@ export async function recordRefundAction(formData: FormData) {
  */
 export async function editRefundAction(formData: FormData) {
   const user = await requireAccess("returns");
-  const businessId = user.legal_business_id;
   const text = (name: string) => String(formData.get(name) ?? "").trim();
-
   const refundId = Number(text("refund_id"));
-  const date = text("refund_date");
   const here = `${PAGE}?editRefund=${Number.isInteger(refundId) ? refundId : ""}`;
-  const stop = (message: string): never => redirect(`${here}&error=${encodeURIComponent(message.slice(0, 200))}`);
-  if (!Number.isInteger(refundId) || refundId <= 0) fail("That refund was not found.");
-  if (!validDate(date)) stop("Enter a valid refund date.");
-
-  let ok = false;
-  let message = "";
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    try {
-      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
-      const amount = parsePaise(text("amount"));
-      if (amount <= 0n) throw new UserError("Enter the refund amount.");
-
-      const [rows] = await conn.execute<Row[]>(
-        `SELECT f.id, f.return_id, ROUND(f.amount * 100) AS paise, r.return_no, f.cash_account_id AS old_cash,
-                DATE_FORMAT(f.refund_date, '%Y-%m-%d') AS old_date,
-                DATE_FORMAT(r.return_date, '%Y-%m-%d') AS return_date
-           FROM acct_sales_refunds f JOIN acct_sales_returns r ON r.id = f.return_id AND r.legal_business_id = f.legal_business_id
-          WHERE f.id = ? AND f.legal_business_id = ? AND f.status = 'RECORDED' FOR UPDATE`,
-        [refundId, businessId]
-      );
-      const refund = rows[0];
-      if (!refund) throw new UserError("That refund was not found.");
-      const credit = await lockReturnCredit(conn, businessId, Number(refund.return_id));
-      if (!credit || !canUseBranch(user, credit.divisionId, credit.branchId)) throw new UserError("That refund was not found.");
-      if (date < String(refund.return_date)) throw new UserError("A refund cannot be dated before the return.");
-      if (date > todayInIndia()) throw new UserError("A refund cannot be dated in the future.");
-
-      const old = BigInt(String(refund.paise));
-      const room = credit.availablePaise + old;
-      if (amount > room) throw new UserError(`At most ₹${money(room)} can be refunded for this return.`);
-
-      const { bankId, cashId } = await refundAccount(conn, businessId, text("account"), user);
-      /*
-       * Author: Ravi Shanker Vidapalapati
-       * Change (17 Dec 2026, tracker 1.70, review D17): as for a new refund, the method must be given and fit the
-       * account (before: an unknown method became CASH or BANK_TRANSFER), and a refund paid from a drawer is checked
-       * against the cash in it. The edited refund is still in the drawer's movements, so only the extra cash is
-       * checked when it stays in the same drawer on a date not earlier than before; otherwise the whole amount.
-       */
-      const method = text("method");
-      if (cashId ? method !== "CASH" : !["UPI", "BANK_TRANSFER", "CARD", "OTHER"].includes(method)) {
-        throw new UserError(cashId ? "A refund from a cash drawer is paid in cash." : "Choose how the refund was sent: UPI, bank transfer, card or other.");
-      }
-      if (cashId) {
-        const sameDrawer = Number(refund.old_cash) === cashId && date >= String(refund.old_date);
-        const extra = sameDrawer ? amount - old : amount;
-        if (extra > 0n) {
-          const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: cashId, date, amountPaise: extra });
-          if (problem) throw new UserError(problem);
-        }
-      }
-
-      const undone = await autoReverseForEdit(conn, {
-        businessId, userId: user.id, sourceType: "SALES_REFUND", sourceId: refundId,
-        reason: `Edited: refund ${refundId} for return ${refund.return_no}`,
-      });
-      if (!undone.ok) {
-        throw new UserError(undone.reason === "period-closed" ? "That month is already closed, so this refund cannot be edited." : "Could not save the change. Nothing was changed.");
-      }
-
-      await conn.execute(
-        `UPDATE acct_sales_refunds SET refund_date = ?, amount = ?, payment_method = ?, bank_account_id = ?, cash_account_id = ?
-          WHERE id = ? AND legal_business_id = ?`,
-        [date, money(amount), method, bankId, cashId, refundId, businessId]
-      );
-      await conn.execute(
-        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-         VALUES (?, ?, 'SALES_REFUND_EDITED', 'SALES_RETURN', ?, ?)`,
-        [businessId, user.id, Number(refund.return_id), JSON.stringify({ refundId, from: money(old), to: money(amount) })]
-      );
-      await conn.commit();
-      ok = true;
-      message = `Refund changed to ₹${money(amount)}.`;
-    } catch (error) {
-      await conn.rollback();
-      message = error instanceof UserError || (error instanceof Error && /Invalid/.test(error.message))
-        ? (error as Error).message
-        : "Could not save the change. Nothing was changed.";
-    }
-  } finally {
-    conn.release();
-  }
-
-  revalidatePath(PAGE);
-  if (!ok) stop(message);
-  redirect(`${PAGE}?saved=${encodeURIComponent(message)}`);
+  // Review D18 (17 Dec 2026): the save is editRefundCore (refund-save.ts), tested on the database.
+  const r = await editRefundCore(db, user, { refundId, date: text("refund_date"), amount: text("amount"), method: text("method"), account: text("account"), cashNotes: text("cash_notes") });
+  refreshScreens(PAGE);
+  if (!r.ok) redirect(`${here}&error=${encodeURIComponent(r.message.slice(0, 300))}`);
+  redirect(`${PAGE}?saved=${encodeURIComponent(r.message)}`);
 }
 
 // ---------------------------------------------------------------- damage

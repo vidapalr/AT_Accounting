@@ -28,21 +28,21 @@ test("cash leaving the drawer = notes handed over - notes given back (UPI change
 });
 
 test("every screen that pays from a drawer with counted notes checks the cash that physically leaves it", () => {
-  for (const f of ["expense-create", "expense-payment-save", "shop-spending-core", "supplier-pay-create", "staff-advance-actions", "returns-actions"]) {
+  for (const f of ["expense-create", "expense-payment-save", "shop-spending-core", "supplier-pay-create", "staff-advance-actions", "refund-save"]) { // refunds moved to refund-save.ts (review D18)
     assert.match(read(`src/lib/${f}.ts`), /drawerCashOutProblem\(conn/, f);
   }
 });
 
 test("every money save refuses a date after today", () => {
   for (const f of ["expense-create", "expense-payment-save", "supplier-pay-create", "sale-payment-actions", "customer-credit-actions", "funding-receipt-actions",
-    "investor-payment-core", "gst-actions", "payroll-actions", "purchase-payment-actions", "advance-actions", "party-actions", "sales-actions", "pay-person-actions",
+    "investor-payment-core", "gst/payment-save", "payroll-actions", "purchase-payment-actions", "advance-actions", "party-actions", "sales-actions", "pay-person-actions",
     "owner-money-save", "cash-deposit-save"]) {
     assert.match(read(`src/lib/${f}.ts`), /paidDateProblem\(/, f);
   }
 });
 
 test("a refund's method is never filled in for the person", () => {
-  assert.doesNotMatch(read("src/lib/returns-actions.ts"), /: cashId \? "CASH" : "BANK_TRANSFER"/);
+  assert.doesNotMatch(read("src/lib/refund-save.ts"), /: cashId \? "CASH" : "BANK_TRANSFER"/);
 });
 
 test("Mark as checked asks what was found and never chooses for the owner", () => {
@@ -53,14 +53,15 @@ test("Mark as checked asks what was found and never chooses for the owner", () =
 
 // 1.70 part 2 (17 Dec 2026), Author: Ravi Shanker Vidapalapati.
 test("part 2: every remaining screen that pays cash out of a drawer checks the drawer", () => {
-  for (const f of ["gst-actions", "tax/challan-save", "investor-payment-core", "customer-credit-actions", "advance-actions", "purchase-payment-actions", "expense-quick"]) {
+  for (const f of ["gst/payment-save", "tax/challan-save", "investor-payment-core", "customer-credit-actions", "advance-actions", "purchase-payment-actions", "expense-quick"]) {
     assert.match(read(`src/lib/${f}.ts`), /drawerCashOutProblem\(conn/, f);
   }
 });
 
 test("part 2: a new expense checks its reference after an unclear error before saying anything", () => {
   const s = read("src/lib/expense-create.ts");
-  assert.match(s, /findAfterError\(db, businessId, opKey\)/);
+  // Review D18: through the one full check (expense-recovery.ts, tested on a real database: expense-recovery).
+  assert.match(s, /checkExpenseReference\(db, businessId, opKey, enteredFields\(form\)\)/);
   assert.doesNotMatch(s, /: error instanceof NoCash \? "no-cash" : "failed"/);
   const page = read("src/app/(workspace)/accounting/expenses/page.tsx");
   for (const k of ['"not-saved"', "unknown:", '"needs-check"']) assert.ok(page.includes(k), k);

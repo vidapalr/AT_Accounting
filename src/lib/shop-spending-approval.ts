@@ -53,5 +53,9 @@ export async function sendShopSpendingForApproval(user: Asker, r: ShopSpendingRe
   if (sent === "reload-form") throw new QuickExpenseError(REOPEN_FORM);
   if (sent === "no-protection") throw new QuickExpenseError("Duplicate protection is not set up (database file 135). Nothing was sent.");
   if (sent === "already-saved") throw new QuickExpenseError("This same form was already saved directly earlier, so it is not also sent for approval.");
+  // Review D18 (17 Dec 2026): a lost reply is checked by the form's reference; a repeat is compared with the request.
+  if (sent === "request-differs") throw new QuickExpenseError("This form was sent for approval before, but the saved request differs from it. Nothing was sent again; check it on the Approvals page.");
+  if (sent === "not-saved") throw new QuickExpenseError("It was not sent (checked after the error). Nothing was changed; you can send it again.");
+  if (sent === "unknown") throw new QuickExpenseError("The connection was lost while sending, and it could not yet be confirmed whether the request was saved. Do not send it again yet: open the Approvals page in a minute and look for it.");
   return sent === "sent";
 }

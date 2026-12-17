@@ -35,6 +35,23 @@ export async function findPostedRecord(
   kind: string,
   fallback: { id: number | null; no: string | null }
 ): Promise<FoundRecord | null> {
+  return findRecordByKey(conn, businessId, approvalKey(requestId), kind, fallback);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (17 Dec 2026, tracker 1.70, review D18 "use the same complete verification routine"): the same read as
+ * findPostedRecord, for any one-time reference (an approval's, a form's or an assistant draft's), so a repeated form,
+ * a lost connection, an approval and an assistant retry all compare the saved expense or supplier payment by the same
+ * rules (recordProblem: kind, company, cancelled rows, amount, details, the payment saved with it and its accounts).
+ */
+export async function findRecordByKey(
+  conn: PoolConnection,
+  businessId: number,
+  key: string,
+  kind: string,
+  fallback: { id: number | null; no: string | null }
+): Promise<FoundRecord | null> {
   let type: string | null = RECORD_TYPE[kind] ?? null;
   let id = fallback.id;
   let no = fallback.no;
@@ -43,7 +60,7 @@ export async function findPostedRecord(
   try {
     const [keys] = await conn.execute<Row[]>(
       `SELECT legal_business_id, record_type, record_id, record_no, link FROM acct_operation_keys
-        WHERE legal_business_id = ? AND op_key = ? LOCK IN SHARE MODE`, [businessId, approvalKey(requestId)]);
+        WHERE legal_business_id = ? AND op_key = ? LOCK IN SHARE MODE`, [businessId, key]);
     const k = keys[0];
     keysReadable = true;
     if (k && k.record_type !== null) {
@@ -71,7 +88,7 @@ export async function findPostedRecord(
     if (!id || id <= 0) return null;
     const [rows] = await conn.execute<Row[]>(
       `SELECT expense_no, amount, status, category, description, payee_name, DATE_FORMAT(expense_date, '%Y-%m-%d') AS d,
-              UNIX_TIMESTAMP(created_at) AS saved_at
+              UNIX_TIMESTAMP(created_at) AS saved_at, division_id, branch_id, allocation_level
          FROM acct_expenses WHERE id = ? AND legal_business_id = ? LOCK IN SHARE MODE`, [id, businessId]);
     const r = rows[0];
     if (!r) return { type, id, no, businessId, amountPaise: 0n, rows: 0, voidRows: 0 };
@@ -93,7 +110,7 @@ export async function findPostedRecord(
     if (keysReadable) try {
       const [ln] = await conn.execute<Row[]>(
         `SELECT record_id FROM acct_operation_keys WHERE legal_business_id = ? AND op_key = ? AND record_type = 'EXPENSE_PAYMENT' LOCK IN SHARE MODE`,
-        [businessId, `${approvalKey(requestId)}-${PAYMENT_PART}`]);
+        [businessId, `${key}-${PAYMENT_PART}`]);
       linkedPaymentId = ln[0] ? Number(ln[0].record_id) : null;
     } catch (e) {
       if (!isMissingTable(e)) throw e;
@@ -105,6 +122,8 @@ export async function findPostedRecord(
       description: r.description === null ? null : String(r.description),
       payee: r.payee_name === null ? null : String(r.payee_name),
       date: r.d === null ? null : String(r.d),
+      // Review D18 (17 Dec 2026): draft or confirmed, and the place the cost was booked to.
+      status: String(r.status ?? ""), divisionId: num(r.division_id), branchId: num(r.branch_id), level: r.allocation_level === null || r.allocation_level === undefined ? null : String(r.allocation_level),
       payments: pays.map((x) => ({
         id: Number(x.id), amountPaise: decimalToPaise(String(x.amount)) ?? -1n, void: String(x.status) === "VOID",
         cash: num(x.cash_account_id), bank: num(x.bank_account_id), party: num(x.funding_party_id),

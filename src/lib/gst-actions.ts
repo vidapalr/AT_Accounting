@@ -1,8 +1,5 @@
 "use server";
 
-import { drawerCashOutProblem } from "@/lib/cash-deposit";
-import { todayInIndia } from "@/lib/format";
-import { paidDateProblem } from "@/lib/money-date";
 import { audit } from "@/lib/audit";
 
 import { revalidatePath } from "next/cache";
@@ -11,12 +8,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner, requireGroupWideChange } from "@/lib/auth";
 import { GSTIN_PATTERN, GST_STATES, parseRate, validHsn } from "@/lib/gst";
-import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
-import { nextCode } from "@/lib/codes";
-import { parseRupees } from "@/lib/reports/money";
-import { loadGstConfig } from "@/lib/gst/data";
-import { gstPeriod, paymentFigures } from "@/lib/gst/period";
-import { periodRange } from "@/lib/gst/returns";
+import { isMissingColumn } from "@/lib/db-errors";
+import { recordGstPaymentCore } from "@/lib/gst/payment-save";
 
 const STATUSES = new Set(["NOT_REGISTERED", "REGULAR", "COMPOSITION"]);
 
@@ -141,7 +134,6 @@ export async function applyGarmentRuleAction() {
 }
 
 const GST_PAGE = "/accounting/gst";
-const pText = (p: bigint) => `${p < 0n ? "-" : ""}${(p < 0n ? -p : p) / 100n}.${String((p < 0n ? -p : p) % 100n).padStart(2, "0")}`;
 
 /**
  * Record the GST paid for a return period. The amounts are worked out again here from the period's
@@ -150,69 +142,13 @@ const pText = (p: bigint) => `${p < 0n ? "-" : ""}${(p < 0n ? -p : p) / 100n}.${
  */
 export async function recordGstPaymentAction(formData: FormData) {
   const user = await requireAccess("tax");
-  const businessId = user.legal_business_id;
   const ym = String(formData.get("ym") ?? "");
   const back = `${GST_PAGE}?ym=${encodeURIComponent(ym)}`;
-  const fail = (msg: string): never => redirect(`${back}&error=${encodeURIComponent(msg)}`);
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) fail("Choose the month.");
-  const paidOn = String(formData.get("paid_on") ?? "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) fail("Write the date the GST was paid.");
-  // Review D17 (17 Dec 2026), Ravi Shanker Vidapalapati: no money dated after today (money-date.ts, one rule everywhere).
-  { const dp = paidDateProblem(paidOn, todayInIndia(), "The GST payment"); if (dp) fail(dp); }
-  const account = String(formData.get("account") ?? "");
-  const bank = /^BANK:([1-9]\d*)$/.exec(account);
-  const cash = /^CASH:([1-9]\d*)$/.exec(account);
-  if (!bank && !cash) fail("Choose the account the GST was paid from.");
-  const feeText = String(formData.get("interest_fee") ?? "").trim();
-  const fee = feeText ? parseRupees(feeText) : 0n;
-  if (fee === null || fee < 0n) fail("Write interest and late fee as a number, or leave it empty.");
-
-  const cfg = await loadGstConfig(db, businessId);
-  if (cfg.scheme === "NOT_REGISTERED") fail("GST is not switched on in GST settings.");
-  const range = periodRange(cfg.scheme === "COMPOSITION" ? "QUARTER" : "MONTH", ym);
-  const p = await gstPeriod(businessId, range.from, range.to);
-  if (p.alreadyPaid) fail("GST for this period is already recorded. Remove that payment first to record it again.");
-  const f = paymentFigures(p);
-  const comp = cfg.scheme === "COMPOSITION" ? p.composition.tax.cgst + p.composition.tax.sgst : 0n;
-  const settled = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.settled;
-  const used = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.used;
-  const cashHeads = cfg.scheme === "COMPOSITION" ? 0n : f.cash.cgst + f.cash.sgst + f.cash.igst;
-  const cashTotal = cashHeads + f.rcm + comp + (fee ?? 0n);
-  if (cashTotal <= 0n && settled.cgst + settled.sgst + settled.igst === 0n) fail("There is nothing to pay for this period.");
-
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-    /*
-     * Author: Ravi Shanker Vidapalapati
-     * Change (17 Dec 2026, tracker 1.70 part 2): GST paid from a cash drawer is checked against the cash in it on every
-     * day from the date paid to today (drawerCashOutProblem, under the company lock). Before: not checked.
-     */
-    if (cash) {
-      const problem = await drawerCashOutProblem(conn, { businessId, cashAccountId: Number(cash[1]), date: paidOn, amountPaise: cashTotal });
-      if (problem) { await conn.rollback(); fail(problem); }
-    }
-    const no = await nextCode(conn, { table: "acct_gst_payments", column: "payment_no", prefix: "GSTP-", width: 4, where: "legal_business_id = ?", params: [businessId] });
-    const [ins] = await conn.execute<import("mysql2").ResultSetHeader>(
-      `INSERT INTO acct_gst_payments (legal_business_id, payment_no, scheme, period_from, period_to, paid_on, settled_cgst, settled_sgst, settled_igst,
-         itc_cgst, itc_sgst, itc_igst, rcm_cash, composition_tax, interest_fee, cash_total, paid_from, bank_account_id, cash_account_id, challan_ref, note, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [businessId, no, cfg.scheme, range.from, range.to, paidOn, pText(settled.cgst), pText(settled.sgst), pText(settled.igst),
-       pText(used.cgst), pText(used.sgst), pText(used.igst), pText(f.rcm), pText(comp), pText(fee ?? 0n), pText(cashTotal),
-       bank ? "BANK" : "CASH", bank ? Number(bank[1]) : null, cash ? Number(cash[1]) : null,
-       String(formData.get("challan_ref") ?? "").trim().slice(0, 40) || null, String(formData.get("note") ?? "").trim().slice(0, 250) || null, user.id]
-    );
-    await audit(conn, { businessId, userId: user.id, action: "GST_PAYMENT_RECORDED", subject: "GST_PAYMENT", subjectId: ins.insertId, details: { payment_no: no, period: range.label, cash_total: pText(cashTotal) } });
-    await conn.commit();
-  } catch (e) {
-    await conn.rollback();
-    if (isMissingTable(e)) fail("Run migration 090 in phpMyAdmin first.");
-    throw e;
-  } finally {
-    conn.release();
-  }
+  // Review D18 (17 Dec 2026): the save is recordGstPaymentCore (gst/payment-save.ts), tested on a real database.
+  const r = await recordGstPaymentCore(user, formData);
+  if (!r.ok) redirect(`${back}&error=${encodeURIComponent(r.message)}`);
   revalidatePath(GST_PAGE);
-  redirect(`${back}&saved=${encodeURIComponent(`GST paid for ${range.label}: ₹${pText(cashTotal)} from the account; ₹${pText(used.cgst + used.sgst + used.igst)} set off from input credit.`)}`);
+  redirect(`${back}&saved=${encodeURIComponent(r.message)}`);
 }
 
 /** Take back a GST payment entered by mistake (its journal is reversed by the ledger sync). */

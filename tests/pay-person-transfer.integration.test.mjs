@@ -481,3 +481,34 @@ test("D17 'No money went out' is refused while the payment still stands in the b
   assert.equal(x.outcome, "refused"); assert.match(x.message, /still stands in the books/);
   assert.equal((await core.readTransfer(pool, P, { id: r.transfer.id })).parts[1].status, "NEEDS_CHECK");
 });
+
+// ---------- Review D18 (17 Dec 2026), Author: Ravi Shanker Vidapalapati ----------
+test("D18 'Payment was made' repeats the full check: a payment with one of two bill rows cancelled is not confirmed", { skip: !enabled }, async () => {
+  const r = await core.runTransfer(pool, user, randomUUID(), start(), deps());
+  const t = r.transfer;
+  // The supplier part paid several bills (one row each); cancel one row only.
+  const [rows] = await pool.query("SELECT id, ROUND(amount*100) AS p FROM acct_purchase_payments WHERE legal_business_id = ? AND transfer_no = ? ORDER BY id", [P, t.transferNo]);
+  assert.equal(rows.length, 1);
+  // Model a payment of two bill rows (₹700 = ₹400 + ₹300): split the row, then cancel the ₹400 row.
+  const [cols] = await pool.query("SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_purchase_payments' AND COLUMN_NAME NOT IN ('id', 'payment_no', 'amount')");
+  const c = String(cols[0].c);
+  const total = Number(rows[0].p), part = Math.round(total * 4 / 7);
+  await pool.query(`INSERT INTO acct_purchase_payments (${c}, payment_no, amount) SELECT ${c}, CONCAT(payment_no, 'B'), ? FROM acct_purchase_payments WHERE id = ?`, [(total - part) / 100, rows[0].id]);
+  await pool.query("UPDATE acct_purchase_payments SET amount = ?, status = 'VOID' WHERE id = ?", [part / 100, rows[0].id]);
+  await pool.query("UPDATE acct_payment_transfer_parts SET status = 'NEEDS_CHECK', last_error = 'part of it cancelled' WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 1", [P, t.id]);
+  await pool.query("UPDATE acct_payment_transfers SET status = 'PARTLY_SAVED' WHERE id = ?", [t.id]);
+  const x = await core.resolvePart(pool, user, t.id, 1, "Bank shows the payment went out.", "PAID");
+  console.log("resolve:", x.message);
+  assert.equal(x.outcome, "refused");
+  assert.match(x.message, /partly cancelled: .* expected, .* still active, .* to reconcile/);
+  const after = await core.readTransfer(pool, P, { id: t.id });
+  assert.equal(after.parts[0].status, "NEEDS_CHECK"); assert.notEqual(after.status, "SAVED");
+});
+
+test("D18 an older CHECKED part is reported as 'previously checked, outcome not recorded', never as not paid", { skip: !enabled }, async () => {
+  const r = await core.runTransfer(pool, user, randomUUID(), start(), deps());
+  await pool.query("UPDATE acct_payment_transfer_parts SET status = 'CHECKED' WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 3", [P, r.transfer.id]);
+  const s = await core.finishTransfer(pool, user, r.transfer.id, deps());
+  assert.match(s.message, /Previously checked, payment outcome not recorded: profit/);
+  assert.doesNotMatch(s.message, /NOT PAID/);
+});

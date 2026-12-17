@@ -38,6 +38,10 @@ const MESSAGES: Record<string, string> = {
   "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   "sent-for-approval": "This is above your approval limit, so it was not recorded. It has been sent for approval. Follow it on the Approvals page.",
   "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
+  // Review D18 (17 Dec 2026): a repeat that differs from the request it was sent as; a lost reply while sending.
+  "request-differs": "This form was sent for approval before, but the saved request differs from it. Nothing was sent again; check it on the Approvals page.",
+  "not-saved": "It was not saved or sent (checked after the error). Nothing was changed; you can enter it again.",
+  unknown: "The connection was lost, and it could not yet be confirmed whether it was saved or sent. Do NOT enter it again yet: open the Approvals page and the payments in a minute.",
   // Review D16b (16 Dec 2026): a form with no valid one-time reference is refused.
   "already-saved": "This same form was already saved directly earlier, so it was not also sent for approval.",
   "no-protection": "Duplicate protection is not set up (database file 135). Nothing was saved or sent.",

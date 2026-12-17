@@ -8,7 +8,8 @@ import { createExpenseCore, ExpenseOutcome } from "@/lib/expense-create";
 import { loadLimits } from "@/lib/approval-requests";
 import { needsApproval } from "@/lib/approval-rules";
 import { sendForApproval } from "@/lib/approval-request-create";
-import { moneyFormKey } from "@/lib/operation-keys";
+import { formKey, moneyFormKey } from "@/lib/operation-keys";
+import { checkExpenseReference } from "@/lib/expense-recovery";
 
 const PAGE = "/accounting/expenses";
 
@@ -39,7 +40,9 @@ export async function createExpenseAction(form: FormData): Promise<void> {
       const sent = await sendForApproval(user, { kind: "EXPENSE", amountPaise: amount, summary, payload, formToken: form.get("submit_token") });
       if (sent === "not-set-up") redirect(`${PAGE}?result=approval-setup`);
       // Change (14 Dec 2026, tracker 1.59): a repeat of the same form says so (same words as Shop spending).
-      redirect(`${PAGE}?result=${sent === "already" ? "already-sent" : sent === "sent" ? "sent-for-approval" : sent}`);
+      // Review D18: an unclear send keeps the reference, so "Check previous submission" can tell what became of it.
+      const keep = sent === "unknown" ? `&ref=${encodeURIComponent(String(form.get("submit_token") ?? ""))}` : "";
+      redirect(`${PAGE}?result=${sent === "already" ? "already-sent" : sent === "sent" ? "sent-for-approval" : sent}${keep}`);
     }
   }
 
@@ -49,4 +52,25 @@ export async function createExpenseAction(form: FormData): Promise<void> {
     if (e instanceof ExpenseOutcome) redirect(e.url);
     throw e;
   }
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (17 Dec 2026, tracker 1.70, review D18 "check previous submission"): tells what became of an earlier
+ * new-expense form, by its one-time reference (kept on the screen after an unclear save), without anyone searching the
+ * expense list (it shows only the latest rows). Saved: its number; sent for approval: says so; needs checking: the
+ * difference; not saved: safe to enter again; unknown: the reference stays so it can be checked again. Reads only.
+ */
+export async function checkPreviousExpenseAction(form: FormData): Promise<void> {
+  const user = await requireAccess("expenses");
+  const token = String(form.get("ref") ?? "").trim();
+  const key = formKey(token);
+  if (!key || !token) redirect(`${PAGE}?result=reload-form`);
+  const c = await checkExpenseReference(db, user.legal_business_id, key);
+  const ref = `&ref=${encodeURIComponent(token)}`;
+  if (c.state === "saved") redirect(`${PAGE}?result=check-saved&id=${c.id}${c.no ? `&no=${encodeURIComponent(c.no)}` : ""}`);
+  if (c.state === "needs-check") redirect(`${PAGE}?result=check-differs${c.id ? `&id=${c.id}` : ""}${c.no ? `&no=${encodeURIComponent(c.no)}` : ""}&why=${encodeURIComponent(c.why.slice(0, 400))}${ref}`);
+  if (c.state === "sent-for-approval") redirect(`${PAGE}?result=already-sent`);
+  if (c.state === "not-saved") redirect(`${PAGE}?result=check-not-saved`);
+  redirect(`${PAGE}?result=check-unknown${ref}`);
 }

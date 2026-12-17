@@ -10,7 +10,7 @@ import { requireAccess } from "@/lib/auth";
 import { loadGstConfig, schemeOn } from "@/lib/gst/data";
 import { getBrand } from "@/lib/brand";
 import { getActiveDivision } from "@/lib/division-context";
-import { createExpenseAction } from "@/lib/expense-actions";
+import { checkPreviousExpenseAction, createExpenseAction } from "@/lib/expense-actions";
 import ExpenseAllocationFields
   from "@/components/accounting/ExpenseAllocationFields";
 
@@ -22,6 +22,8 @@ type Props = {
     result?: string;
     id?: string;
     why?: string;
+    no?: string;
+    ref?: string;
   }>;
 };
 
@@ -43,6 +45,8 @@ const messages: Record<string, string> = {
   "cash-notes": "Not saved: the counted notes do not add up to the amount paid. Check the notes and the change (in notes or by UPI).",
   "sent-for-approval": "This is above your approval limit, so it was not posted. It has been sent for approval. Follow it on the Approvals page.",
   "already-sent": "Already sent for approval. Nothing was sent twice. Follow it on the Approvals page.",
+  // Review D18 (17 Dec 2026): a repeat that differs from the request it was sent as; a lost reply while sending.
+  "request-differs": "This form was sent for approval before, but the saved request differs from it. Nothing was sent again; check it on the Approvals page.",
   // Review D16b (16 Dec 2026): a form with no valid one-time reference is refused.
   "already-saved": "This same form was already saved directly earlier, so it was not also sent for approval.",
   "no-protection": "Duplicate protection is not set up (database file 135). Nothing was saved or sent.",
@@ -53,8 +57,13 @@ const messages: Record<string, string> = {
   "no-cash": "Not saved: the cash drawer does not hold enough cash for this payment.",
   // Review D16e / 1.70 part 2 (17 Dec 2026): after an unclear error the reference is checked before anything is said.
   "not-saved": "It was not saved (checked after the error). Nothing was changed; you can enter it again.",
-  unknown: "The connection was lost while saving, and it could not yet be confirmed whether it was saved. Do NOT enter it again yet: look at the list below in a minute. Only if it is not there, enter it again.",
-  "needs-check": "This form was saved before, but the saved expense now differs from it. Nothing was saved again; check it in the list.",
+  // Review D18 (17 Dec 2026): never "look at the list" (it shows only the latest rows): the reference is checked instead.
+  unknown: "The connection was lost while saving, and it could not yet be confirmed whether it was saved. Do NOT enter it again yet: press \"Check previous submission\" below in a minute.",
+  "needs-check": "This form was saved before, but the saved expense differs from what was entered. Nothing was saved again.",
+  "check-saved": "Your previous submission was saved.",
+  "check-differs": "Your previous submission was saved, but it needs checking:",
+  "check-not-saved": "Your previous submission was not saved. Nothing was changed; you can enter it again.",
+  "check-unknown": "It still cannot be confirmed whether your previous submission was saved. Do NOT enter it again yet; check again in a minute.",
 };
 
 function inr(value: string | number): string {
@@ -82,7 +91,7 @@ async function ExpensesContent({ searchParams }: Props) {
   const user = await requireAccess("expenses");
   const [brand, activeDivision] = await Promise.all([getBrand(user.legal_business_id), getActiveDivision(user)]);
   const businessId = user.legal_business_id;
-  const { result, id, why } = await searchParams;
+  const { result, id, why, no, ref } = await searchParams;
 
   const [banks] = await db.execute<RowDataPacket[]>(
     `SELECT
@@ -215,11 +224,18 @@ async function ExpensesContent({ searchParams }: Props) {
 
       {result && (
         <p role="status">
-          {result === "no-cash" && why ? `Not saved: ${why}` : result === "needs-check" && why ? `${messages[result]} (${why})` : messages[result] ?? "Request processed."}
-          {result === "created" && id
-            ? ` Expense ID: ${id}`
+          {result === "no-cash" && why ? `Not saved: ${why}` : (result === "needs-check" || result === "check-differs") && why ? `${messages[result]} ${why}` : messages[result] ?? "Request processed."}
+          {(result === "created" || result === "check-saved" || result === "check-differs" || result === "needs-check") && (no || id)
+            ? ` Expense ${no ? no : `ID ${id}`}.`
             : ""}
         </p>
+      )}
+      {/* Review D18 (17 Dec 2026): what became of the earlier form is checked by its reference, not by the list. */}
+      {ref && /^[0-9a-f-]{36}$/i.test(ref) && ["unknown", "needs-check", "not-saved", "check-unknown", "check-differs"].includes(String(result)) && (
+        <form action={checkPreviousExpenseAction} style={{ marginBottom: 20 }}>
+          <input type="hidden" name="ref" value={ref} />
+          <button type="submit">Check previous submission</button>
+        </form>
       )}
 
       <section style={{

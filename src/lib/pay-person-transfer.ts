@@ -269,7 +269,9 @@ async function settle(pool: Pool, businessId: number, transferId: number): Promi
   const words = (p: PartRow) => `${p.kind === "SUPPLIER" ? "supplier bills" : p.kind === "CAPITAL" ? "capital back" : "profit"} ${rupees(p.amountPaise)}`;
   const saved = after.parts.filter((p) => p.status === "SAVED" || p.status === "CHECKED_PAID");
   const held = after.parts.filter((p) => p.status === "NEEDS_CHECK");
-  const notPaid = after.parts.filter((p) => p.status === "CHECKED_NOT_PAID" || p.status === "CHECKED");
+  const notPaid = after.parts.filter((p) => p.status === "CHECKED_NOT_PAID");
+  // Review D18: parts checked before the outcome was recorded (database file 142) say exactly that, neither paid nor not paid.
+  const oldChecked = after.parts.filter((p) => p.status === "CHECKED");
   const notSaved = after.parts.filter((p) => !["SAVED", "NEEDS_CHECK", "CANCELLED", "CHECKED", "CHECKED_PAID", "CHECKED_NOT_PAID"].includes(p.status));
   const done = after.status === "SAVED";
   return {
@@ -279,6 +281,7 @@ async function settle(pool: Pool, businessId: number, transferId: number): Promi
       : `Transfer ${after.transferNo}: saved ${saved.length ? saved.map((p) => `${words(p)} (${p.recordNo})`).join("; ") : "nothing yet"}.` +
         (held.length ? ` NEEDS CHECKING (not made again): ${held.map((p) => `${words(p)}: ${p.lastError}`).join("; ")}.` : "") +
         (notPaid.length ? ` NOT PAID (checked by the owner: no money went out): ${notPaid.map(words).join("; ")}. Close the transfer when nothing more is to be paid.` : "") +
+        (oldChecked.length ? ` Previously checked, payment outcome not recorded: ${oldChecked.map(words).join("; ")}.` : "") +
         (notSaved.length ? ` NOT saved: ${notSaved.map((p) => `${words(p)}: ${p.status === "MAKING" ? "being made by another try at this moment (look again shortly)" : p.lastError ?? "not tried"}`).join("; ")}. Fix the reason, then press "Finish this transfer": only the missing parts are made.` : ""),
   };
 }
@@ -548,6 +551,20 @@ export async function resolvePart(pool: Pool, user: User, transferId: number, pa
     if (found === "PAID" && standing !== "live") {
       await conn.rollback();
       return { outcome: "refused", message: `Payment ${p.recordNo ?? "(none)"} ${standing === "void" ? "is cancelled in the books" : "is not in the books"}, so it cannot be marked as made. Choose "No money went out", or put the payment right first.`, transfer: t };
+    }
+    /*
+     * Change (17 Dec 2026, review D18 "Mark as checked must repeat the complete payment validation"), Ravi Shanker
+     * Vidapalapati: "Payment was made" is accepted only when the payment passes the same full comparison as a saved
+     * part (verifyPart: every row, the active amount after any cancellation, supplier or agreement, our bank, their
+     * account, transfer number, date, method, reference). Before: any row still active was enough, so ₹300 left of a
+     * ₹700 payment was confirmed as ₹700 paid and the transfer became SAVED.
+     */
+    if (found === "PAID") {
+      const v = await verifyPart(conn, businessId, t, p, p.recordNo!);
+      if (!v.ok) {
+        await conn.rollback();
+        return { outcome: "refused", message: `Payment ${p.recordNo} does not match the transfer, so it cannot be marked as made: ${v.reason}. It stays under "Needs checking"; put the payment right first.`, transfer: t };
+      }
     }
     if (found === "NOT_PAID" && standing === "live") {
       await conn.rollback();

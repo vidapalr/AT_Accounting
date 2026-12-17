@@ -2,6 +2,7 @@ import TableSearch from "@/components/TableSearch";
 import { Suspense } from "react";
 import { divisionSql, scopeSql } from "@/lib/scope";
 import CashCounter from "@/components/accounting/CashCounter";
+import AccountMethodSelect from "@/components/accounting/AccountMethodSelect";
 import { changeBanks } from "@/lib/cash-handover-data";
 import Link from "next/link";
 import type { RowDataPacket } from "mysql2";
@@ -164,26 +165,11 @@ async function ReturnsContent({ searchParams }: Props) {
     [businessId, ...scopeD.params]
   );
 
-  const accountOptions = (
-    <>
-      <option value="">Choose account…</option>
-      {cashAccounts.map((c) => <option key={`c${c.id}`} value={`cash:${c.id}`}>Cash: {c.cash_name}</option>)}
-      {bankAccounts.map((b) => (
-        <option key={`b${b.id}`} value={`bank:${b.id}`}>
-          Bank: {b.account_label}{b.ownership_type === "INVESTOR" ? " (investor)" : ""}
-        </option>
-      ))}
-    </>
-  );
-  const methodOptions = (
-    <>
-      <option value="CASH">Cash</option>
-      <option value="UPI">UPI</option>
-      <option value="BANK_TRANSFER">Bank transfer</option>
-      <option value="CARD">Card</option>
-      <option value="OTHER">Other</option>
-    </>
-  );
+  // Review D18 (17 Dec 2026): the account and method are chosen together, with no method chosen in advance.
+  const accountChoices = [
+    ...cashAccounts.map((c) => ({ value: `cash:${c.id}`, label: `Cash: ${c.cash_name}` })),
+    ...bankAccounts.map((b) => ({ value: `bank:${b.id}`, label: `Bank: ${b.account_label}${b.ownership_type === "INVESTOR" ? " (investor)" : ""}` })),
+  ];
 
   return (
     <main style={{ padding: 24, maxWidth: 1100 }}>
@@ -196,16 +182,16 @@ async function ReturnsContent({ searchParams }: Props) {
         <section style={{ ...box, borderColor: "#93c5fd" }}>
           <h2>Edit refund for return {String(editingRefund.return_no)}</h2>
           <p style={{ color: "#64748b" }}>
-            The old entry in the books is reversed automatically and the new one is posted. The amount cannot be more than what is still owed to the customer for this return.
+            The old entry in the books is reversed automatically and the new one is posted, together with any change sent back by UPI on the old refund. If it is paid from a drawer, count the notes again. The amount cannot be more than what is still owed to the customer for this return.
           </p>
           <form action={editRefundAction} style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
             <input type="hidden" name="refund_id" value={String(editingRefund.id)} />
             <label>Amount<br /><input name="amount" inputMode="decimal" size={10} required defaultValue={Number(editingRefund.amount).toFixed(2)} /></label>
             <label>Date<br /><input type="date" name="refund_date" required defaultValue={String(editingRefund.d)} /></label>
-            <label>Paid from<br />
-              <select name="account" required defaultValue={editingRefund.bank_account_id ? `bank:${editingRefund.bank_account_id}` : `cash:${editingRefund.cash_account_id}`}>{accountOptions}</select>
-            </label>
-            <label>Method<br /><select name="method" defaultValue={String(editingRefund.payment_method)}>{methodOptions}</select></label>
+            {/* Review D18 (17 Dec 2026): account and method together; the refund's own method is kept; notes can be counted again. */}
+            <AccountMethodSelect accounts={accountChoices} accountName="account" methodName="method" required labels
+              account={editingRefund.bank_account_id ? `bank:${editingRefund.bank_account_id}` : `cash:${editingRefund.cash_account_id}`} method={String(editingRefund.payment_method)} />
+            <CashCounter direction="OUT" person="customer" banks={changeBankList} amountField="amount" cashWhen={{ field: "account", prefix: "cash:" }} name="cash_notes" />
             <button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 16, padding: "10px 18px" }}>Save changes to this refund</button>
             <a className="btn-link" href="/accounting/returns">Cancel</a>
           </form>
@@ -340,8 +326,7 @@ async function ReturnsContent({ searchParams }: Props) {
                   <option value="FULL">Pay the full refund now</option>
                 </select>
               </label>
-              <label>Paid from<br /><select name="refund_account" defaultValue="">{accountOptions}</select></label>
-              <label>Method<br /><select name="refund_method" defaultValue="CASH">{methodOptions}</select></label>
+              <AccountMethodSelect accounts={accountChoices} accountName="refund_account" methodName="refund_method" labels />
             </p>
             <p style={{ color: "#64748b", marginTop: 0 }}>Paying cash and need to count notes or change (for example a ₹100 note and ₹30 back by UPI)? Choose &quot;Not paid yet&quot; here, then use Pay refund in the list below.</p>
             <button type="submit">Save return only</button>{" "}
@@ -387,8 +372,7 @@ async function ReturnsContent({ searchParams }: Props) {
                         <input type="hidden" name="return_id" value={String(r.id)} />
                         <input name="amount" defaultValue={owed.toFixed(2)} size={8} inputMode="decimal" />
                         <input type="date" name="refund_date" defaultValue={today()} required />
-                        <select name="account" defaultValue="">{accountOptions}</select>
-                        <select name="method" defaultValue="CASH">{methodOptions}</select>
+                        <AccountMethodSelect accounts={accountChoices} accountName="account" methodName="method" required />
                         <button type="submit">Pay</button>
                         <CashCounter direction="OUT" person="customer" banks={changeBankList} amountField="amount" cashWhen={{ field: "account", prefix: "cash:" }} name="cash_notes" />
                       </form>
