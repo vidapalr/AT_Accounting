@@ -147,6 +147,34 @@ How this is applied (Author: Ravi Shanker Vidapalapati, 16 Dec 2026): a saved pa
 (src/lib/payment-verify.ts) before any screen says "saved"; a difference puts it under "Needs checking" and it is
 never made again automatically. Conflicting actions take the same lock and re-read the state they act on.
 
+15. Recovery and balance rules (owner's instruction, 16 Dec 2026, 20:13, review D16e)
+Before declaring any transaction or recovery feature complete, verify the following rules across every related module.
+
+* A timeout does not prove that the earlier process has stopped.
+* An earlier attempt must never complete after a newer attempt has taken ownership or the transaction has been closed.
+* Never modify an existing payment before verifying whether it matches the original instruction.
+* Missing mandatory financial details must be treated as mismatches.
+* An unknown database or storage result must remain pending until its actual outcome is established.
+* Every financial status change and its audit history must be saved together.
+* Closing a transaction must never hide an unresolved financial exception.
+* Test conflicting actions before, during and after the timeout period.
+* Test through the actual application actions, including the original form, retry form, recovery process and cancellation process.
+* Every previously reported defect must have a permanent regression test reproducing the exact failure.
+
+16. Balances, missing data and test evidence (owner's instruction, 16 Dec 2026, 20:13, review D16e)
+Whenever implementing a financial transaction, validate the balance before and after the transaction, including the impact on subsequent dated transactions.
+Never assume that a missing transaction direction, missing account, unreadable balance or failed database query represents a valid financial instruction.
+Verify every financial field that determines who paid, who received, how much, when, from which account, for which company, division and branch.
+Test a database commit that succeeds but loses its confirmation. The application must never tell the user that nothing was saved unless it has established that outcome.
+Test simultaneous operations across related screens, including deposit versus closing, withdrawal versus deposit, payment versus cancellation and backdated transactions versus existing transactions.
+Verify that every new automated test actually executes in GitHub. A green build with skipped mandatory tests is insufficient evidence of completion.
+Before implementing a tracker item, inspect the existing application and previous review history to identify functionality already completed.
+
+How 15 and 16 are applied (Author: Ravi Shanker Vidapalapati, 16 Dec 2026): money saves end through one recovery
+routine (a lost commit reply is checked on a fresh connection: saved / not saved / waiting to be confirmed); a repeat
+compares every field with typed rules (amount, id, reference, date, text; required and optional); every database test
+file runs in GitHub and the check fails when a required suite is missing or skipped as a whole.
+
 12. Most important instruction
 Think like a business owner, accountant, developer, database administrator, QA lead, auditor and end user before completing any functionality.
 

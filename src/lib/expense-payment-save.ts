@@ -6,12 +6,15 @@
  * with the payment, a read-back of the saved payment on a repeat, and a line in the change history (before: none).
  */
 import "server-only";
-import type { Pool } from "mysql2/promise";
+import type { Pool, PoolConnection } from "mysql2/promise";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
 import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
-import { claimRequiredOperation, recordOperation, ReferenceRequired } from "@/lib/operation-keys";
-import { checkSavedRecord } from "@/lib/saved-record-check";
+import { claimRequiredOperation, recordOperation, ReferenceRequired, type UsedOperation } from "@/lib/operation-keys";
+import { checkSavedRecord, field } from "@/lib/saved-record-check";
+import { findAfterError } from "@/lib/commit-recovery";
+import { drawerCashCheck, drawerCashRefusal } from "@/lib/cash-deposit";
+import { todayInIndia } from "@/lib/format";
 
 function toPaise(value: string): bigint {
   if (!/^\d{1,16}(\.\d{1,2})?$/.test(value)) throw new Error("Invalid amount");
@@ -28,8 +31,40 @@ export type ExpensePaymentInput = {
 export async function saveExpensePaymentCore(pool: Pool, user: { id: number; legal_business_id: number }, i: ExpensePaymentInput): Promise<{ result: string; why?: string }> {
   const businessId = user.legal_business_id;
   const { expenseId, source, method, date, amount, accountKind, accountId, partyId, reference } = i;
+  /*
+   * Change (16 Dec 2026, review D16e), Ravi Shanker Vidapalapati: (1) the source and the method must fit together
+   * (a bank source cannot be paid in cash; a drawer or investor cash only in cash). Before: a business bank source
+   * with the method "cash" was accepted. (2) A repeat compares every field that decides the money: expense, date,
+   * method, source, amount, bank, drawer, the investor it came from, the owner account, the payment reference and the
+   * record type. Before: the investor, owner account, reference and record type were not compared.
+   */
+  const BANK_METHODS = ["UPI", "BANK_TRANSFER", "CARD", "CHEQUE", "OTHER"];
+  const pairOk = source === "BUSINESS_BANK" || source === "INVESTOR_BANK" ? BANK_METHODS.includes(method) && accountKind === "BANK"
+    : source === "BUSINESS_CASH" ? method === "CASH" && accountKind === "CASH"
+    : source === "INVESTOR_CASH" ? method === "CASH" && partyId > 0
+    : source === "OWNER_PERSONAL" ? ["CASH", ...BANK_METHODS].includes(method)
+    : false;
+  if (!pairOk) return { result: "invalid-method" };
+  if (!(amount > 0n) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { result: "invalid" };
+  const compareSaved = async (q: PoolConnection, used: UsedOperation) => {
+    let party: number | null = source === "INVESTOR_CASH" ? partyId : null;
+    if (source === "INVESTOR_BANK") {
+      const [b] = await q.execute<RowDataPacket[]>(`SELECT funding_party_id FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ?`, [businessId, accountId]);
+      party = b[0]?.funding_party_id == null ? null : Number(b[0].funding_party_id);
+    }
+    const bank = source === "BUSINESS_BANK" || source === "INVESTOR_BANK";
+    return checkSavedRecord(q, "acct_expense_payments", businessId, used.recordId, {
+      expense_id: field.id(expenseId), payment_date: field.date(date), payment_method: field.text(method), payment_source: field.text(source),
+      amount: field.money(amount), bank_account_id: field.id(bank ? accountId : null, bank), cash_account_id: field.id(source === "BUSINESS_CASH" ? accountId : null, source === "BUSINESS_CASH"),
+      funding_party_id: field.id(party, source.startsWith("INVESTOR")), owner_account_id: field.id(source === "OWNER_PERSONAL" ? i.ownerAccountId : null, false),
+      payment_reference: field.ref(reference || null),
+    }, { label: "Expense payment", type: "EXPENSE_PAYMENT", usedType: used.recordType, cancelled: { column: "status", values: ["VOID"] },
+      words: { expense_id: "expense", payment_date: "date", payment_method: "how", payment_source: "paid from", bank_account_id: "bank", cash_account_id: "cash drawer", funding_party_id: "investor", owner_account_id: "owner account", payment_reference: "reference" } });
+  };
   const conn = await pool.getConnection();
   let result = "failed";
+  let refusal: string | null = null;
+  let unclear = false;
 
   try {
     await conn.beginTransaction();
@@ -48,10 +83,7 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
      */
     const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
     if (used) {
-      const v = await checkSavedRecord(conn, "acct_expense_payments", businessId, used.recordId, {
-        expense_id: expenseId, payment_date: date, payment_method: method, payment_source: source, amount: money(amount),
-        bank_account_id: accountKind === "BANK" ? accountId : null, cash_account_id: accountKind === "CASH" ? accountId : null,
-      }, { label: "Expense payment", cancelled: { column: "status", values: ["VOID"] }, words: { expense_id: "expense", payment_date: "date", payment_method: "how", payment_source: "paid from", bank_account_id: "bank", cash_account_id: "cash drawer" } });
+      const v = await compareSaved(conn, used);
       await conn.rollback();
       return v.ok ? { result: "already" } : { result: "needs-check", why: v.reason };
     }
@@ -187,6 +219,16 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
           if (oa.length !== 1) result = "invalid-account";
         }
 
+        /*
+         * Change (16 Dec 2026, review D16e "cash availability"), Ravi Shanker Vidapalapati: a cash payment is checked
+         * against the drawer's cash on every day from its date to today (drawerCashCheck), under the company lock.
+         * Before: not checked, so the drawer could go below zero and a deposit at the same time did not see it.
+         */
+        if (result === "failed" && cashId) {
+          const [dn] = await conn.execute<RowDataPacket[]>(`SELECT cash_name FROM acct_cash_accounts WHERE id = ?`, [cashId]);
+          refusal = drawerCashRefusal(await drawerCashCheck(conn, businessId, cashId, date, todayInIndia()), amount, String(dn[0]?.cash_name ?? "The drawer"), money);
+          if (refusal) result = "no-cash";
+        }
         if (result === "failed") {
           const [insertedPayment] = await conn.execute<ResultSetHeader>(
             `INSERT INTO acct_expense_payments (
@@ -253,13 +295,36 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
     await conn.rollback().catch(() => {});
     if (error instanceof ReferenceRequired) {
       result = error.why === "missing" ? "reopen" : "no-reference-table";
+    } else if (error instanceof HandoverError) {
+      result = "cash-notes";
     } else {
-      console.error("Expense payment failed:", error);
-      result = error instanceof HandoverError ? "cash-notes" : "failed";
+      console.error("Expense payment stopped:", error);
+      unclear = true;
     }
   } finally {
     conn.release();
   }
+  /*
+   * Change (16 Dec 2026, review D16e "lost save confirmation"), Ravi Shanker Vidapalapati: after an error that does
+   * not say whether the payment was saved, the form's reference is looked up on a fresh connection (findAfterError):
+   * found and the same -> "recorded"; found but different -> "needs-check"; not found (after any save still running
+   * has ended) -> "not-saved"; still unclear -> "unknown". Before: "failed" whatever had happened.
+   */
+  if (unclear) {
+    const f = await findAfterError(pool, businessId, i.opKey);
+    if (f.state === "not-saved") return { result: "not-saved" };
+    if (f.state === "unknown") return { result: "unknown" };
+    const c = await pool.getConnection().catch(() => null);
+    if (!c) return { result: "unknown" };
+    try {
+      const v = await compareSaved(c, f.used);
+      return v.ok ? { result: "recorded" } : { result: "needs-check", why: v.reason };
+    } catch {
+      return { result: "unknown" };
+    } finally {
+      c.release();
+    }
+  }
 
-  return { result };
+  return refusal ? { result, why: refusal } : { result };
 }

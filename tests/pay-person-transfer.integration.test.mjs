@@ -27,10 +27,10 @@ function deps(hook) {
   return {
     hook,
     // Review D16d (16 Dec 2026): the REAL supplier payment routine (before: a stand-in that claimed the reference).
-    supplier: (u, p, t, opKey) => core.realParts.supplier(u, p, t, opKey),
-    async investor(u, p, t, opKey) {
+    supplier: (u, p, t, opKey, guard) => core.realParts.supplier(u, p, t, opKey, guard),
+    async investor(u, p, t, opKey, guard) {
       const r = await createInvestorPaymentCore(u, { agreementId: p.agreementId, kind: p.kind === "CAPITAL" ? "PRINCIPAL_REPAID" : "RETURN_PAID", treatment: p.treatment ?? "PROFIT_SHARE",
-        date: t.date, amount: p.amountPaise, method: t.method, account: `BANK:${t.bankId}`, reference: t.reference, remarks: t.transferNo, paidToBankAccountId: t.paidTo, transferNo: t.transferNo, opKey });
+        date: t.date, amount: p.amountPaise, method: t.method, account: `BANK:${t.bankId}`, reference: t.reference, remarks: t.transferNo, paidToBankAccountId: t.paidTo, transferNo: t.transferNo, opKey, guard });
       return r.no ? { ok: true, no: r.no, type: "FUNDING_TRANSACTION" } : { ok: false, reason: r.outcome };
     },
   };
@@ -297,4 +297,113 @@ test("D16d standalone investor payment: the screen form's reference is required;
   const { readFileSync } = await import("node:fs");
   assert.match(readFileSync(new URL("../src/lib/investor-payment-actions.ts", import.meta.url), "utf8"), /opKey: moneyFormKey\(form\)/);
   assert.match(readFileSync(new URL("../src/app/(workspace)/funding/transactions/page.tsx", import.meta.url), "utf8"), /name="submit_token" value=\{randomUUID\(\)\}/);
+});
+
+// ---------- Review D16e (16 Dec 2026), Author: Ravi Shanker Vidapalapati ----------
+/** A gate a paused try waits at, opened by the test. */
+function gate() { let open; const p = new Promise((r) => { open = r; }); return { wait: () => p, open: () => open() }; }
+/** Starts a transfer whose first Finish pauses at part 1 after claiming it; returns the running try and the transfer. */
+async function pausedAtPart1(extraHook) {
+  const g = gate(); const reached = gate();
+  const token = randomUUID();
+  const running = core.runTransfer(pool, user, token, start(), deps(async (step, n) => {
+    if (step === "before-part" && n === 1) { reached.open(); await g.wait(); }
+    await extraHook?.(step, n);
+  }));
+  await reached.wait();
+  const t = await core.readTransfer(pool, P, { opKey: ops.formKey(token) });
+  return { g, running, t };
+}
+const batchesFor = (transferNo) => count("SELECT COUNT(DISTINCT batch_no) AS n FROM acct_purchase_payments WHERE legal_business_id = ? AND transfer_no = ?", [P, transferNo]);
+
+for (const [label, seconds, closes] of [["4 minutes 59 seconds", 299, false], ["exactly 5 minutes", 300, true], ["6 minutes", 360, true]]) {
+  test(`D16e Finish against Close after ${label}: a stopped try never saves after Close took the part`, { skip: !enabled }, async () => {
+    const { g, running, t } = await pausedAtPart1();
+    await pool.query("UPDATE acct_payment_transfer_parts SET making_since = NOW() - INTERVAL ? SECOND WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 1", [seconds, P, t.id]);
+    const c = await core.closeTransfer(pool, user, t.id, "test");
+    g.open();
+    const r = await running;
+    const after = await core.readTransfer(pool, P, { id: t.id });
+    if (!closes) {
+      assert.equal(c.outcome, "refused"); assert.match(c.message, /being made right now/);
+      assert.equal(r.outcome, "done"); assert.equal(await batchesFor(t.transferNo), 1);
+    } else {
+      assert.equal(c.outcome, "done", c.message);
+      assert.equal(after.status, "CLOSED");
+      assert.equal(after.parts[0].status, "CANCELLED");
+      assert.equal(await batchesFor(t.transferNo), 0, "the earlier try's supplier payment was refused inside its own transaction");
+      assert.equal(await count("SELECT COUNT(*) AS n FROM acct_funding_transactions WHERE legal_business_id = ? AND transfer_no = ?", [P, t.transferNo]), 0);
+    }
+  });
+}
+
+test("D16e two Finishes: the older one resumes last and saves nothing; one payment, one history line per part", { skip: !enabled }, async () => {
+  const { g, running, t } = await pausedAtPart1();
+  const newer = await core.finishTransfer(pool, user, t.id, deps());
+  assert.equal(newer.outcome, "done");
+  g.open();
+  await running;
+  assert.equal(await batchesFor(t.transferNo), 1);
+  const [h] = await pool.query("SELECT action FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'PAYMENT_TRANSFER' AND subject_id = ? AND action LIKE 'PAYMENT_TRANSFER_PART%'", [P, t.id]);
+  assert.equal(h.length, 3, "one SAVED line per part");
+});
+
+test("D16e a newer try fails before the older one resumes: the older one is refused; the next Finish makes it once", { skip: !enabled }, async () => {
+  const { g, running, t } = await pausedAtPart1();
+  const down = { supplier: async () => ({ ok: false, reason: "bank down" }), investor: async () => ({ ok: false, reason: "bank down" }) };
+  const newer = await core.finishTransfer(pool, user, t.id, down);
+  assert.equal(newer.transfer.parts[0].status, "FAILED");
+  g.open();
+  await running;
+  const mid = await core.readTransfer(pool, P, { id: t.id });
+  assert.equal(mid.parts[0].status, "FAILED", "the older try did not overwrite the newer result");
+  assert.equal(await batchesFor(t.transferNo), 0, "the older try's payment was refused");
+  assert.equal((await core.finishTransfer(pool, user, t.id, deps())).outcome, "done");
+  assert.equal(await batchesFor(t.transferNo), 1);
+});
+
+test("D16e the history line fails: the part's status is not changed either; the next Finish settles it once", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  await assert.rejects(core.runTransfer(pool, user, token, start(), deps((step, n) => { if (step === "before-part-history" && n === 1) throw new Error("history table locked"); })));
+  const t = await core.readTransfer(pool, P, { opKey: ops.formKey(token) });
+  assert.equal(t.parts[0].status, "MAKING", "no SAVED without its history line");
+  assert.equal(await batchesFor(t.transferNo), 1, "the payment itself was made");
+  assert.equal((await core.finishTransfer(pool, user, t.id, deps())).outcome, "done");
+  assert.equal(await batchesFor(t.transferNo), 1, "not made twice");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'PAYMENT_TRANSFER_PART_SAVED'", [P, t.id]), 3);
+});
+
+test("D16e a found supplier payment missing their account is held and NOT corrected before the comparison", { skip: !enabled }, async () => {
+  const token = randomUUID();
+  await assert.rejects(core.runTransfer(pool, user, token, start(), deps((step, n) => { if (step === "after-part-made" && n === 1) throw new Error("connection lost"); })));
+  const t = await core.readTransfer(pool, P, { opKey: ops.formKey(token) });
+  await pool.query("UPDATE acct_purchase_payments SET paid_to_bank_account_id = NULL WHERE legal_business_id = ? AND transfer_no = ?", [P, t.transferNo]);
+  const r = await core.finishTransfer(pool, user, t.id, deps());
+  assert.equal(r.transfer.parts[0].status, "NEEDS_CHECK"); assert.match(r.transfer.parts[0].lastError, /their account is missing/);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM acct_purchase_payments WHERE legal_business_id = ? AND transfer_no = ? AND paid_to_bank_account_id IS NULL", [P, t.transferNo]) > 0, true, "left as it was found");
+  // Investor payments: the date is compared too.
+  const { verifyFundingPayment } = await import("../src/lib/payment-verify.ts");
+  const no = r.transfer.parts[1].recordNo;
+  await pool.query("UPDATE acct_funding_transactions SET transaction_date = '2026-12-09' WHERE legal_business_id = ? AND transaction_no = ?", [P, no]);
+  const v = await verifyFundingPayment(pool, P, no, { agreementId: AG1, kind: "PRINCIPAL_REPAID", amountPaise: 50_000n, bankId: BANK, paidTo: THEIRS, transferNo: t.transferNo, date: "2026-12-10", method: "BANK_TRANSFER", reference: t.head.reference, treatment: null });
+  assert.equal(v.ok, false); assert.match(v.reason, /another date/);
+});
+
+test("D16e a transfer with a part needing checking cannot be closed; the owner marks it checked with a reason, kept in the history", { skip: !enabled }, async () => {
+  const r = await core.runTransfer(pool, user, randomUUID(), start(), deps());
+  const id = r.transfer.id;
+  // Part 3 found to differ (state as left by a mismatching payment).
+  await pool.query("UPDATE acct_payment_transfer_parts SET status = 'NEEDS_CHECK', last_error = 'amount differs' WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 3", [P, id]);
+  await pool.query("UPDATE acct_payment_transfers SET status = 'PARTLY_SAVED' WHERE id = ?", [id]);
+  const c = await core.closeTransfer(pool, user, id, "close it");
+  assert.equal(c.outcome, "refused"); assert.match(c.message, /needs checking/);
+  assert.equal((await core.partsNeedingCheck(pool, P)).some((w) => w.transferId === id && w.partNo === 3), true, "listed");
+  assert.equal((await core.resolvePart(pool, user, id, 3, "ok")).outcome, "refused", "a reason is required");
+  const done = await core.resolvePart(pool, user, id, 3, "Bank statement shows 200.00; draft corrected on its screen.");
+  assert.equal(done.transfer.parts[2].status, "CHECKED");
+  assert.equal(done.transfer.status, "SAVED");
+  assert.equal((await core.partsNeedingCheck(pool, P)).some((w) => w.transferId === id), false);
+  const [h] = await pool.query("SELECT details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'PAYMENT_TRANSFER_PART_CHECKED'", [P, id]);
+  assert.equal(h.length, 1); assert.match(JSON.stringify(h[0].details_json), /Bank statement shows/);
+  assert.equal((await core.resolvePart(pool, user, id, 3, "again, should be refused")).outcome, "refused", "only once");
 });

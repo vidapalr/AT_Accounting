@@ -426,8 +426,16 @@ export function checkBooks(input: IntegrityInput): IntegrityReport {
  * Health screen sends the stamp of what the owner saw; the server works it out again and changes nothing if it
  * differs, so a finding that appeared (or changed) after the screen was opened is never put right unseen.
  */
-export function findingsStamp(findings: Finding[]): string {
-  const text = findings.filter((f) => f.fix).map((f) => JSON.stringify([f.ref, f.fix, f.journalId ?? null, f.journalIds ?? null, f.liveIds ?? null, f.recordSig ?? null, f.sourceType ?? null, f.sourceId ?? null])).sort().join("\n");
+/*
+ * Change (16 Dec 2026, tracker 1.70, review D16e "Put right confirmation still has some gaps"), Ravi Shanker
+ * Vidapalapati: the stamp also covers the check it belongs to, each finding's date, its amount and its words (which
+ * name the record and its figures), and the exact number of findings the button acts on. Before: only the reference,
+ * the fix and the entry and record identities, so the same records with a different amount, date or draft detail
+ * gave the same stamp, and a stamp from one check could be sent for another with the same records.
+ */
+export function findingsStamp(findings: Finding[], checkKey = ""): string {
+  const text = checkKey + "\n" + findings.filter((f) => f.fix).map((f) => JSON.stringify([f.ref, f.fix, f.journalId ?? null, f.journalIds ?? null, f.liveIds ?? null, f.recordSig ?? null, f.sourceType ?? null, f.sourceId ?? null,
+    f.date ?? null, f.amountPaise === undefined ? null : String(f.amountPaise), f.text])).sort().join("\n");
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);

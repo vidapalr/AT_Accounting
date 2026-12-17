@@ -206,7 +206,8 @@ test("D16b: receipt upload fails, then is added later on the same payment: one p
   // Storage fails (simulated): refused with a way forward; the payment stays.
   const failed = await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: PNG, replace: false }, async () => { throw new Error("disk full"); });
   assert.equal(failed.outcome, "refused");
-  assert.match(failed.message, /Upload receipt/);
+  // Review D16e (16 Dec 2026): a save that stopped with an error is "not known", so the file and its row are kept.
+  assert.match(failed.message, /could not be confirmed just now\. Nothing was deleted/);
   // The same form sent again: the payment is "already" saved, and the receipt step now runs for it.
   const again = await core.saveChallanCore(pool, user, base({ submitToken: token, amount: 88_800n, paidOn: "2026-12-06" }));
   assert.deepEqual(again, { outcome: "already", id: p.id });
@@ -226,7 +227,7 @@ test("D16b: receipt upload fails, then is added later on the same payment: one p
   assert.equal(await count("SELECT COUNT(*) AS n FROM acct_tax_documents WHERE legal_business_id = ? AND challan_id = ? AND status = 'REMOVED'", [T, p.id]), 1, "the replaced one kept");
   const [hist] = await pool.query("SELECT action FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'TAX_CHALLAN' AND subject_id = ? ORDER BY id", [T, p.id]);
   // Review D16c: each upload is noted when it starts; a refusal (already has one) adds nothing.
-  assert.deepEqual(hist.map((h) => h.action), ["TAX_CHALLAN_ADDED", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_UPLOAD_FAILED", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_UPLOADED", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_REPLACED"], "upload history");
+  assert.deepEqual(hist.map((h) => h.action), ["TAX_CHALLAN_ADDED", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_UPLOAD_UNCERTAIN", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_UPLOADED", "TAX_RECEIPT_UPLOAD_STARTED", "TAX_RECEIPT_REPLACED"], "upload history");
   // A wrong file, or a removed payment: refused, nothing added.
   assert.match((await core.attachReceiptCore(pool, user, { challanId: p.id, bytes: Buffer.from("hello"), replace: true }, async () => "x")).message, /PDF, JPG or PNG/);
   await core.cancelChallanCore(pool, user, p.id, 2026);
@@ -407,4 +408,42 @@ test("D16d: an empty file sent from the screen is in the history (the screen act
   const id = await newPayment(90_900n);
   await core.attachReceiptCore(pool, user, { challanId: id, bytes: Buffer.alloc(0), replace: false }, memStore());
   assert.equal(await count("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = 'TAX_RECEIPT_UPLOAD_REFUSED'", [T, id]), 1);
+});
+
+// Review D16e (16 Dec 2026), Author: Ravi Shanker Vidapalapati: the reported sequence (stored, check "unknown", the
+// row already changed) and every other storage answer at step B, with what may and may not be removed.
+test("D16e: an uncertain stored file is never removed; only a certainly cut-off file of a row marked FAILED is", { skip: !enabled }, async () => {
+  // 1. Stored, then storage cannot be read: kept, row still UPLOADING.
+  let id = await newPayment(30_100n);
+  let st = memStore();
+  st.check = async () => "unknown";
+  let r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st);
+  assert.equal(r.outcome, "refused"); assert.match(r.message, /Nothing was deleted/);
+  assert.deepEqual(st.removed, []); assert.equal(st.files.size, 1);
+  assert.deepEqual((await docRows(id)).map((x) => x.status), ["UPLOADING"]);
+  // 2. The reported case: check "unknown" AND the row was already finished by another attempt: still not removed.
+  id = await newPayment(30_200n);
+  st = memStore();
+  st.check = async (key) => { await pool.query("UPDATE acct_tax_documents SET status = 'ACTIVE' WHERE legal_business_id = ? AND storage_key = ?", [T, key]); return "unknown"; };
+  r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st);
+  assert.deepEqual(st.removed, [], "the active receipt's file is kept");
+  // 3. Cut off: FAILED, then removed.
+  id = await newPayment(30_300n);
+  st = memStore();
+  st.save = async (b, m, key) => { st.files.set(key, b.subarray(0, 10)); return key; };
+  r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st);
+  assert.equal(r.outcome, "refused"); assert.equal(st.removed.length, 1);
+  assert.deepEqual((await docRows(id)).map((x) => x.status), ["FAILED"]);
+  // 4. Cut off, but another attempt already changed the row (0 rows marked): nothing removed.
+  id = await newPayment(30_400n);
+  st = memStore();
+  st.save = async (b, m, key) => { st.files.set(key, b.subarray(0, 10)); await pool.query("UPDATE acct_tax_documents SET status = 'ACTIVE' WHERE legal_business_id = ? AND storage_key = ?", [T, key]); return key; };
+  r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st);
+  assert.deepEqual(st.removed, [], "row not marked by this attempt: kept");
+  // 5. Certainly missing: FAILED, nothing to remove.
+  id = await newPayment(30_500n);
+  st = memStore();
+  st.save = async (b, m, key) => key;
+  r = await core.attachReceiptCore(pool, user, { challanId: id, bytes: PNG, replace: false }, st);
+  assert.deepEqual((await docRows(id)).map((x) => x.status), ["FAILED"]); assert.deepEqual(st.removed, []);
 });

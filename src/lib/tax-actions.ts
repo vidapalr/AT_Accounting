@@ -121,7 +121,13 @@ export async function addChallanAction(form: FormData): Promise<void> {
   const file = form.get("receipt");
   let receiptNote = "";
   const savedId = saved.outcome === "refused" ? null : saved.id;
-  if (file instanceof File && file.size > 0 && savedId) {
+  /*
+   * Change (16 Dec 2026, tracker 1.70, review D16e), Ravi Shanker Vidapalapati: a file that was CHOSEN goes through
+   * attachReceiptCore even when it is empty, so the refusal is in the history and on the screen. Before: an empty
+   * file was skipped here and nothing was said. A form sent with no file chosen (no name) still adds no receipt.
+   */
+  const chosen = file instanceof File && (file.size > 0 || file.name !== "");
+  if (chosen && savedId) {
     const r = await attachReceiptCore(db, user, { challanId: savedId, bytes: Buffer.from(await file.arrayBuffer()), replace: false })
       .catch((e) => { console.error("Tax receipt could not be added:", e); return { outcome: "refused" as const, message: "The receipt could not be stored; use \"Upload receipt\" on the payment's row." }; });
     if (r.outcome === "added") receiptNote = " The receipt is added.";

@@ -7,7 +7,8 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { splitParts, type TransferLine } from "@/lib/pay-person";
-import { closeTransfer, finishTransfer, realParts, runTransfer, type TransferOutcome } from "@/lib/pay-person-transfer";
+import { closeTransfer, finishTransfer, realParts, resolvePart, runTransfer, type TransferOutcome } from "@/lib/pay-person-transfer";
+import { refreshPages } from "@/lib/refresh-pages";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
@@ -84,6 +85,23 @@ export async function closeTransferAction(form: FormData): Promise<void> {
   const r = await closeTransfer(db, user, transferId, read(form, "reason") || "closed by the owner");
   revalidatePath("/accounting/pay-person");
   redirect(`/accounting/pay-person?party=${partyId}&${r.outcome === "done" ? "saved" : "error"}=${encodeURIComponent(r.message)}`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (16 Dec 2026, tracker 1.70, review D16e): "Mark as checked" for a part under "Needs checking" (owner only,
+ * a written reason required). See resolvePart.
+ */
+export async function resolvePartAction(form: FormData): Promise<void> {
+  const user = await requireGroupOwner();
+  const transferId = Number(read(form, "transfer_id"));
+  const partNo = Number(read(form, "part_no"));
+  const partyId = Number(read(form, "party_id"));
+  const r = Number.isSafeInteger(transferId) && transferId > 0 && Number.isSafeInteger(partNo) && partNo > 0
+    ? await resolvePart(db, user, transferId, partNo, read(form, "note"))
+    : { outcome: "refused" as const, message: "That part was not found." };
+  refreshPages("/accounting/pay-person", "/accounting/money-by-place");
+  redirect(`/accounting/pay-person?party=${partyId}&${r.outcome === "refused" ? "error" : "saved"}=${encodeURIComponent(r.outcome === "refused" ? r.message : `Part ${partNo} marked as checked. ${r.message}`)}`);
 }
 
 function done(partyId: number, r: TransferOutcome): never {

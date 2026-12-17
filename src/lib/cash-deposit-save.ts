@@ -16,10 +16,12 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { audit } from "@/lib/audit";
 import { nextCode } from "@/lib/codes";
 import { paiseText } from "@/lib/cash-math";
-import { cashInDrawer } from "@/lib/cash-deposit";
+import { drawerCashCheck, drawerCashRefusal } from "@/lib/cash-deposit";
+import { todayInIndia } from "@/lib/format";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
-import { claimRequiredOperation, recordOperation, ReferenceRequired, REOPEN_FORM } from "@/lib/operation-keys";
-import { checkSavedRecord } from "@/lib/saved-record-check";
+import { claimRequiredOperation, recordOperation, ReferenceRequired, REOPEN_FORM, type UsedOperation } from "@/lib/operation-keys";
+import { checkSavedRecord, field } from "@/lib/saved-record-check";
+import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 class Stop extends Error {}
@@ -28,19 +30,43 @@ export type CashDepositInput = { accountId: number; bankId: number; date: string
 export type CashDepositResult =
   | { outcome: "saved"; no: string; id: number; drawer: string; bank: string }
   | { outcome: "already"; no: string } | { outcome: "needs-check"; no: string; reason: string }
-  | { outcome: "refused"; message: string };
+  | { outcome: "refused"; message: string } | { outcome: "unknown"; message: string };
 
 export async function saveCashDepositCore(pool: Pool, user: { id: number; legal_business_id: number }, i: CashDepositInput): Promise<CashDepositResult> {
   const businessId = user.legal_business_id;
+  /*
+   * Change (16 Dec 2026, review D16e), Ravi Shanker Vidapalapati: a repeat compares drawer, bank, date, amount, the
+   * bank's reference and the record type; any difference or a cancelled deposit is "needs checking".
+   * Before: the reference and record type were not compared.
+   */
+  const compareSaved = (q: PoolConnection, used: UsedOperation) => checkSavedRecord(q, "acct_cash_deposits", businessId, used.recordId, {
+    cash_account_id: field.id(i.accountId), bank_account_id: field.id(i.bankId), deposit_date: field.date(i.date), amount: field.money(i.amount),
+    reference: field.ref(i.reference.slice(0, 120) || null),
+  }, { label: `Deposit ${used.recordNo ?? ""}`.trim(), type: "CASH_DEPOSIT", usedType: used.recordType, cancelled: { column: "status", values: ["CANCELLED"] },
+    words: { cash_account_id: "cash drawer", bank_account_id: "bank", deposit_date: "date" } });
+  const afterError = async (): Promise<CashDepositResult> => {
+    const f = await findAfterError(pool, businessId, i.opKey);
+    if (f.state === "not-saved") return { outcome: "refused", message: NOT_SAVED_AFTER_ERROR };
+    if (f.state === "unknown") return { outcome: "unknown", message: WAITING_TO_CONFIRM };
+    let c: PoolConnection | null = null;
+    try {
+      c = await pool.getConnection();
+      const v = await compareSaved(c, f.used);
+      return v.ok ? { outcome: "already", no: f.used.recordNo ?? "" } : { outcome: "needs-check", no: f.used.recordNo ?? "", reason: v.reason };
+    } catch {
+      return { outcome: "unknown", message: WAITING_TO_CONFIRM };
+    } finally {
+      c?.release();
+    }
+  };
+  if (!(i.amount > 0n) || !(i.accountId > 0) || !(i.bankId > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(i.date)) return { outcome: "refused", message: "Choose the drawer, the bank, the day and the amount." };
   const conn: PoolConnection = await pool.getConnection();
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
     const used = await claimRequiredOperation(conn, businessId, i.opKey, user.id);
     if (used) {
-      const v = await checkSavedRecord(conn, "acct_cash_deposits", businessId, used.recordId,
-        { cash_account_id: i.accountId, bank_account_id: i.bankId, deposit_date: i.date, amount: paiseText(i.amount) },
-        { label: `Deposit ${used.recordNo ?? ""}`.trim(), cancelled: { column: "status", values: ["CANCELLED"] }, words: { cash_account_id: "cash drawer", bank_account_id: "bank", deposit_date: "date" } });
+      const v = await compareSaved(conn, used);
       await conn.rollback();
       return v.ok ? { outcome: "already", no: used.recordNo ?? "" } : { outcome: "needs-check", no: used.recordNo ?? "", reason: v.reason };
     }
@@ -56,10 +82,13 @@ export async function saveCashDepositCore(pool: Pool, user: { id: number; legal_
       [businessId, i.accountId, i.date]
     );
     if (closed.length) throw new Stop(`${drawer[0].cash_name} is already closed for ${i.date} or later. Use a later day, or enter it as "Cash taken away" when changing that closing.`);
-    const have = await cashInDrawer(conn, businessId, i.accountId, i.date);
-    if (have !== null && i.amount > have) {
-      throw new Stop(`${drawer[0].cash_name} should hold only ₹${paiseText(have > 0n ? have : 0n)} on ${i.date}. Enter the sales or cash received first, or check the amount.`);
-    }
+    /*
+     * Change (16 Dec 2026, review D16e), Ravi Shanker Vidapalapati: the cash check covers every day from the deposit
+     * date to today and refuses a drawer never counted (drawerCashCheck). Before: only the deposit's own day, and a
+     * drawer never counted was not checked.
+     */
+    const refusal = drawerCashRefusal(await drawerCashCheck(conn, businessId, i.accountId, i.date, todayInIndia()), i.amount, String(drawer[0].cash_name), paiseText);
+    if (refusal) throw new Stop(refusal);
     const no = await nextCode(conn, { table: "acct_cash_deposits", column: "deposit_no", prefix: "DEP-", width: 4, where: "legal_business_id = ?", params: [businessId] });
     const [res] = await conn.execute(
       `INSERT INTO acct_cash_deposits (legal_business_id, deposit_no, cash_account_id, bank_account_id, deposit_date, amount, reference, note, created_by)
@@ -80,7 +109,13 @@ export async function saveCashDepositCore(pool: Pool, user: { id: number; legal_
     if (e instanceof Stop) return { outcome: "refused", message: e.message };
     if (e instanceof ReferenceRequired) return { outcome: "refused", message: e.why === "missing" ? REOPEN_FORM : "Duplicate protection is not set up (database file 135). Nothing was saved." };
     if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return { outcome: "refused", message: "Run database file 131_cash_deposits.sql in phpMyAdmin first." };
-    throw e;
+    /*
+     * Change (16 Dec 2026, review D16e "lost save confirmation"), Ravi Shanker Vidapalapati: any other error is checked
+     * on a fresh connection by the form's reference before anything is said. Before: the error went up to an error page
+     * even when the deposit had been saved.
+     */
+    console.error("Cash deposit save stopped:", e);
+    return afterError();
   } finally {
     conn.release();
   }
@@ -126,8 +161,19 @@ export async function cancelCashDepositCore(pool: Pool, user: { id: number; lega
   } catch (e) {
     await conn.rollback().catch(() => {});
     const m = e instanceof Error && e.message.startsWith("STOP:") ? e.message.slice(5) : null;
-    if (!m) throw e;
-    err = m;
+    if (m) err = m;
+    else {
+      /*
+       * Change (16 Dec 2026, review D16e "lost save confirmation"), Ravi Shanker Vidapalapati: after any other error the
+       * deposit is read again on a fresh connection, after the cancel's own transaction has ended. Before: the error
+       * went to an error page. Now: CANCELLED -> "cancelled"; still ACTIVE -> "not cancelled"; unreadable -> waiting.
+       */
+      console.error("Cash deposit cancel stopped:", e);
+      const after = await pool.query<RowDataPacket[]>(`SELECT status, deposit_no, cash_account_id FROM acct_cash_deposits WHERE legal_business_id = ? AND id = ? LOCK IN SHARE MODE`, [businessId, id]).then(([r]) => r[0], () => undefined);
+      if (!after) err = WAITING_TO_CONFIRM;
+      else if (after.status === "CANCELLED") { msg = `${after.deposit_no} cancelled.`; account = Number(after.cash_account_id); }
+      else err = "It was not cancelled (checked after the error). Nothing was changed; you can try again.";
+    }
   } finally {
     conn.release();
   }

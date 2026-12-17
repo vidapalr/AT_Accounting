@@ -243,18 +243,42 @@ export async function attachReceiptCore(
   await hook?.("after-a");
 
   // B: store the file under the noted key.
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (16 Dec 2026, tracker 1.70, review D16e "temporary storage failure can still delete a receipt"):
+   * Before: any problem after storing (the save threw, the check said "unknown", or marking the row FAILED changed
+   * nothing or failed) ended in removing the file, so a receipt that was in fact stored (or that another attempt had
+   * already made active) could be deleted.
+   * Now, by what is actually known:
+   *  - the whole file is there (size and fingerprint) -> go on to step C;
+   *  - storage could not be read or the save stopped midway ("unknown") -> the row stays UPLOADING and the file is
+   *    kept; recovery finishes or clears it later;
+   *  - the file is certainly missing -> the row is marked FAILED (nothing to remove);
+   *  - the file is cut off or changed -> the row is marked FAILED and only then the file part is removed;
+   *  - marking FAILED changed no row (another attempt already finished or cleared it) or the database could not be
+   *    reached -> nothing is removed and the upload is left for recovery.
+   */
+  let state: FileState;
   try {
     await st.save(r.bytes, mime, key);
-    // Review D16d: the stored file must be whole (size and fingerprint) before it can become the receipt.
-    const stored = await st.check(key, r.bytes.length, sha);
-    if (stored !== "ok") throw new Error(`stored file is ${stored}`);
+    state = await st.check(key, r.bytes.length, sha);
   } catch (e) {
-    console.error("Tax receipt could not be stored:", e);
-    // The row is certainly not ACTIVE: mark it FAILED, then remove any part of the file.
-    await pool.execute(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ? AND status = 'UPLOADING'`, [businessId, docId]).catch(() => undefined);
-    await st.remove(key).catch(() => undefined);
-    await receiptHistory(pool, businessId, user.id, r.challanId, "TAX_RECEIPT_UPLOAD_FAILED", { reason: "storage", documentId: docId, size: r.bytes.length }).catch(() => undefined);
-    return { outcome: "refused", message: "The receipt could not be stored just now. The payment is saved; try \"Upload receipt\" again on its row." };
+    console.error("Tax receipt storage did not answer:", e);
+    state = "unknown";
+  }
+  if (state !== "ok") {
+    let marked: number | null = null;
+    if (state === "missing" || state === "different") {
+      marked = await pool.execute<ResultSetHeader>(`UPDATE acct_tax_documents SET status = 'FAILED' WHERE legal_business_id = ? AND id = ? AND status = 'UPLOADING'`, [businessId, docId])
+        .then(([u]) => u.affectedRows, () => null);
+    }
+    if (marked === 1) {
+      if (state === "different") await st.remove(key).catch(() => undefined);
+      await receiptHistory(pool, businessId, user.id, r.challanId, "TAX_RECEIPT_UPLOAD_FAILED", { reason: state === "missing" ? "file not stored" : "stored file cut off or changed", documentId: docId, size: r.bytes.length }).catch(() => undefined);
+      return { outcome: "refused", message: "The receipt could not be stored just now. The payment is saved; try \"Upload receipt\" again on its row." };
+    }
+    await receiptHistory(pool, businessId, user.id, r.challanId, "TAX_RECEIPT_UPLOAD_UNCERTAIN", { documentId: docId, key, storage: state, marked: marked === null ? "not marked" : "already changed by another attempt" }).catch(() => undefined);
+    return { outcome: "refused", message: "The receipt could not be confirmed just now. Nothing was deleted; it is checked and finished automatically on the next upload, or press \"Finish unfinished uploads\"." };
   }
 
   // C: make it the receipt (replacing the earlier one if asked), in one transaction.

@@ -72,19 +72,9 @@ jobs:
       - name: Build the app (the same build the hosting runs)
         run: npm run build
 
-      - name: Integration tests on the fresh database (money flows, month close, agreements)
-        run: |
-          node --experimental-strip-types --test tests/money-flow.integration.test.mjs
-          NODE_PATH=tests/stubs node --import tsx --test tests/agreement-versions.integration.test.mjs
-          NODE_PATH=tests/stubs node --import tsx --test tests/month-close.integration.test.mjs
-          # Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59): one-time references and approval requests on a real database.
-          NODE_PATH=tests/stubs node --import tsx --test tests/operation-keys.integration.test.mjs
-          # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61): books integrity check with planted faults.
-          NODE_PATH=tests/stubs node --import tsx --test tests/books-integrity.integration.test.mjs
-          # Author: Ravi Shanker Vidapalapati (16 Dec 2026, tracker 1.61 review D16-01..05): fixes all-or-nothing, tax payments, posting vs removal.
-          NODE_PATH=tests/stubs node --import tsx --test tests/integrity-fix.integration.test.mjs
-          NODE_PATH=tests/stubs node --import tsx --test tests/tax-challan-save.integration.test.mjs
-          # Review D16b (16 Dec 2026): automatic posting with 301 to 1,000 records, some failing.
-          NODE_PATH=tests/stubs node --import tsx --test tests/auto-post-fair.integration.test.mjs
-          # Review D16c (16 Dec 2026): Pay a person transfers interrupted before and after every commit.
-          NODE_PATH=tests/stubs node --import tsx --test tests/pay-person-transfer.integration.test.mjs
+      # Author: Ravi Shanker Vidapalapati. Change (16 Dec 2026, tracker 1.70, review D16e): every database test file is
+      # found and run automatically (scripts/run-integration-tests.mjs). Before: each suite was listed here by hand,
+      # so a new one could be left out, and a suite that skipped every test still passed. Now: a missing required
+      # suite, a failure, or a suite with nothing executed fails the check; the counts are printed.
+      - name: Integration tests on the fresh database (every suite, found automatically)
+        run: node scripts/run-integration-tests.mjs

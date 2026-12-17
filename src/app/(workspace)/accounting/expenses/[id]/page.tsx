@@ -196,6 +196,10 @@ async function Content({ params, searchParams }: Props) {
             : result === "already-in-books" ? "This cost is already in the books, so its branch cannot be changed here."
             : result === "recorded"
             ? "Payment recorded successfully."
+            : result === "not-saved" ? "It was not saved (checked after the error). Nothing was changed; you can enter it again."
+            : result === "unknown" ? "The connection was lost while saving, and it could not yet be confirmed whether it was saved. Do NOT enter it again yet: look at the payments below in a minute. Only if it is not there, enter it again."
+            : result === "invalid-method" ? "Payment not saved: the way of paying does not fit where the money came from (a bank is paid by UPI, transfer, card or cheque; a cash drawer or investor cash only in cash)."
+            : result === "no-cash" ? `Payment not saved: ${why ?? "not enough cash in the drawer."}`
             : result === "already" ? "Already saved (the form was sent twice). Nothing was paid twice."
             : result === "needs-check" ? `This form was saved before, but that payment now differs (${why ?? "see the list"}). Nothing was saved again; check the payments below.`
             : result === "reopen" ? "This form is old or incomplete. Nothing was saved. Open the page again and enter the payment."

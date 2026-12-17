@@ -67,3 +67,18 @@ test("review D16d: a record with BOTH a wrong amount and a wrong division is rep
   const same = compareStockToBooks([{ sourceType: "PURCHASE", sourceId: 9, divisionId: 10, paise: 10000n }], [{ sourceType: "PURCHASE_RECEIPT", sourceId: 9, divisionId: 10, paise: 9900n }]);
   assert.equal(same.divisionDiffers.length, 0, "a wrong amount in the right division is only an amount problem");
 });
+
+// Review D16e (16 Dec 2026), Author: Ravi Shanker Vidapalapati: totals differ AND the value sits in the wrong divisions.
+test("review D16e: different totals with both divisions present but split differently: reported with the difference by division", () => {
+  const r = compareStockToBooks(
+    [{ sourceType: "PURCHASE", sourceId: 5, divisionId: 10, paise: 60000n }, { sourceType: "PURCHASE", sourceId: 5, divisionId: 20, paise: 10000n }],
+    [{ sourceType: "PURCHASE_RECEIPT", sourceId: 5, divisionId: 10, paise: 10000n }, { sourceType: "PURCHASE_RECEIPT", sourceId: 5, divisionId: 20, paise: 50000n }]);
+  assert.deepEqual(r.differences.map((d) => d.reason), ["AMOUNT_DIFFERS"], "₹700 against ₹600");
+  assert.deepEqual(r.divisionDiffers.map((d) => [`${d.kind}#${d.id}`, d.diff]), [["PURCHASE_RECEIPT#5", [[10, -50000n], [20, 40000n]]]]);
+  // Less in both divisions (one direction only): an amount problem, not a division problem.
+  const lower = compareStockToBooks(
+    [{ sourceType: "PURCHASE", sourceId: 6, divisionId: 10, paise: 40000n }, { sourceType: "PURCHASE", sourceId: 6, divisionId: 20, paise: 30000n }],
+    [{ sourceType: "PURCHASE_RECEIPT", sourceId: 6, divisionId: 10, paise: 35000n }, { sourceType: "PURCHASE_RECEIPT", sourceId: 6, divisionId: 20, paise: 25000n }]);
+  assert.equal(lower.divisionDiffers.length, 0);
+  assert.equal(lower.differences.length, 1);
+});
