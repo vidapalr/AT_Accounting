@@ -8,6 +8,9 @@ import { requireAccess } from "@/lib/auth";
 import { getActiveDivision } from "@/lib/division-context";
 import AdvanceEntryForm from
   "@/components/accounting/AdvanceEntryForm";
+import SubmitButton from "@/components/SubmitButton";
+import { canRedoCashClosing } from "@/lib/access";
+import { cancelAdvanceAction } from "@/lib/advance-actions";
 
 type Props = {
   searchParams: Promise<{
@@ -33,6 +36,7 @@ const cell: React.CSSProperties = {
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("expenses");
+  const mayCancel = canRedoCashClosing(user.role); // tracker 1.72: owner or accountant
   const activeDivision = await getActiveDivision(user);
   const businessId = user.legal_business_id;
   const { result, id, why } = await searchParams;
@@ -175,6 +179,8 @@ async function Content({ searchParams }: Props) {
           {result === "created"
             ? `Advance recorded successfully (ID ${id}).`
             : result === "no-cash" && why ? `Not saved: ${why.slice(0, 400)}` // review D17
+            // Tracker 1.72 (19 Dec 2026): the cancel's own words (cancelled, or why not).
+            : (result === "cancelled" || result === "cancel-refused") && why ? why.slice(0, 400)
             : `Unable to record advance: ${result}`}
         </p>
       )}
@@ -252,6 +258,7 @@ async function Content({ searchParams }: Props) {
                 "Refunded / Adjusted",
                 "Outstanding",
                 "Status",
+                "",
               ].map(h => (
                 <th key={h} style={cell}>{h}</th>
               ))}
@@ -282,7 +289,17 @@ async function Content({ searchParams }: Props) {
                   <td style={cell}>
                     <strong>₹{inr(balance)}</strong>
                   </td>
-                  <td style={cell}>{a.status}</td>
+                  <td style={cell}>{a.status === "VOID" ? "Cancelled" : a.status}</td>
+                  {/* Tracker 1.72 (19 Dec 2026), Ravi Shanker Vidapalapati: cancel an entry made by mistake. */}
+                  <td style={cell}>
+                    {mayCancel && a.status === "ACTIVE" && (
+                      <form action={cancelAdvanceAction} style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <input type="hidden" name="advance_id" value={String(a.id)} />
+                        <input name="reason" required minLength={3} placeholder="Why (entered by mistake…)" aria-label="Why it is cancelled" style={{ minWidth: 160 }} />
+                        <SubmitButton label="Cancel (entered by mistake)" question={`Cancel ${a.advance_no} for ₹${inr(a.original_amount)}? Its books entry is reversed and it no longer counts as paid. This cannot be undone.`} />
+                      </form>
+                    )}
+                  </td>
                 </tr>
               );
             })}
