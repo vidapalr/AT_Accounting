@@ -5,19 +5,21 @@
 
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const P = 910000 + Math.floor(Math.random() * 4000) * 2;
 const PARTY = P, AG = P, BANK = P, VER = P;
 const user = { id: 1, legal_business_id: P };
-let pool, save, n = 0;
+let pool, save, setStatus, ops, n = 0;
 
 before(async () => {
   if (!enabled) return;
   const mysql = (await import("mysql2/promise")).default;
   pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 4 });
-  ({ saveFundingReceiptCore: save } = await import("../src/lib/funding-receipt-save.ts"));
+  ({ saveFundingReceiptCore: save, setReceiptStatusCore: setStatus } = await import("../src/lib/funding-receipt-save.ts"));
+  ops = await import("../src/lib/operation-keys.ts");
   await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [P, `Receipt ${P}`]);
@@ -36,7 +38,7 @@ before(async () => {
 after(async () => { if (enabled) { await pool.end(); (await import("../src/lib/db.ts")).db.end?.(); } });
 
 const input = (x = {}) => ({ agreementId: AG, transactionNo: `FTX-${P}-${++n}`, transactionDate: "2026-12-19", amount: "100", amountPaise: 10000n,
-  paymentMethod: "BANK_TRANSFER", bankId: BANK, cashId: null, paymentReference: "", remarks: "Morning money", ...x });
+  paymentMethod: "BANK_TRANSFER", bankId: BANK, cashId: null, paymentReference: "", remarks: "Morning money", opKey: ops.formKey(randomUUID()), ...x });
 const saved = async (no) => (await pool.query("SELECT status, amount, bank_account_id FROM acct_funding_transactions WHERE legal_business_id = ? AND transaction_no = ?", [P, no]))[0];
 
 test("1.73: ₹100 of investor money into the group bank is saved as a draft receipt", { skip: !enabled }, async () => {
@@ -59,6 +61,59 @@ test("1.73: the commit's reply is lost -> found by its number and told 'created'
   assert.equal((await saved(a.transactionNo)).length, 1, "saved once");
   const b = input();
   const r = await save(lossy(false), user, b);
-  assert.equal(r.outcome, "failed"); assert.match(r.why, /PROTOCOL_CONNECTION_LOST: Connection lost/);
+  assert.equal(r.outcome, "failed"); assert.match(r.why, /PROTOCOL_CONNECTION_LOST: Connection lost/); assert.match(r.why, /not saved/i);
   assert.equal((await saved(b.transactionNo)).length, 0);
+});
+
+// ---- Tracker 1.70 part 2c (19 Dec 2026): the form's one-time reference; Confirm and Cancel in one transaction. ----
+const count = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_funding_transactions WHERE legal_business_id = ?", [P]))[0][0].n);
+const history = async (id, action) => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND subject_id = ? AND action = ?", [P, id, action]))[0][0].n);
+
+test("1.70 part 2c regression: the same form pressed twice, even at the same moment, saves one receipt", { skip: !enabled }, async () => {
+  const before = await count();
+  const key = ops.formKey(randomUUID());
+  const [a, b] = await Promise.all([save(pool, user, input({ opKey: key })), save(pool, user, input({ opKey: key }))]);
+  assert.deepEqual([a.outcome, b.outcome].sort(), ["already", "created"], JSON.stringify([a, b]));
+  assert.equal(await count(), before + 1);
+  assert.equal(a.no || b.no, (a.outcome === "created" ? a : b).no);
+});
+
+test("1.70 part 2c: the same form with different money, or after the receipt was cancelled -> needs checking, nothing saved again", { skip: !enabled }, async () => {
+  const key = ops.formKey(randomUUID());
+  const first = await save(pool, user, input({ opKey: key }));
+  assert.equal(first.outcome, "created");
+  const before = await count();
+  const r = await save(pool, user, input({ opKey: key, amount: "150", amountPaise: 15000n }));
+  assert.equal(r.outcome, "needs-check"); assert.match(r.why, /amount/);
+  const [[row]] = await pool.query("SELECT id FROM acct_funding_transactions WHERE legal_business_id = ? AND transaction_no = ?", [P, first.no]);
+  assert.equal((await setStatus(pool, user, Number(row.id), "VOID")).outcome, "done");
+  const again = await save(pool, user, input({ opKey: key }));
+  assert.equal(again.outcome, "needs-check"); assert.match(again.why, /cancel/i);
+  assert.equal(await count(), before);
+});
+
+test("1.70 part 2c: no form reference -> nothing saved (reopen the form)", { skip: !enabled }, async () => {
+  const before = await count();
+  assert.equal((await save(pool, user, input({ opKey: null }))).outcome, "reload-form");
+  assert.equal(await count(), before);
+});
+
+test("1.70 part 2c regression: Confirm writes its status and its history together; Confirm and Cancel at the same moment: one wins", { skip: !enabled }, async () => {
+  const r = await save(pool, user, input());
+  const [[row]] = await pool.query("SELECT id FROM acct_funding_transactions WHERE legal_business_id = ? AND transaction_no = ?", [P, r.no]);
+  const id = Number(row.id);
+  // The history write fails: before, the receipt stayed confirmed with no history; now neither is saved.
+  const failing = { getConnection: async () => { const c = await pool.getConnection(); return new Proxy(c, { get(t, k) {
+    if (k === "execute") return async (sql, p) => { if (/INSERT INTO acct_audit_events/.test(sql)) throw Object.assign(new Error("disk full"), { code: "ER_DISK_FULL" }); return t.execute(sql, p); };
+    const v = t[k]; return typeof v === "function" ? v.bind(t) : v; } }); }, query: (...a) => pool.query(...a) };
+  const f = await setStatus(failing, user, id, "VERIFIED");
+  assert.equal(f.outcome, "refused"); assert.match(f.message, /not confirmed/);
+  assert.equal(String((await pool.query("SELECT status FROM acct_funding_transactions WHERE id = ?", [id]))[0][0].status), "DRAFT");
+  const [a, b] = await Promise.all([setStatus(pool, user, id, "VERIFIED"), setStatus(pool, user, id, "VOID")]);
+  assert.deepEqual([a.outcome, b.outcome].sort(), ["done", "refused"], JSON.stringify([a, b]));
+  const status = String((await pool.query("SELECT status FROM acct_funding_transactions WHERE id = ?", [id]))[0][0].status);
+  assert.equal(await history(id, status === "VERIFIED" ? "FUNDING_RECEIPT_CONFIRMED" : "FUNDING_RECEIPT_CANCELLED"), 1);
+  assert.equal(await history(id, status === "VERIFIED" ? "FUNDING_RECEIPT_CANCELLED" : "FUNDING_RECEIPT_CONFIRMED"), 0);
+  const again = await setStatus(pool, user, id, "VERIFIED");
+  assert.equal(again.outcome, "refused"); assert.match(again.message, /already/);
 });

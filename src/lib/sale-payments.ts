@@ -1,5 +1,6 @@
 import "server-only";
 import { canUseBranch, type ScopedUser } from "@/lib/scope";
+import type { ResultSetHeader } from "mysql2";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { lockCustomer } from "@/lib/customer-credit";
@@ -146,8 +147,9 @@ export async function fixSalePayment(conn: PoolConnection, o: {
 /** Records money received on a posted bill (the caller decides how much goes to the bill). */
 export async function insertSalePayment(conn: PoolConnection, o: {
   businessId: number; userId: number; divisionId: number; saleId: number; date: string; method: string; acc: ReceivingAccount; amount: bigint; reference?: string;
-}): Promise<void> {
-  await conn.execute(
+}): Promise<number> {
+  // Tracker 1.70 part 2c (19 Dec 2026): returns the new payment's id (for the form's one-time reference).
+  const [ins] = await conn.execute<ResultSetHeader>(
     `INSERT INTO acct_sales_payments (
        legal_business_id, division_id, sale_id, payment_date,
        payment_method, payment_account_type, bank_account_id,
@@ -157,4 +159,5 @@ export async function insertSalePayment(conn: PoolConnection, o: {
     [o.businessId, o.divisionId, o.saleId, o.date, o.method, o.acc.accountType, o.acc.bankId, o.acc.cashId, o.acc.paymentAccount,
      rupeesText(o.amount), o.reference || null, o.userId] as Array<string | number | null>
   );
+  return ins.insertId;
 }
