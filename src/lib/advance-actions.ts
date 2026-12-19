@@ -11,6 +11,8 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { documentPrefix } from "@/lib/doc-numbers";
+import { canRedoCashClosing } from "@/lib/access";
+import { cancelAdvanceCore } from "@/lib/advance-cancel";
 
 const PAGE = "/accounting/advances-deposits";
 
@@ -410,4 +412,23 @@ export async function createAdvanceAction(
     `${PAGE}?result=${outcome}` +
     (advanceId ? `&id=${advanceId}` : "") + (why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : "")
   );
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (19 Dec 2026, tracker 1.72, owner 19 Dec): "Cancel (entered by mistake)" on Advances and deposits. Owner or
+ * accountant only (checked here, on the server); the rules are in advance-cancel.ts.
+ */
+export async function cancelAdvanceAction(form: FormData): Promise<void> {
+  const user = await requireAccess("expenses");
+  if (!canRedoCashClosing(user.role)) {
+    redirect(`${PAGE}?result=cancel-refused&why=${encodeURIComponent("Only the owner or the accountant can cancel an advance or deposit.")}`);
+  }
+  const r = await cancelAdvanceCore(db, user, Number(form.get("advance_id")), String(form.get("reason") ?? ""));
+  if (r.state === "cancelled") {
+    revalidatePath(PAGE);
+    revalidatePath("/accounting/account-balances");
+    revalidatePath("/accounting/money-by-place");
+  }
+  redirect(`${PAGE}?result=${r.state === "cancelled" ? "cancelled" : "cancel-refused"}&why=${encodeURIComponent(r.message.slice(0, 400))}`);
 }

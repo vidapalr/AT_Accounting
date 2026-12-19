@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 const REQUIRED = [
   "money-flow", "agreement-versions", "month-close", "operation-keys", "books-integrity", "integrity-fix",
   "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
-  "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment",
+  "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment", "advance-cancel",
 ];
 /** Suites that run without tsx (plain type stripping). */
 const PLAIN = new Set(["money-flow"]);
