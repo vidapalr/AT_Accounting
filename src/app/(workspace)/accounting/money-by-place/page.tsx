@@ -10,6 +10,8 @@ import PrintButton from "@/components/PrintButton";
 import { byPerson, rollUp, type Movement, type PlaceNode } from "@/lib/capital-by-place";
 import { loadInvestorMovements, loadOwnerMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PersonStatement from "@/components/money/PersonStatement";
+import { heldRows, type HeldRow } from "@/lib/held-by-place";
+import { loadHeldLines } from "@/lib/held-by-place-data";
 
 type Props = { searchParams: Promise<{ tab?: string; to?: string; place?: string; person?: string; from?: string; saved?: string; error?: string }> };
 
@@ -62,6 +64,51 @@ function People({ node }: { node: PlaceNode }) {
 }
 
 /**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (19 Dec 2026, tracker 1.74, owner 19 Dec 13:13): the "Money held by the group" tab: for each place, the money
+ * that came into the group's own bank and cash for it, what the group paid out for it, and what the group still holds.
+ */
+function HeldTable({ rows, base }: { rows: HeldRow[]; base: string }) {
+  return (
+    <Section>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }} data-no-filters>
+          <thead>
+            <tr>
+              <th style={cell}>Place</th>
+              <th style={right}>Sales and other money in</th><th style={right}>Investor money in</th><th style={right}>Your money in</th>
+              <th style={right}>Paid for this place</th><th style={right}>Paid to investors</th><th style={right}>You took out</th>
+              <th style={right}>Held by the group</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td style={{ ...cell, paddingLeft: 10 + (r.level === "GROUP" ? 0 : r.level === "DIVISION" ? 22 : 44), fontWeight: r.level === "BRANCH" ? 400 : 700 }}>
+                  {r.level === "BRANCH" ? r.label : <Link href={`${base}&tab=places&place=${r.key}#detail`}>{r.label}</Link>}
+                </td>
+                <td style={right}>{money(r.total.tookIn)}</td>
+                <td style={right}>{money(r.total.investorIn)}</td>
+                <td style={right}>{money(r.total.ownerIn)}</td>
+                <td style={right}>{money(r.total.paidFor)}</td>
+                <td style={right}>{money(r.total.paidInvestors)}</td>
+                <td style={right}>{money(r.total.ownerOut)}</td>
+                <td style={{ ...right, fontWeight: 700, color: r.total.held < 0n ? "#b91c1c" : undefined }}>{inr(r.total.held)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p style={muted}>
+        Only the group&rsquo;s own bank accounts and cash drawers are counted (never an investor&rsquo;s own bank), from entries already in the books.
+        A division&rsquo;s line includes its branches. Above zero: the group is holding that place&rsquo;s money. Below zero (red): the group has paid more for that place than came in for it.
+        A bill booked to a division rather than a branch counts at the division.
+      </p>
+    </Section>
+  );
+}
+
+/**
  * Investors and owner > Money in each place (owner, 11 Dec 2026): what the owner and each investor put into the
  * group, each division and each branch, what they took back and what is still in. Owner only (it shows everyone's
  * money); each investor sees only their own on My investment.
@@ -72,11 +119,12 @@ async function Content({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const today = todayInIndia();
   const to = q.to && isDate(q.to) && q.to <= today ? q.to : today;
-  const tab = q.tab === "people" || q.tab === "statement" ? q.tab : "places";
+  const tab = q.tab === "people" || q.tab === "statement" || q.tab === "held" ? q.tab : "places";
   const from = q.from && isDate(q.from) && q.from <= to ? q.from : undefined;
 
-  const [places, ownerData, investors, brand] = await Promise.all([
+  const [places, ownerData, investors, brand, heldLines] = await Promise.all([
     loadPlaces(businessId), loadOwnerMovements(businessId, to), loadInvestorMovements(businessId, to), getBrand(businessId),
+    q.tab === "held" ? loadHeldLines(businessId, to) : Promise.resolve([]),
   ]);
   const owner = ownerData.movements;
   const ownerName = user.full_name || "Owner";
@@ -118,9 +166,11 @@ async function Content({ searchParams }: Props) {
         <Notice tone="warn">{inr(noAgreement)} of supplier bills were paid from investors&rsquo; money with no agreement chosen, so they count at the division, not a branch. Choose their agreement on <Link href="/accounting/investment-accounts#investor-bills">Investor money by account</Link> (Agreement column, or &ldquo;Link all&rdquo;).</Notice>
       )}
 
-      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }]} />
+      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }, { key: "held", label: "Money held by the group" }]} />
 
-      {tab === "statement" ? (
+      {tab === "held" ? (
+        <HeldTable rows={heldRows(heldLines, places, brand.groupName)} base={base} />
+      ) : tab === "statement" ? (
         <PersonStatement businessId={businessId} all={all} places={places} ownerName={ownerName} q={{ person: q.person, place: q.place, from, to }} />
       ) : all.length === 0 ? (
         <EmptyState>No owner or investor money is in the books yet. Record it on <Link href="/accounting/owner-money">Owner money in and out</Link> or <Link href="/funding/transactions">Money received and returned</Link>.</EmptyState>
