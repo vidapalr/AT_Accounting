@@ -33,7 +33,7 @@ type Props = {
 };
 
 const messages: Record<string, string> = {
-  created: "Draft funding receipt saved successfully.",
+  created: "Saved as a draft. When it shows in the bank statement, press \"Confirm: it is in the bank\" in the list below.",
   "pay-created": "Payment saved as a draft. Confirm it below once it has left the bank.",
   "pay-invalid": "Please check the payment details (agreement, type, amount, date, account).",
   "pay-account": "Choose an active bank or cash account of the group.",
@@ -62,8 +62,11 @@ const messages: Record<string, string> = {
     "This transaction number already exists.",
   "invalid-account":
     "Select an active Group bank or cash account that can receive funds.",
+  // Tracker 1.73 (19 Dec 2026): the reason is shown (see below), and a lost reply is checked.
   failed:
-    "Unable to save the funding receipt.",
+    "The investor money could not be saved.",
+  unknown:
+    "The connection was lost, and it could not yet be confirmed whether it was saved. Do not enter it again yet: look for it in the list below in a minute.",
 };
 
 function formatMoney(value: string | number) {
@@ -136,7 +139,7 @@ async function FundingTransactionsContent({
   const query = await searchParams;
 
   const message = query.result
-    ? (query.why && ["pay-no-cash", "pay-needs-check"].includes(query.result) ? `${messages[query.result] ?? "Not saved."} ${query.why.slice(0, 400)}` : messages[query.result])
+    ? (query.why && ["pay-no-cash", "pay-needs-check", "failed"].includes(query.result) ? `${messages[query.result] ?? "Not saved."} ${query.why.slice(0, 400)}` : messages[query.result])
     : undefined;
 
   const draftReceipts = transactions.filter(
@@ -195,7 +198,12 @@ async function FundingTransactionsContent({
       </section>
 
       <section className={styles.card}>
-        <h2>Record Funding Received</h2>
+        {/* Tracker 1.73 (19 Dec 2026): plain words; this is where an investor's money into the group's bank or cash is entered. */}
+        <h2>Investor money received</h2>
+        <p className={styles.note}>
+          Money an investor put into the group&apos;s bank or cash. Choose their agreement (it says which branch the money is for),
+          then the account it came into.
+        </p>
 
         {agreements.length === 0 ? (
           <p className={styles.note}>
