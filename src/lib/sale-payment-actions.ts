@@ -2,7 +2,6 @@
 
 import { todayInIndia } from "@/lib/format";
 import { paidDateProblem } from "@/lib/money-date";
-import { HandoverError, saveCashHandover } from "@/lib/cash-handover-data";
 import { canUseBranch } from "@/lib/scope";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -11,10 +10,9 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { canGiveBillDiscount } from "@/lib/access";
-import { splitPayment } from "@/lib/customer-credit-math";
-import { lockCustomer } from "@/lib/customer-credit";
-import { isMissingTable } from "@/lib/db-errors";
-import { fixSalePayment, insertSalePayment, MONEY_METHODS, receivingAccount, rupeesText } from "@/lib/sale-payments";
+import { fixSalePayment, MONEY_METHODS, rupeesText } from "@/lib/sale-payments";
+import { receiveBillPaymentCore } from "@/lib/sale-payment-save";
+import { moneyFormKey } from "@/lib/operation-keys";
 
 
 function paise(value: string): bigint {
@@ -31,7 +29,6 @@ const rupees = rupeesText;
  */
 export async function receiveSalePaymentAction(form: FormData): Promise<void> {
   const user = await requireAccess("sales");
-  const businessId = user.legal_business_id;
 
   const saleId = Number(form.get("sale_id"));
   const back = `/accounting/sales/${saleId}`;
@@ -53,96 +50,18 @@ export async function receiveSalePaymentAction(form: FormData): Promise<void> {
     redirect(`${back}?pay=invalid`);
   }
 
-  let result = "failed";
-  const conn = await db.getConnection();
-  try {
-    await conn.beginTransaction();
-
-    const [sales] = await conn.execute<RowDataPacket[]>(
-      `SELECT id, division_id, branch_id, customer_id, status, DATE_FORMAT(invoice_date, '%Y-%m-%d') AS invoice_date,
-              ROUND(grand_total * 100) AS total_paise
-         FROM acct_sales_headers
-        WHERE legal_business_id = ? AND id = ?
-        FOR UPDATE`,
-      [businessId, saleId]
-    );
-    const sale = sales[0] && canUseBranch(user, Number(sales[0].division_id), sales[0].branch_id === null ? null : Number(sales[0].branch_id)) ? sales[0] : undefined;
-
-    if (!sale) {
-      result = "invalid";
-    } else if (sale.status !== "POSTED") {
-      result = "not-posted";
-    } else {
-      const [paid] = await conn.execute<RowDataPacket[]>(
-        `SELECT COALESCE(SUM(ROUND(amount * 100)), 0) AS paid_paise
-           FROM acct_sales_payments
-          WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED'`,
-        [businessId, saleId]
-      );
-      const outstanding = BigInt(sale.total_paise) - BigInt(paid[0].paid_paise);
-
-      const acc = await receivingAccount(conn, businessId, method, account, user);
-      const bankId = acc?.bankId ?? null;
-      const cashId = acc?.cashId ?? null;
-
-      if (bankId === null && cashId === null) {
-        result = "invalid-account";
-      } else if (amount > outstanding && !sale.customer_id) {
-        // Extra money can only be kept as credit for a known customer.
-        result = "too-much";
-      } else if (date < String(sale.invoice_date)) {
-        result = "invalid-date";
-      } else {
-        const split = splitPayment(amount, outstanding);
-        if (split.toBill > 0n && acc) {
-          await insertSalePayment(conn, {
-            businessId, userId: user.id, divisionId: Number(sale.division_id), saleId, date, method, acc, amount: split.toBill, reference,
-          });
-        }
-        if (split.toCredit > 0n) {
-          // The extra is kept as money we owe the customer (customer credit).
-          await lockCustomer(conn, businessId, Number(sale.customer_id));
-          await conn.execute(
-            `INSERT INTO acct_customer_credits
-               (legal_business_id, division_id, customer_id, entry_type, entry_date, amount, payment_method,
-                bank_account_id, cash_account_id, reference, source_sale_id, remarks, created_by)
-             VALUES (?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?, ?, 'Paid more than the bill', ?)`,
-            [businessId, sale.division_id, Number(sale.customer_id), date, rupees(split.toCredit), method,
-             bankId, cashId, reference || null, saleId, user.id]
-          );
-        }
-        // Notes counted for a cash payment (change in notes or paid by UPI), on the whole amount received.
-        if (cashId) {
-          await saveCashHandover(conn, {
-            businessId, cashAccountId: cashId, date, direction: "IN", amountPaise: amount, json: String(form.get("cash_notes") ?? ""),
-            source: "SALE_PAYMENT", sourceId: saleId, saleId, userId: user.id,
-          });
-        }
-        await conn.commit();
-        result = split.toCredit > 0n ? "ok-credit" : "ok";
-      }
-    }
-    if (result !== "ok" && result !== "ok-credit") await conn.rollback();
-  } catch (error) {
-    await conn.rollback().catch(() => {});
-    if (error instanceof HandoverError) {
-      result = "cash-notes";
-    } else if (isMissingTable(error)) {
-      result = "credit-setup";
-    } else {
-      console.error("Receive sale payment failed:", error);
-      result = "failed";
-    }
-  } finally {
-    conn.release();
-  }
+  // Tracker 1.70 part 2c (19 Dec 2026): the save is receiveBillPaymentCore (sale-payment-save.ts): company lock,
+  // the form's one-time reference, read-back and comparison on a repeat or a lost reply.
+  const { result, why } = await receiveBillPaymentCore(db, user, {
+    saleId, amount, method, account, date, reference, cashNotes: String(form.get("cash_notes") ?? ""), opKey: moneyFormKey(form),
+  });
 
   if (result === "ok" || result === "ok-credit") {
     revalidatePath(back);
     revalidatePath("/accounting/invoices");
     revalidatePath("/accounting/sales");
   }
-  redirect(`${back}?pay=${result}`);
+  redirect(`${back}?pay=${result}${why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : ""}`);
 }
 
 /**

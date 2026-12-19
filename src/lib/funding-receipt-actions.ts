@@ -9,7 +9,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { nextCode } from "@/lib/codes";
 import { requireGroupOwner } from "@/lib/auth";
-import { saveFundingReceiptCore } from "@/lib/funding-receipt-save";
+import { saveFundingReceiptCore, setReceiptStatusCore } from "@/lib/funding-receipt-save";
+import { moneyFormKey } from "@/lib/operation-keys";
 
 function read(form: FormData, key: string): string {
   const value = form.get(key);
@@ -106,52 +107,31 @@ export async function createFundingReceiptAction(
   const agreementId = Number(agreementText);
 
   // Tracker 1.73 (19 Dec 2026): the save is saveFundingReceiptCore (funding-receipt-save.ts).
-  const { outcome, why } = await saveFundingReceiptCore(db, user, {
+  const { outcome, why, no } = await saveFundingReceiptCore(db, user, {
     agreementId, transactionNo, transactionDate, amount, amountPaise: amountPaise as bigint, paymentMethod, bankId, cashId, paymentReference, remarks,
+    opKey: moneyFormKey(form), // tracker 1.70 part 2c
   });
   if (outcome === "created") {
     revalidatePath("/funding/transactions");
   }
 
-  redirect(`/funding/transactions?result=${outcome}${why ? `&why=${encodeURIComponent(why)}` : ""}`);
+  redirect(`/funding/transactions?result=${outcome}${why ? `&why=${encodeURIComponent(why.slice(0, 400))}` : ""}${no ? `&no=${encodeURIComponent(no)}` : ""}`);
 }
 
 
 /** Owner confirms a Draft receipt matches the bank statement. It then counts for the investor and reaches the books. */
+/* Tracker 1.70 part 2c (19 Dec 2026), Ravi Shanker Vidapalapati: Confirm and Cancel are setReceiptStatusCore
+   (funding-receipt-save.ts): status and history in one transaction, refusals and lost replies in plain words. */
 export async function confirmFundingReceiptAction(form: FormData) {
   const user = await requireGroupOwner();
-  const id = Number(read(form, "transaction_id"));
-  if (!Number.isSafeInteger(id) || id <= 0) redirect("/funding/transactions?result=invalid");
-  const [res] = await db.execute(
-    `UPDATE acct_funding_transactions SET status = 'VERIFIED', verified_by = ?, verified_at = NOW()
-      WHERE id = ? AND legal_business_id = ? AND status = 'DRAFT'`,
-    [user.id, id, user.legal_business_id]
-  );
-  if ((res as { affectedRows: number }).affectedRows !== 1) redirect("/funding/transactions?result=failed");
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'FUNDING_RECEIPT_CONFIRMED', 'FUNDING_TRANSACTION', ?, ?)`,
-    [user.legal_business_id, user.id, id, JSON.stringify({ checkedAgainst: "bank statement" })]
-  );
-  revalidatePath("/funding/transactions");
-  redirect("/funding/transactions?result=confirmed");
+  const r = await setReceiptStatusCore(db, user, Number(read(form, "transaction_id")), "VERIFIED");
+  if (r.outcome === "done") revalidatePath("/funding/transactions");
+  redirect(`/funding/transactions?result=${r.outcome === "done" ? "confirmed" : "status-not-changed"}&why=${encodeURIComponent(r.message)}`);
 }
 
-/** Owner cancels a Draft receipt that never happened. A confirmed receipt cannot be cancelled here. */
 export async function cancelFundingReceiptAction(form: FormData) {
   const user = await requireGroupOwner();
-  const id = Number(read(form, "transaction_id"));
-  if (!Number.isSafeInteger(id) || id <= 0) redirect("/funding/transactions?result=invalid");
-  const [res] = await db.execute(
-    `UPDATE acct_funding_transactions SET status = 'VOID' WHERE id = ? AND legal_business_id = ? AND status = 'DRAFT'`,
-    [id, user.legal_business_id]
-  );
-  if ((res as { affectedRows: number }).affectedRows !== 1) redirect("/funding/transactions?result=failed");
-  await db.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
-     VALUES (?, ?, 'FUNDING_RECEIPT_CANCELLED', 'FUNDING_TRANSACTION', ?, '{}')`,
-    [user.legal_business_id, user.id, id]
-  );
-  revalidatePath("/funding/transactions");
-  redirect("/funding/transactions?result=cancelled");
+  const r = await setReceiptStatusCore(db, user, Number(read(form, "transaction_id")), "VOID");
+  if (r.outcome === "done") revalidatePath("/funding/transactions");
+  redirect(`/funding/transactions?result=${r.outcome === "done" ? "cancelled" : "status-not-changed"}&why=${encodeURIComponent(r.message)}`);
 }

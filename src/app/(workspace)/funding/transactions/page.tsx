@@ -29,6 +29,7 @@ type Props = {
   searchParams: Promise<{
     result?: string;
     why?: string;
+    no?: string;
   }>;
 };
 
@@ -67,6 +68,12 @@ const messages: Record<string, string> = {
     "The investor money could not be saved.",
   unknown:
     "The connection was lost, and it could not yet be confirmed whether it was saved. Do not enter it again yet: look for it in the list below in a minute.",
+  // Tracker 1.70 part 2c (19 Dec 2026): the form's one-time reference, and Confirm / Cancel in plain words.
+  already: "This form was already saved. Nothing was saved twice.",
+  "needs-check": "This form was saved before, but the saved receipt differs from it now. Nothing was saved again:",
+  "reload-form": "This form is out of date or was not sent whole, so nothing was saved. Please reopen the page and enter it again.",
+  "no-protection": "Nothing was saved: duplicate protection (database file 135) is not available. Run it first.",
+  "status-not-changed": "Not changed:",
 };
 
 function formatMoney(value: string | number) {
@@ -139,7 +146,9 @@ async function FundingTransactionsContent({
   const query = await searchParams;
 
   const message = query.result
-    ? (query.why && ["pay-no-cash", "pay-needs-check", "failed"].includes(query.result) ? `${messages[query.result] ?? "Not saved."} ${query.why.slice(0, 400)}` : messages[query.result])
+    ? (query.why && ["pay-no-cash", "pay-needs-check", "failed", "needs-check", "status-not-changed"].includes(query.result) ? `${messages[query.result] ?? "Not saved."} ${query.why.slice(0, 400)}`
+      : query.why && ["confirmed", "cancelled"].includes(query.result) ? query.why.slice(0, 200)
+      : `${messages[query.result] ?? "Request processed."}${query.no && ["created", "already"].includes(query.result) ? ` Number: ${query.no.slice(0, 40)}.` : ""}`)
     : undefined;
 
   const draftReceipts = transactions.filter(
@@ -222,6 +231,8 @@ async function FundingTransactionsContent({
             action={createFundingReceiptAction}
             className={styles.formGrid}
           >
+            {/* Tracker 1.70 part 2c: one-time reference, so a double press or a lost reply never saves twice. */}
+            <input type="hidden" name="submit_token" value={randomUUID()} />
             <Field label="Funding Agreement">
               <select
                 name="agreement_id"

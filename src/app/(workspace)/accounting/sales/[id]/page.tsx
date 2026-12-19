@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 
 import ThermalPrintButton from "@/components/print/ThermalPrintButton";
 import { receiptFor } from "@/lib/receipt-data";
@@ -48,11 +49,17 @@ import { todayInIndia } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams?: Promise<{ saved?: string; pay?: string; mobile?: string; share?: string; moved?: string }>;
+  searchParams?: Promise<{ saved?: string; pay?: string; mobile?: string; share?: string; moved?: string; why?: string }>;
 };
 
 const PAY_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   ok: { ok: true, text: "Payment saved." },
+  // Tracker 1.70 part 2c (19 Dec 2026): the form's one-time reference and a lost reply.
+  already: { ok: true, text: "This payment was already saved. Nothing was saved twice." },
+  "needs-check": { ok: false, text: "This form was saved before, but the saved payment differs from it now. Nothing was saved again:" },
+  "reload-form": { ok: false, text: "This form is out of date or was not sent whole, so nothing was saved. Please reopen the bill and enter it again." },
+  "no-protection": { ok: false, text: "Nothing was saved: duplicate protection (database file 135) is not available. Run it first." },
+  unknown: { ok: false, text: "The connection was lost, and it could not yet be confirmed whether the payment was saved. Do NOT take it again yet: reopen this bill in a minute and look at its payments." },
   invalid: { ok: false, text: "Check the amount, method and account." },
   "invalid-account": { ok: false, text: "That receiving account cannot be used." },
   "invalid-date": { ok: false, text: "The payment date cannot be before the invoice date." },
@@ -754,7 +761,7 @@ async function InvoiceDetails({ params, searchParams }: Props) {
           className="no-print"
           style={{ color: PAY_MESSAGES[payResult].ok ? "#166534" : "#b91c1c", marginTop: 16 }}
         >
-          {PAY_MESSAGES[payResult].text}
+          {PAY_MESSAGES[payResult].text}{(payResult === "needs-check" || payResult === "failed") && query?.why ? ` ${query.why.slice(0, 300)}` : ""}
         </p>
       )}
 
@@ -845,6 +852,8 @@ async function InvoiceDetails({ params, searchParams }: Props) {
               alignItems: "end",
             }}
           >
+            {/* Tracker 1.70 part 2c: one-time reference, so a double press or a lost reply never takes the money twice. */}
+            <input type="hidden" name="submit_token" value={randomUUID()} />
             <input type="hidden" name="sale_id" value={invoice.id} />
             <label>
               Amount received (₹)
