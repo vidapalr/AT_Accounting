@@ -10,14 +10,14 @@ const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const C = 900000 + Math.floor(Math.random() * 4000) * 2;
 const ACC = { bank: C * 10 + 1, drawer: C * 10 + 2, invBank: C * 10 + 3, sales: C * 10 + 4 };
 const BR2 = C;
-let pool, load, rows, flows, n = 0;
+let pool, load, rows, n = 0;
 
 before(async () => {
   if (!enabled) return;
   const mysql = (await import("mysql2/promise")).default;
   pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 4 });
-  ({ loadHeldLines: load, loadStockFlows: flows } = await import("../src/lib/held-by-place-data.ts"));
+  ({ loadHeldLines: load } = await import("../src/lib/held-by-place-data.ts"));
   ({ heldRows: rows } = await import("../src/lib/held-by-place.ts"));
   await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
@@ -76,21 +76,43 @@ test("1.74: held by the group for Branch 2 = sales in its group accounts, minus 
   assert.equal(r[0].total.held, 15400000n);
 });
 
-test("1.74 part 2: stock sent to and from a branch is read at cost, by the shop's branch, up to the date; the warehouse and another company are left out", { skip: !enabled }, async () => {
+
+test("1.74 part 2: stock a branch got from the warehouse, traced to its bill and split by who paid it; stock sent back comes off", { skip: !enabled }, async () => {
+  const { loadStockFunding } = await import("../src/lib/stock-funding-data.ts");
+  const W = C, S2 = C + 1, OTHER_BR = C + 2;
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   await pool.query(`INSERT INTO acct_inventory_locations (id, legal_business_id, division_id, branch_id, location_code, location_name, location_type, created_by)
-                    VALUES (?, ?, 1, NULL, 'WH', 'Warehouse', 'CENTRAL_WAREHOUSE', 1), (?, ?, 1, ?, 'B2', 'Branch 2 shop', 'RETAIL', 1)`, [C, C, C + 1, C, BR2]);
+                    VALUES (?, ?, 1, NULL, 'WH', 'Central warehouse', 'CENTRAL_WAREHOUSE', 1), (?, ?, 1, ?, 'B2', 'Branch 2 shop', 'RETAIL', 1), (?, ?, 1, ?, 'B3', 'Other shop', 'RETAIL', 1)`,
+    [W, C, S2, C, BR2, OTHER_BR, C, BR2 + 1]);
+  // Bill A: 20 sarees, ₹20,000; paid ₹15,000 by the group and ₹5,000 by the investor. Bill B: 10, ₹5,000, not paid.
+  for (const [id, no, total] of [[C, "BILL-A", "20000.00"], [C + 1, "BILL-B", "5000.00"]]) {
+    await pool.query(`INSERT INTO acct_purchase_headers (id, legal_business_id, division_id, supplier_id, receiving_location_id, purchase_no, invoice_date, status, created_by)
+                      VALUES (?, ?, 1, 1, ?, ?, '2026-12-10', 'POSTED', 1)`, [id, C, W, no]);
+    await pool.query(`INSERT INTO acct_purchase_lines (legal_business_id, division_id, purchase_id, line_no, variant_id, quantity, unit_cost, line_amount) VALUES (?, 1, ?, 1, ?, 1, 1, ?)`, [C, id, id === C ? 1 : 2, total]);
+  }
+  await pool.query(`INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, status, created_by)
+                    VALUES (?, 1, ?, ?, '2026-12-11', '15000.00', 'BANK_TRANSFER', 'BUSINESS_BANK', 'VERIFIED', 1), (?, 1, ?, ?, '2026-12-11', '5000.00', 'BANK_TRANSFER', 'INVESTOR_BANK', 'VERIFIED', 1),
+                           (?, 1, ?, ?, '2026-12-30', '5000.00', 'BANK_TRANSFER', 'BUSINESS_BANK', 'VERIFIED', 1)`,
+    [C, C, `PA-${C}`, C, C, `PB-${C}`, C, C + 1, `PC-${C}`]);
+  await pool.query(`INSERT INTO acct_stock_transfers (id, legal_business_id, division_id, transfer_no, from_location_id, to_location_id, transfer_date, status, created_by)
+                    VALUES (?, ?, 1, 'TRF-1', ?, ?, '2026-12-12', 'RECEIVED', 1), (?, ?, 1, 'TRF-2', ?, ?, '2026-12-14', 'RECEIVED', 1), (?, ?, 1, 'TRF-3', ?, ?, '2026-12-13', 'RECEIVED', 1)`,
+    [C, C, W, S2, C + 1, C, S2, W, C + 2, C, W, S2]);
   let line = 0;
-  const mv = (biz, loc, type, cost, date = "2026-12-15") => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
-     VALUES (?, 1, ?, 1, ?, ?, 'STOCK_TRANSFER', 1, ?, ?, 1000, ?, 1)`, [biz, loc, date, type, ++line, type === "TRANSFER_IN" ? 20 : -20, cost]);
-  await mv(C, C, "TRANSFER_OUT", "20000.00");          // the warehouse sends 20 sarees
-  await mv(C, C + 1, "TRANSFER_IN", "20000.00");       // Branch 2 receives them
-  await mv(C, C + 1, "TRANSFER_OUT", "-5000.00");      // Branch 2 sends 5 back (a negative cost is read as its size)
-  await mv(C, C + 1, "TRANSFER_IN", "999.00", "2026-12-25"); // after the date asked
-  await mv(C, C + 1, "SALE", "3000.00");               // a sale is not a transfer
-  await mv(C + 1, C + 1, "TRANSFER_IN", "777.00");     // another company
+  const mv = (loc, type, variant, qty, cost, src, date) => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
+     VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`, [C, loc, variant, date, type, type.startsWith("PURCHASE") ? "PURCHASE" : "STOCK_TRANSFER", src, ++line, qty, cost]);
+  await mv(W, "PURCHASE_RECEIPT", 1, 20, "20000.00", C, "2026-12-10");
+  await mv(W, "PURCHASE_RECEIPT", 2, 10, "5000.00", C + 1, "2026-12-10");
+  await mv(W, "TRANSFER_OUT", 1, -12, "12000.00", C, "2026-12-12");      // 12 of bill A to Branch 2
+  await mv(S2, "TRANSFER_IN", 1, 12, "12000.00", C, "2026-12-12");
+  await mv(W, "TRANSFER_OUT", 2, -4, "2000.00", C + 2, "2026-12-13");    // 4 of bill B (unpaid by the date) to Branch 2
+  await mv(S2, "TRANSFER_IN", 2, 4, "2000.00", C + 2, "2026-12-13");
+  await mv(S2, "TRANSFER_OUT", 1, -2, "2000.00", C + 1, "2026-12-14");   // Branch 2 sends 2 back to the warehouse
+  await mv(W, "TRANSFER_IN", 1, 2, "2000.00", C + 1, "2026-12-14");
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
-  const f = await flows(C, "2026-12-19", pool);
-  assert.deepEqual(f.get(BR2), { inCost: 2000000n, outCost: 500000n });
-  assert.equal(f.size, 1, "the warehouse (no branch) is not a branch line");
+  const f = (await loadStockFunding(pool, C, "2026-12-19")).get(BR2);
+  // Got ₹12,000 of A (¾ group, ¼ investor) + ₹2,000 of B (owed) = ₹14,000; ₹2,000 sent back takes 1/7 off each part.
+  assert.equal(f.cost, 1200000n);
+  assert.equal(f.group + f.investor + f.owner + f.owed, f.cost, "the parts add up");
+  assert.deepEqual({ group: f.group, investor: f.investor, owed: f.owed }, { group: 771428n, investor: 257142n, owed: 171430n });
+  assert.equal((await loadStockFunding(pool, C + 1, "2026-12-19")).size, 0, "another company sees nothing");
 });

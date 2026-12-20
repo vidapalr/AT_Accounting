@@ -2,6 +2,9 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { parsePaise } from "@/lib/returns-math";
 import type { StatementEvent } from "@/lib/supplier-statement";
+import { billTrails, type BillTrail } from "./stock-trail.ts";
+import { placeMoves } from "./stock-funding-data.ts";
+import { todayInIndia } from "@/lib/format";
 
 type Queryable = Pool | PoolConnection;
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -28,6 +31,20 @@ export function billCreditSql(alias: string): string {
   ), 0)`;
 }
 
+/** The account a supplier payment came from, in plain words ("Group bank: HDFC Current ••1234", "Investor's bank: Ravi"). */
+export function paidFromText(p: Record<string, unknown>): string {
+  const bank = [p.account_label, p.bank_name].filter((x) => x).join(", ") + (p.account_number_last4 ? ` ••${String(p.account_number_last4)}` : "");
+  const method = p.payment_method ? ` (${String(p.payment_method).replace(/_/g, " ").toLowerCase()})` : "";
+  switch (p.payment_source) {
+    case "BUSINESS_BANK": return `Group bank${bank ? `: ${bank}` : ""}${method}`;
+    case "BUSINESS_CASH": return `Group cash${p.cash_name ? `: ${String(p.cash_name)}` : ""}`;
+    case "INVESTOR_BANK": return `Investor's bank${p.party_name ? `: ${String(p.party_name)}` : ""}${bank ? ` (${bank})` : ""}`;
+    case "INVESTOR_CASH": return `Investor's cash${p.party_name ? `: ${String(p.party_name)}` : ""}`;
+    case "OWNER_PERSONAL": return "Your own money";
+    default: return "Not recorded";
+  }
+}
+
 /** Every bill, payment, return and refund for one supplier, as statement events. */
 export async function loadSupplierEvents(
   db: Queryable,
@@ -51,16 +68,26 @@ export async function loadSupplierEvents(
   }
 
   const [payments] = await db.query<Row[]>(
-    `SELECT p.payment_no, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, p.amount
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (20 Dec 2026, tracker 1.80, owner 20 Dec 18:53 "show from which bank the payment was paid"): each payment
+     * also reads the account it was paid from (the group's bank or drawer, the investor's bank or cash, or the owner's
+     * own money). Before: only the number, date and amount.
+     */
+    `SELECT p.payment_no, DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS d, p.amount, p.payment_source, p.payment_method,
+            ba.account_label, ba.bank_name, ba.account_number_last4, ca.cash_name, fp.full_name AS party_name
      FROM acct_purchase_payments p
      JOIN acct_purchase_headers h
        ON h.legal_business_id = p.legal_business_id AND h.id = p.purchase_id
+     LEFT JOIN acct_bank_accounts ba ON ba.id = p.source_bank_account_id AND ba.legal_business_id = p.legal_business_id
+     LEFT JOIN acct_cash_accounts ca ON ca.id = p.source_cash_account_id AND ca.legal_business_id = p.legal_business_id
+     LEFT JOIN acct_funding_parties fp ON fp.id = p.funding_party_id AND fp.legal_business_id = p.legal_business_id
      WHERE p.legal_business_id = ? AND h.supplier_id = ? AND p.status = 'VERIFIED'
        AND h.status = 'POSTED'`,
     [businessId, supplierId]
   );
   for (const p of payments) {
-    events.push({ date: String(p.d), kind: "PAYMENT", ref: String(p.payment_no), amount: parsePaise(String(p.amount)) });
+    events.push({ date: String(p.d), kind: "PAYMENT", ref: String(p.payment_no), amount: parsePaise(String(p.amount)), paidFrom: paidFromText(p) });
   }
 
   const [returns] = await db.query<Row[]>(
@@ -148,6 +175,34 @@ export async function loadSupplierBalances(db: Queryable, businessId: number): P
 
   for (const row of out.values()) {
     row.balance = row.billed - row.paid - row.returned + row.refunded;
+  }
+  return out;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (20 Dec 2026, tracker 1.80): where each of this supplier's bills' pieces went from the place they were
+ * received (rules in stock-trail.ts). Reads, for each receiving place, every piece in and out, so pieces from other
+ * bills and suppliers take their proper turn. An unreadable quantity or cost stops the page (never taken as zero).
+ */
+export async function loadBillTrails(db: Queryable, businessId: number, supplierId: number): Promise<{ place: string; trails: BillTrail[] }[]> {
+  const [bills] = await db.query<Row[]>(
+    `SELECT h.id, h.purchase_no, h.receiving_location_id, l.location_name
+       FROM acct_purchase_headers h LEFT JOIN acct_inventory_locations l ON l.id = h.receiving_location_id AND l.legal_business_id = h.legal_business_id
+      WHERE h.legal_business_id = ? AND h.supplier_id = ? AND h.status = 'POSTED' AND h.receiving_location_id IS NOT NULL`,
+    [businessId, supplierId]);
+  const byPlace = new Map<number, { name: string; refs: Set<string> }>();
+  for (const b of bills) {
+    const loc = Number(b.receiving_location_id);
+    const e = byPlace.get(loc) ?? { name: String(b.location_name ?? `Place ${loc}`), refs: new Set<string>() };
+    e.refs.add(String(b.purchase_no)); byPlace.set(loc, e);
+  }
+  const out: { place: string; trails: BillTrail[] }[] = [];
+  const today = todayInIndia();
+  for (const [loc, { name, refs }] of byPlace) {
+    // Shared reading with "Investment in each branch" (stock-funding-data.ts), so both follow the same pieces.
+    const { ins, outs } = await placeMoves(db, businessId, loc, today);
+    out.push({ place: name, trails: billTrails(ins, outs, refs) });
   }
   return out;
 }

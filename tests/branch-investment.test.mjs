@@ -1,53 +1,59 @@
 // Author: Ravi Shanker Vidapalapati
-// Created (20 Dec 2026, tracker 1.74 part 2): the owner's Branch 2 example through branchInvestment (pure).
+// Created (20 Dec 2026, tracker 1.74 part 2): the owner's branches through branchInvestment and splitByPayer (pure).
+// Changed (20 Dec 2026, owner 18:53 "numbers are mixed"): rebuilt on who actually paid; Srujana and Iland Villa cases.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { branchInvestment, shareText } from "../src/lib/branch-investment.ts";
+import { branchInvestment, NO_STOCK, shareText, splitByPayer } from "../src/lib/branch-investment.ts";
 import { NO_HELD } from "../src/lib/held-by-place.ts";
 
-const R = (r) => BigInt(r) * 100n; // rupees to paise
-const node = (t) => ({ key: "B2", label: "Branch 2", level: 2, divisionId: 1, branchId: 2, stillIn: 0n, people: [], own: [],
+const R = (r) => BigInt(r) * 100n;
+const node = (t) => ({ key: "B2", label: "Branch", level: 2, divisionId: 1, branchId: 2, stillIn: 0n, people: [], own: [],
   totals: { ownerIn: 0n, ownerBack: 0n, investorsIn: 0n, investorsBack: 0n, profitPaid: 0n, ...t } });
-// Money held by the group, made of its parts: trading in/out, investor and owner money through the group's bank.
 const held = (x = {}) => { const h = { ...NO_HELD, ...x }; return { ...h, held: h.tookIn + h.investorIn + h.ownerIn - h.paidFor - h.paidInvestors - h.ownerOut + h.moved }; };
 
-test("investor ₹99,000 into the group bank, group ₹1,000; 20 sarees (₹20,000) sent from the warehouse: paid from Branch 2's own money, shares stay 99/1", () => {
-  const b = branchInvestment(node({ investorsIn: R(99000), ownerIn: R(1000) }), held({ investorIn: R(99000), ownerIn: R(1000) }), { inCost: R(20000), outCost: 0n });
-  assert.equal(b.position, R(80000));
-  assert.equal(b.groupBeyond, 0n);
-  assert.equal(b.groupHolds, R(80000));
-  assert.equal(b.capitalDueToInvestor, R(80000), "capital back first, up to what the group holds");
-  assert.equal(b.groupStillIn, R(1000));
-  assert.equal(shareText(b.investorShareBp), "99.00%"); assert.equal(shareText(b.groupShareBp), "1.00%");
+test("stock from one bill is split by who paid it; the parts add up exactly; unpaid is owed, nobody's investment", () => {
+  // Srujana's bill: ₹2,41,550, paid ₹1,16,815 from the investor's bank, ₹1,24,735 still owed.
+  const f = splitByPayer(R(241550), { total: R(241550), group: 0n, investor: R(116815), owner: 0n });
+  assert.deepEqual(f, { cost: R(241550), group: 0n, investor: R(116815), owner: 0n, owed: R(124735) });
+  const g = splitByPayer(R(100), { total: R(300), group: R(100), investor: R(100), owner: 0n });
+  assert.equal(g.group + g.investor + g.owner + g.owed, R(100));
+  assert.deepEqual(splitByPayer(R(5), { total: 0n, group: 0n, investor: 0n, owner: 0n }), { cost: R(5), group: 0n, investor: 0n, owner: 0n, owed: R(5) });
 });
 
-test("the investor paid the supplier straight from their own bank: still the investor's money, so no group investment", () => {
-  const b = branchInvestment(node({ investorsIn: R(99000), ownerIn: R(1000) }), held({ ownerIn: R(1000) }), { inCost: R(20000), outCost: 0n });
-  assert.equal(b.position, R(80000)); assert.equal(b.groupBeyond, 0n);
-  assert.equal(b.groupHolds, R(1000), "only the ₹1,000 is really in the group's accounts");
+test("Srujana: investor paid straight from their bank; the group holds only the ₹4,100 in its accounts; 100% investor, no group investment", () => {
+  const b = branchInvestment(node({ investorsIn: R(1001500), investorsBack: R(4000) }), held({ tookIn: R(8100), paidInvestors: R(4000) }),
+    splitByPayer(R(241550), { total: R(241550), group: 0n, investor: R(116815), owner: 0n }));
+  assert.equal(b.available, R(4100));
+  assert.equal(b.groupPaid, 0n);
+  assert.equal(b.groupHolds, R(4100)); assert.equal(b.groupBeyond, 0n);
+  assert.equal(b.stock.owed, R(124735));
+  assert.equal(shareText(b.investorShareBp), "100.00%"); assert.equal(shareText(b.groupShareBp), "0.00%");
+});
+
+test("Branch 2: the investor's ₹99,000 paid into the group bank; the group pays the ₹20,000 saree bill: from Branch 2's own money, 99 / 1", () => {
+  const b = branchInvestment(node({ investorsIn: R(99000), ownerIn: R(1000) }), held({ investorIn: R(99000), ownerIn: R(1000) }),
+    splitByPayer(R(20000), { total: R(20000), group: R(20000), investor: 0n, owner: 0n }));
+  assert.equal(b.groupPaid, R(20000)); assert.equal(b.groupHolds, R(80000)); assert.equal(b.capitalDueToInvestor, R(80000));
   assert.equal(shareText(b.investorShareBp), "99.00%");
 });
 
-test("Branch 2's money ran out and the group paid ₹20,000 of stock from its own money: that is the group's investment (82.50% / 17.50%)", () => {
-  // Investor ₹99,000 and group ₹1,000 were already spent on Branch 2's bills (₹1,00,000); then ₹20,000 of stock arrives.
-  const b = branchInvestment(node({ investorsIn: R(99000), ownerIn: R(1000) }), held({ investorIn: R(99000), ownerIn: R(1000), paidFor: R(100000) }), { inCost: R(20000), outCost: 0n });
-  assert.equal(b.position, -R(20000));
-  assert.equal(b.groupBeyond, R(20000));
-  assert.equal(b.groupStillIn, R(21000));
-  assert.equal(b.total, R(120000));
+test("Branch 2's money ran out: the group's own ₹20,000 is its investment (82.50% / 17.50%)", () => {
+  const b = branchInvestment(node({ investorsIn: R(99000), ownerIn: R(1000) }), held({ investorIn: R(99000), ownerIn: R(1000), paidFor: R(100000) }),
+    splitByPayer(R(20000), { total: R(20000), group: R(20000), investor: 0n, owner: 0n }));
+  assert.equal(b.groupBeyond, R(20000)); assert.equal(b.groupStillIn, R(21000));
   assert.equal(shareText(b.investorShareBp), "82.50%"); assert.equal(shareText(b.groupShareBp), "17.50%");
 });
 
-test("stock sent back takes it off; capital paid back lowers the investor's money still in; nothing in -> '—', never divided by zero", () => {
-  const b = branchInvestment(node({ investorsIn: R(99000), investorsBack: R(9000), profitPaid: R(1000) }), held({ investorIn: R(99000), paidInvestors: R(10000), paidFor: R(95000) }), { inCost: R(20000), outCost: R(5000) });
-  assert.equal(b.position, -R(21000), "₹99,000 − ₹95,000 bills + ₹90,000 still in − ... = trading −₹95,000 + ₹90,000 − ₹1,000 profit − ₹20,000 + ₹5,000");
-  assert.equal(b.investorStillIn, R(90000)); assert.equal(b.groupStillIn, R(21000));
-  const none = branchInvestment(node({}), NO_HELD, { inCost: 0n, outCost: 0n });
-  assert.equal(none.investorShareBp, null); assert.equal(shareText(none.groupShareBp), "—");
-  assert.equal(none.capitalDueToInvestor, 0n);
+test("Iland Villa: paid back more than put in is flagged and left out of the shares, never a negative share", () => {
+  const b = branchInvestment(node({ investorsIn: R(85800), investorsBack: R(150000), ownerIn: R(3550) }), held({ tookIn: R(452168), ownerIn: R(3550) }), NO_STOCK);
+  assert.equal(b.investorOverPaid, true);
+  assert.equal(b.investorShareBp, 0);
+  assert.equal(b.groupShareBp, 10000);
 });
 
-test("shares always add up to 100.00%", () => {
-  const b = branchInvestment(node({ investorsIn: R(1) }), held({ paidFor: R(3) }), { inCost: 0n, outCost: 0n });
+test("nothing in: shares '—', never divided by zero; shares always add up to 100.00%", () => {
+  const none = branchInvestment(node({}), NO_HELD, NO_STOCK);
+  assert.equal(shareText(none.investorShareBp), "—");
+  const b = branchInvestment(node({ investorsIn: R(1) }), held({ paidFor: R(3) }), NO_STOCK);
   assert.equal((b.investorShareBp ?? 0) + (b.groupShareBp ?? 0), 10000);
 });

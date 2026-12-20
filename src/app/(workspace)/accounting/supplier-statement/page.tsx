@@ -11,7 +11,7 @@ import PrintButton from "@/components/PrintButton";
 import PrintHeader from "@/components/PrintHeader";
 import { todayInIndia } from "@/lib/reports/money";
 import { normalizePhone } from "@/lib/customer-phone";
-import { loadSupplierBalances, loadSupplierEvents } from "@/lib/supplier-ledger";
+import { loadBillTrails, loadSupplierBalances, loadSupplierEvents } from "@/lib/supplier-ledger";
 import { ageDues, buildStatement } from "@/lib/supplier-statement";
 import { canAccess } from "@/lib/access";
 import { loadCustomerEntries, loadOtherSide } from "@/lib/party-link";
@@ -27,6 +27,7 @@ const rupees = (p: bigint) => {
   const whole = (abs / 100n).toLocaleString("en-IN");
   return `${neg ? "-" : ""}₹${whole}.${String(abs % 100n).padStart(2, "0")}`;
 };
+const pieces = (milli: bigint) => { const whole = milli / 1000n; const part = milli % 1000n; return part === 0n ? String(whole) : `${whole}.${String(part).padStart(3, "0").replace(/0+$/, "")}`; };
 const prettyDate = (iso: string) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 
@@ -63,14 +64,14 @@ async function StatementContent({ searchParams }: Props) {
     const supplier = suppliers[0];
     if (!supplier) notFound();
 
-    const events = await loadSupplierEvents(db, businessId, supplierId);
+    const [events, trails] = await Promise.all([loadSupplierEvents(db, businessId, supplierId), loadBillTrails(db, businessId, supplierId)]);
     const { rows: supplierRows, balance: supplierBalance } = buildStatement(events);
     // Same person is also a customer: show both sides in one statement, with one running net.
     const other = canAccess(user, "both_sides") ? await loadOtherSide(db, businessId, { supplierId }) : null;
     const customerEntries = other ? await loadCustomerEntries(db, businessId, other.customerId) : [];
-    type Line = { date: string; what: string; ref: string; effect: bigint; side: "S" | "C"; order: number };
+    type Line = { date: string; what: string; ref: string; effect: bigint; side: "S" | "C"; order: number; paidFrom?: string };
     const lines: Line[] = [
-      ...supplierRows.map((r, i) => ({ date: r.date, what: LABEL[r.kind], ref: r.ref, effect: r.effect, side: "S" as const, order: i })),
+      ...supplierRows.map((r, i) => ({ date: r.date, what: LABEL[r.kind], ref: r.ref, effect: r.effect, side: "S" as const, order: i, paidFrom: r.paidFrom })),
       ...customerEntries.map((e, i) => ({
         date: e.date,
         what: e.kind === "INVOICE" ? "Sale bill (they owe us)" : "Payment received from them",
@@ -140,6 +141,8 @@ async function StatementContent({ searchParams }: Props) {
               <thead>
                 <tr>
                   <th style={cell}>Date</th><th style={cell}>What</th><th style={cell}>Reference</th>
+                  {/* Tracker 1.80 (20 Dec 2026): which account paid; for your eyes, not on the printed statement. */}
+                  <th style={cell} className="no-print">Paid from</th>
                   <th style={right}>You owe more</th><th style={right}>You owe less</th><th style={right}>{other ? "Net balance" : "Balance"}</th>
                 </tr>
               </thead>
@@ -149,15 +152,43 @@ async function StatementContent({ searchParams }: Props) {
                     <td style={cell}>{prettyDate(r.date)}</td>
                     <td style={cell}>{r.what}</td>
                     <td style={cell}>{r.ref}</td>
+                    <td style={cell} className="no-print">{r.paidFrom ?? ""}</td>
                     <td style={right}>{r.effect > 0n ? rupees(r.effect) : ""}</td>
                     <td style={right}>{r.effect < 0n ? rupees(-r.effect) : ""}</td>
                     <td style={right}>{balanceWords(r.balance)}</td>
                   </tr>
                 ))}
-                {rows.length === 0 && <tr><td style={cell} colSpan={6}>Nothing recorded with this supplier yet.</td></tr>}
+                {rows.length === 0 && <tr><td style={cell} colSpan={7}>Nothing recorded with this supplier yet.</td></tr>}
               </tbody>
             </table>
           </div>
+        </section>
+
+        {/* Tracker 1.80 (20 Dec 2026), Ravi Shanker Vidapalapati: where each bill's pieces went from where they were
+            received (oldest pieces first, item by item). For your eyes, not on the printed statement. */}
+        <section style={box} className="no-print">
+          <h2>Where this stock went</h2>
+          {trails.every((p) => p.trails.length === 0) ? <p style={{ color: "#64748b" }}>No received stock from this supplier yet.</p> : trails.map((p) => p.trails.map((t) => (
+            <div key={`${p.place}-${t.billRef}`} style={{ marginBottom: 14 }}>
+              <h3 style={{ margin: "8px 0" }}>{t.billRef}: {pieces(t.receivedQtyMilli)} received at {p.place} ({rupees(t.receivedCostPaise)})</h3>
+              <table style={{ width: "100%", borderCollapse: "collapse" }} data-no-filters>
+                <thead><tr><th style={cell}>Date</th><th style={cell}>Went to</th><th style={cell}>Reference</th><th style={right}>Pieces</th><th style={right}>Cost</th></tr></thead>
+                <tbody>
+                  {t.steps.map((s, i) => (
+                    <tr key={i}>
+                      <td style={cell}>{prettyDate(s.date)}</td>
+                      <td style={cell}>{s.kind === "SENT" ? `Sent to ${s.to}` : s.kind === "SOLD" ? `Sold at ${p.place}` : s.kind === "RETURNED" ? "Returned to the supplier" : "Stock count change"}</td>
+                      <td style={cell}>{s.ref}</td>
+                      <td style={right}>{pieces(s.qtyMilli)}</td>
+                      <td style={right}>{rupees(s.costPaise)}</td>
+                    </tr>
+                  ))}
+                  <tr><td style={cell} colSpan={3}><strong>Still at {p.place}</strong></td><td style={right}><strong>{pieces(t.leftQtyMilli)}</strong></td><td style={right}><strong>{rupees(t.leftCostPaise)}</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+          )))}
+          <p style={{ color: "#64748b", fontSize: 13 }}>Pieces are matched oldest first, item by item, at the place they were received. Pieces a branch later sends on show on that branch&rsquo;s own records.</p>
         </section>
 
         <nav className="no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>

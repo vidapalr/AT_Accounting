@@ -12,6 +12,12 @@
   background: #142c50;
   color: #fff;
   padding: 24px 14px;
+  /* Stays in view while the page scrolls (owner, 20 Dec 2026); a long menu scrolls on its own. */
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  height: 100vh;
+  overflow-y: auto;
 }
 
 .brand {
@@ -258,6 +264,9 @@
   .sidebar {
     width: 100%;
     padding: 12px;
+    position: static;
+    height: auto;
+    overflow-y: visible;
   }
 
   .brand {

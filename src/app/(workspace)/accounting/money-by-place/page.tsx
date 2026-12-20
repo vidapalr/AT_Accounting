@@ -11,8 +11,10 @@ import { byPerson, rollUp, type Movement, type PlaceNode } from "@/lib/capital-b
 import { loadInvestorMovements, loadOwnerMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PersonStatement from "@/components/money/PersonStatement";
 import { heldRows, NO_HELD, type HeldRow } from "@/lib/held-by-place";
-import { loadHeldLines, loadStockFlows } from "@/lib/held-by-place-data";
-import { branchInvestment, shareText, type BranchInvestment } from "@/lib/branch-investment";
+import { loadHeldLines } from "@/lib/held-by-place-data";
+import { loadStockFunding } from "@/lib/stock-funding-data";
+import { db } from "@/lib/db";
+import { branchInvestment, NO_STOCK, shareText, type BranchInvestment, type StockFunding } from "@/lib/branch-investment";
 
 type Props = { searchParams: Promise<{ tab?: string; to?: string; place?: string; person?: string; from?: string; saved?: string; error?: string }> };
 
@@ -122,28 +124,44 @@ function BranchBlock({ name, b }: { name: string; b: BranchInvestment }) {
       <td style={{ ...right, fontWeight: strong ? 700 : 400 }}>{value}</td>
     </tr>
   );
+  const head = (t: string) => <tr><td colSpan={2} style={{ ...cell, paddingTop: 16, fontWeight: 700, color: "#17253d" }}>{t}</td></tr>;
   return (
     <Section>
       <h3 style={{ marginTop: 0 }}>{name}</h3>
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", marginBottom: 12 }}>
-        <StatTile label="Investor's money still in" value={inr(b.investorStillIn)} note={`share today ${shareText(b.investorShareBp)}`} />
+        <StatTile label="Investor's money still in" value={inr(b.investorStillIn < 0n ? 0n : b.investorStillIn)} note={`share today ${shareText(b.investorShareBp)}`} />
         <StatTile label="Group's money still in" value={inr(b.groupStillIn)} note={`share today ${shareText(b.groupShareBp)}`} />
-        <StatTile label="Total in this branch" value={inr(b.total)} />
+        <StatTile label="Still owed to suppliers" value={inr(b.stock.owed)} note="for stock this branch got; nobody's investment" />
       </div>
+      {b.investorOverPaid && (
+        <Notice tone="warn">More was paid back to the investor for this branch ({inr(b.investorBack)}) than was put in for it ({inr(b.investorIn)}). Part of their money in may be booked to another place, or part of what was paid back was profit. Check it on the Statement tab; it is not counted in the shares.</Notice>
+      )}
       <table style={{ width: "100%", borderCollapse: "collapse" }} data-no-filters>
         <tbody>
-          {line("Investor's money put in", money(b.investorIn))}
-          {line("Paid back to the investor", money(b.investorBack))}
-          {line("Your own money put in for this branch", money(b.ownerIn), b.ownerBack > 0n ? `taken back ${inr(b.ownerBack)}` : undefined)}
-          {line("Sales and other money in, less bills paid for this branch", inr(b.trading), "in the group's own bank and cash")}
-          {line("Add: investor's and your money still in", inr(b.investorStillIn + b.ownerStillIn))}
-          {line("Less: profit paid to investors", money(b.profitPaid))}
-          {line("Less: stock sent from the warehouse (at cost)", money(b.stockIn))}
-          {line("Add: stock sent back (at cost)", money(b.stockOut))}
-          {line("This branch's own money position", inr(b.position), undefined, true)}
+          {head("1. The investor")}
+          {line("Put in for this branch", money(b.investorIn), "into the group's bank, or paid straight from their own account")}
+          {line("Paid back", money(b.investorBack))}
+          {head("2. Stock sent from the warehouse, and who paid for it")}
+          {line("Stock received (at cost)", money(b.stock.cost), "traced to its supplier bills, oldest pieces first")}
+          {line("Paid by the group", money(b.stock.group))}
+          {line("Paid by the investor", money(b.stock.investor))}
+          {line("Paid by you", money(b.stock.owner))}
+          {line("Still owed to the supplier", money(b.stock.owed))}
+          {head("3. This branch's money in the group's own bank and cash")}
+          {line("Sales and other money in", money(b.salesIn))}
+          {line("Investor's money paid into the group for this branch", money(b.investorInViaGroup))}
+          {line("Your money paid in for this branch", money(b.ownerInViaGroup))}
+          {line("Less: paid to the investor from the group", money(b.paidToInvestorsByGroup))}
+          {line("Branch money available in the group", inr(b.available), undefined, true)}
+          {line("Group paid for this branch: bills, expenses, deposits", money(b.groupPaidBills))}
+          {line("Group paid for its stock (from part 2)", money(b.stock.group))}
+          {line("Total the group paid for this branch", inr(b.groupPaid), undefined, true)}
           {b.groupBeyond > 0n
             ? line("Group paid beyond this branch's own and investor money", inr(b.groupBeyond), "counted as the group's investment in this branch", true)
             : line("Branch money the group is holding", inr(b.groupHolds), b.groupHolds > 0n ? `due first: investor's capital ${inr(b.capitalDueToInvestor)}; after that ${inr(b.leftAfterCapital)}` : undefined, true)}
+          {head("4. Shares today")}
+          {line("Investor's money still in", inr(b.investorStillIn < 0n ? 0n : b.investorStillIn), shareText(b.investorShareBp))}
+          {line("Group's money still in", inr(b.groupStillIn), `your money still in ${inr(b.ownerStillIn < 0n ? 0n : b.ownerStillIn)} + paid beyond ${inr(b.groupBeyond)} = ${shareText(b.groupShareBp)}`)}
         </tbody>
       </table>
     </Section>
@@ -167,7 +185,7 @@ async function Content({ searchParams }: Props) {
   const [places, ownerData, investors, brand, heldLines, stockFlows] = await Promise.all([
     loadPlaces(businessId), loadOwnerMovements(businessId, to), loadInvestorMovements(businessId, to), getBrand(businessId),
     q.tab === "held" || q.tab === "branches" ? loadHeldLines(businessId, to) : Promise.resolve([]),
-    q.tab === "branches" ? loadStockFlows(businessId, to) : Promise.resolve(new Map<number, { inCost: bigint; outCost: bigint }>()),
+    q.tab === "branches" ? loadStockFunding(db, businessId, to) : Promise.resolve(new Map<number, StockFunding>()),
   ]);
   const owner = ownerData.movements;
   const ownerName = user.full_name || "Owner";
@@ -217,7 +235,7 @@ async function Content({ searchParams }: Props) {
           const blocks = places.branches.map((br) => {
             const node = tree.find((n) => n.key === `B${br.id}`);
             const empty = { key: `B${br.id}`, label: br.name, level: 2 as const, divisionId: br.divisionId, branchId: br.id, totals: { ownerIn: 0n, ownerBack: 0n, investorsIn: 0n, investorsBack: 0n, profitPaid: 0n }, stillIn: 0n, people: [], own: [] };
-            return { br, b: branchInvestment(node ?? empty, held.get(`b${br.id}`) ?? NO_HELD, stockFlows.get(br.id) ?? { inCost: 0n, outCost: 0n }) };
+            return { br, b: branchInvestment(node ?? empty, held.get(`b${br.id}`) ?? NO_HELD, stockFlows.get(br.id) ?? NO_STOCK) };
           });
           return blocks.length === 0
             ? <Section><p style={muted}>No branches yet.</p></Section>

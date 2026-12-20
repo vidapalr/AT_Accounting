@@ -12,6 +12,8 @@ export type StatementEvent = {
   kind: StatementKind;
   ref: string;
   amount: bigint; // always positive
+  /** For a payment: the account it was paid from, in plain words (tracker 1.80, 20 Dec 2026). */
+  paidFrom?: string;
 };
 
 export type StatementRow = StatementEvent & {

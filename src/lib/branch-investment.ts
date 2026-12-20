@@ -1,74 +1,86 @@
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (20 Dec 2026, tracker 1.74 part 2, owner 20 Dec 18:07): how much each person, and the group, has in one
- * branch. Pure, no database: built from "Money in each place" (owner and investor money by place,
- * capital-by-place.ts), "Money held by the group" (held-by-place.ts) and the stock sent to and from the branch at
- * cost. It only shows figures; it changes no agreement.
- *
- * Rules decided by the owner:
- *  - the group's payments count as the group's investment in a branch only BEYOND the branch's own money and the
- *    investor's money (20 Dec 18:07);
- *  - stock is bought into the warehouse and then sent to the branches (no direct buying yet), so stock sent to a
- *    branch counts as the branch using that much money, at its cost; stock sent back counts the other way.
- *
- * The branch's own money position = its trading money in the group's accounts (sales and other money in, less what
- * was paid for it) + investor money still in + owner money still in (by any route: through the group's bank or paid
- * straight from their own account) - profit paid to investors - stock received at cost + stock sent back at cost.
- * (When every investor and owner payment goes through the group's accounts this equals "Money held by the group"
- * less the stock.) Above zero: the group is holding
- * the branch's money; investor capital is due back first, then profit. Below zero: the group has put that much of its
- * own money in, beyond the branch's money; that is the group's extra investment.
+ * branch. Pure, no database. It only shows figures; it changes no agreement.
+ * Change (20 Dec 2026, owner 18:53 "the numbers are mixed, not correct"): rebuilt on who actually paid.
+ * Before: the investor's money paid straight from their own bank was added in but what it paid for was never taken
+ * off, and stock sent to the branch was taken off in full even when the supplier was not yet paid, so the "own money
+ * position" was wrong (Srujana: ₹7,60,050). Now:
+ *  - the group side compares only money in the group's own bank and cash: what came in for the branch there (sales,
+ *    investor and your money paid in, less what the group paid to investors) against what the group paid for the
+ *    branch there (its bills, expenses and deposits) plus the group-paid part of the stock sent from the warehouse;
+ *  - stock sent from the warehouse is traced to its supplier bills (oldest pieces first) and split by who paid those
+ *    bills: the group, the investor, you, or still owed to the supplier (owed is nobody's investment);
+ *  - investor money paid back above what was put in for the branch is never shown as a negative share: it is flagged.
+ * Rules decided by the owner: group money counts only beyond the branch's own and investor money (20 Dec 18:07);
+ * stock is bought into the warehouse and sent to branches (no direct buying yet).
  */
 import type { PlaceNode } from "./capital-by-place.ts";
 import type { Held } from "./held-by-place.ts";
 
-export type StockFlow = { inCost: bigint; outCost: bigint };
+/** Stock sent to the branch at cost, split by who paid its supplier bills. */
+export type StockFunding = { cost: bigint; group: bigint; investor: bigint; owner: bigint; owed: bigint };
+export const NO_STOCK: StockFunding = { cost: 0n, group: 0n, investor: 0n, owner: 0n, owed: 0n };
 
 export type BranchInvestment = {
   investorIn: bigint; investorBack: bigint; investorStillIn: bigint;
+  /** True when more was paid back for this branch than was put in for it: check where the money in was booked. */
+  investorOverPaid: boolean;
   ownerIn: bigint; ownerBack: bigint; ownerStillIn: bigint;
-  held: bigint; trading: bigint; profitPaid: bigint; stockIn: bigint; stockOut: bigint;
-  /** The branch's own money position (see the header). */
-  position: bigint;
-  /** Group money put in beyond the branch's own and investor money (position below zero). */
-  groupBeyond: bigint;
-  /** Branch money the group is actually holding in its accounts: the position above zero, but never more than the
-   *  money really in the group's accounts for the branch (investor money paid straight to a supplier is not there). */
-  groupHolds: bigint;
-  /** Of what the group holds: investor capital due back first, then what is left. */
-  capitalDueToInvestor: bigint;
-  leftAfterCapital: bigint;
-  /** Money still in: investor, and the group (owner money still in + the extra beyond the branch's money). */
-  groupStillIn: bigint;
-  total: bigint;
-  /** Shares from money still in, in hundredths of a percent; null when nothing is in (shown as "—", never divided by 0). */
-  investorShareBp: number | null;
-  groupShareBp: number | null;
+  /** In the group's own bank and cash, for this branch. */
+  salesIn: bigint; investorInViaGroup: bigint; ownerInViaGroup: bigint; paidToInvestorsByGroup: bigint;
+  available: bigint;
+  groupPaidBills: bigint; stock: StockFunding; groupPaid: bigint;
+  groupBeyond: bigint; groupHolds: bigint;
+  capitalDueToInvestor: bigint; leftAfterCapital: bigint;
+  groupStillIn: bigint; total: bigint;
+  investorShareBp: number | null; groupShareBp: number | null;
 };
 
 const max0 = (v: bigint) => (v > 0n ? v : 0n);
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
 
-export function branchInvestment(node: PlaceNode, held: Held, stock: StockFlow): BranchInvestment {
+export function branchInvestment(node: PlaceNode, held: Held, stock: StockFunding): BranchInvestment {
   const t = node.totals;
   const investorStillIn = t.investorsIn - t.investorsBack;
   const ownerStillIn = t.ownerIn - t.ownerBack;
-  const trading = held.tookIn - held.paidFor + held.moved;
-  const position = trading + investorStillIn + ownerStillIn - t.profitPaid - stock.inCost + stock.outCost;
-  const groupBeyond = max0(-position);
-  const groupHolds = max0(min(position, held.held));
+  const salesIn = held.tookIn + held.moved;
+  const available = salesIn + held.investorIn + held.ownerIn - held.ownerOut - held.paidInvestors;
+  const groupPaid = held.paidFor + stock.group;
+  const groupBeyond = max0(groupPaid - available);
+  const groupHolds = max0(available - groupPaid);
   const capitalDueToInvestor = min(groupHolds, max0(investorStillIn));
   const groupStillIn = max0(ownerStillIn) + groupBeyond;
   const total = max0(investorStillIn) + groupStillIn;
-  // Basis points rounded down for the investor; the group gets the rest, so the two always add up to 100.00%.
+  // Investor rounded down, the group gets the rest: the two always add up to 100.00%.
   const investorShareBp = total > 0n ? Number((max0(investorStillIn) * 10000n) / total) : null;
   return {
-    investorIn: t.investorsIn, investorBack: t.investorsBack, investorStillIn,
+    investorIn: t.investorsIn, investorBack: t.investorsBack, investorStillIn, investorOverPaid: investorStillIn < 0n,
     ownerIn: t.ownerIn, ownerBack: t.ownerBack, ownerStillIn,
-    held: held.held, trading, profitPaid: t.profitPaid, stockIn: stock.inCost, stockOut: stock.outCost,
-    position, groupBeyond, groupHolds, capitalDueToInvestor, leftAfterCapital: groupHolds - capitalDueToInvestor,
+    salesIn, investorInViaGroup: held.investorIn, ownerInViaGroup: held.ownerIn - held.ownerOut, paidToInvestorsByGroup: held.paidInvestors,
+    available, groupPaidBills: held.paidFor, stock, groupPaid, groupBeyond, groupHolds,
+    capitalDueToInvestor, leftAfterCapital: groupHolds - capitalDueToInvestor,
     groupStillIn, total, investorShareBp, groupShareBp: investorShareBp === null ? null : 10000 - investorShareBp,
   };
+}
+
+/**
+ * Splits `cost` of stock from one bill by who paid that bill: paid amounts by group, investor and you, against the
+ * bill's total (after returns). Unpaid is the rest. Rounded down per payer; the rest goes to "owed", so the parts add
+ * up to the cost exactly. A bill paid more than its total is split by what was paid.
+ */
+export function splitByPayer(cost: bigint, bill: { total: bigint; group: bigint; investor: bigint; owner: bigint }): StockFunding {
+  const paid = bill.group + bill.investor + bill.owner;
+  const base = bill.total > paid ? bill.total : paid;
+  if (base <= 0n) return { cost, group: 0n, investor: 0n, owner: 0n, owed: cost };
+  const group = (cost * bill.group) / base;
+  const investor = (cost * bill.investor) / base;
+  const owner = (cost * bill.owner) / base;
+  return { cost, group, investor, owner, owed: cost - group - investor - owner };
+}
+
+export function addFunding(a: StockFunding, b: StockFunding): StockFunding {
+  return { cost: a.cost + b.cost, group: a.group + b.group, investor: a.investor + b.investor, owner: a.owner + b.owner, owed: a.owed + b.owed };
 }
 
 /** "82.50%" from basis points; "—" when there is nothing to share. */
