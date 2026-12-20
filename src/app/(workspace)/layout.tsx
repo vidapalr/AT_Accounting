@@ -22,6 +22,8 @@ import PageDownloads from "@/components/PageDownloads";
 import { financialYearLabel } from "@/lib/financial-year";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
+import QuickBar from "@/components/QuickBar";
+import { quickActionsFor } from "@/lib/quick-actions";
 import styles from "./workspace.module.css";
 
 export default function WorkspaceLayout({
@@ -51,6 +53,9 @@ async function WorkspaceContent({
   const activeDivisionId = divisions.length > 1 ? await getActiveDivisionId(user) : (divisions[0]?.id ?? 0);
 
   const sections = menuFor((href) => canOpenPath(user, href), parseModulesOff(await businessSetting(user.legal_business_id, "modules_off")));
+
+  // Tracker 1.78 (20 Dec 2026): quick-access icons, only for pages in this person's menu where they may enter.
+  const quick = quickActionsFor(user, new Set(sections.flatMap((s) => s.items.map((i) => i.href.split("?")[0]))));
 
   const searchable = sections.flatMap((section) =>
     section.items.map((item) => ({ label: item.label, href: item.href, hint: item.hint, group: section.label })));
@@ -105,6 +110,7 @@ async function WorkspaceContent({
           {children}
         </main>
       </div>
+      <QuickBar actions={quick} />
     </div>
   );
 }

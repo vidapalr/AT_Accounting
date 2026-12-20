@@ -182,6 +182,74 @@
   margin: 0 auto;
 }
 
+/* Tracker 1.78 (20 Dec 2026): quick-access icons, a slim column on the right; a bottom row on phones. */
+.quickBar {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  height: 100vh;
+  width: 76px;
+  flex: 0 0 76px;
+  background: #fff;
+  border-left: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 92px 6px 12px;
+}
+
+.quickItem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 4px;
+  border-radius: 8px;
+  color: #17253d;
+  text-decoration: none;
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.quickItem:hover,
+.quickItem:focus-visible {
+  background: #eef2f7;
+}
+
+.quickItemHere {
+  background: #e0ecff;
+  color: #1d4ed8;
+}
+
+@media (max-width: 800px) {
+  .quickBar {
+    position: fixed;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: auto;
+    width: auto;
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    border-left: none;
+    border-top: 1px solid #e2e8f0;
+    z-index: 30;
+  }
+
+  .quickItem {
+    flex: 1;
+    padding: 6px 2px;
+    font-size: 10px;
+  }
+
+  .mainArea {
+    padding-bottom: 72px; /* room for the bottom row of quick icons */
+  }
+}
+
 @media (max-width: 800px) {
   .workspace {
     flex-direction: column;
@@ -233,6 +301,7 @@
 }
 
 @media print {
+  .quickBar,
   .sidebar,
   .topbar {
     display: none !important;
