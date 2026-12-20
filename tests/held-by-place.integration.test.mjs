@@ -10,14 +10,14 @@ const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const C = 900000 + Math.floor(Math.random() * 4000) * 2;
 const ACC = { bank: C * 10 + 1, drawer: C * 10 + 2, invBank: C * 10 + 3, sales: C * 10 + 4 };
 const BR2 = C;
-let pool, load, rows, n = 0;
+let pool, load, rows, flows, n = 0;
 
 before(async () => {
   if (!enabled) return;
   const mysql = (await import("mysql2/promise")).default;
   pool = mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 4 });
-  ({ loadHeldLines: load } = await import("../src/lib/held-by-place-data.ts"));
+  ({ loadHeldLines: load, loadStockFlows: flows } = await import("../src/lib/held-by-place-data.ts"));
   ({ heldRows: rows } = await import("../src/lib/held-by-place.ts"));
   await pool.query("INSERT IGNORE INTO acct_app_users (id, full_name, password_hash, status) VALUES (1, 'Test owner', 'x', 'ACTIVE')");
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
@@ -74,4 +74,23 @@ test("1.74: held by the group for Branch 2 = sales in its group accounts, minus 
   assert.equal(b2.paidFor, 15000000n);
   assert.equal(b2.held, 15400000n, "₹2,00,000 + ₹5,000 + ₹99,000 − ₹1,50,000 = ₹1,54,000");
   assert.equal(r[0].total.held, 15400000n);
+});
+
+test("1.74 part 2: stock sent to and from a branch is read at cost, by the shop's branch, up to the date; the warehouse and another company are left out", { skip: !enabled }, async () => {
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_inventory_locations (id, legal_business_id, division_id, branch_id, location_code, location_name, location_type, created_by)
+                    VALUES (?, ?, 1, NULL, 'WH', 'Warehouse', 'CENTRAL_WAREHOUSE', 1), (?, ?, 1, ?, 'B2', 'Branch 2 shop', 'RETAIL', 1)`, [C, C, C + 1, C, BR2]);
+  let line = 0;
+  const mv = (biz, loc, type, cost, date = "2026-12-15") => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
+     VALUES (?, 1, ?, 1, ?, ?, 'STOCK_TRANSFER', 1, ?, ?, 1000, ?, 1)`, [biz, loc, date, type, ++line, type === "TRANSFER_IN" ? 20 : -20, cost]);
+  await mv(C, C, "TRANSFER_OUT", "20000.00");          // the warehouse sends 20 sarees
+  await mv(C, C + 1, "TRANSFER_IN", "20000.00");       // Branch 2 receives them
+  await mv(C, C + 1, "TRANSFER_OUT", "-5000.00");      // Branch 2 sends 5 back (a negative cost is read as its size)
+  await mv(C, C + 1, "TRANSFER_IN", "999.00", "2026-12-25"); // after the date asked
+  await mv(C, C + 1, "SALE", "3000.00");               // a sale is not a transfer
+  await mv(C + 1, C + 1, "TRANSFER_IN", "777.00");     // another company
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const f = await flows(C, "2026-12-19", pool);
+  assert.deepEqual(f.get(BR2), { inCost: 2000000n, outCost: 500000n });
+  assert.equal(f.size, 1, "the warehouse (no branch) is not a branch line");
 });

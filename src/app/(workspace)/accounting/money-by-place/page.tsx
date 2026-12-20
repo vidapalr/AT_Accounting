@@ -10,8 +10,9 @@ import PrintButton from "@/components/PrintButton";
 import { byPerson, rollUp, type Movement, type PlaceNode } from "@/lib/capital-by-place";
 import { loadInvestorMovements, loadOwnerMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PersonStatement from "@/components/money/PersonStatement";
-import { heldRows, type HeldRow } from "@/lib/held-by-place";
-import { loadHeldLines } from "@/lib/held-by-place-data";
+import { heldRows, NO_HELD, type HeldRow } from "@/lib/held-by-place";
+import { loadHeldLines, loadStockFlows } from "@/lib/held-by-place-data";
+import { branchInvestment, shareText, type BranchInvestment } from "@/lib/branch-investment";
 
 type Props = { searchParams: Promise<{ tab?: string; to?: string; place?: string; person?: string; from?: string; saved?: string; error?: string }> };
 
@@ -109,6 +110,47 @@ function HeldTable({ rows, base }: { rows: HeldRow[]; base: string }) {
 }
 
 /**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (20 Dec 2026, tracker 1.74 part 2): the "Investment in each branch" tab: one block per branch with the
+ * investor's money, the group's money (its own money in, plus what it paid beyond the branch's own and investor money),
+ * stock sent from the warehouse at cost, the branch's money position, and the shares it gives today. Shows only.
+ */
+function BranchBlock({ name, b }: { name: string; b: BranchInvestment }) {
+  const line = (label: string, value: string, note?: string, strong = false) => (
+    <tr>
+      <td style={{ ...cell, fontWeight: strong ? 700 : 400 }}>{label}{note && <div style={muted}>{note}</div>}</td>
+      <td style={{ ...right, fontWeight: strong ? 700 : 400 }}>{value}</td>
+    </tr>
+  );
+  return (
+    <Section>
+      <h3 style={{ marginTop: 0 }}>{name}</h3>
+      <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", marginBottom: 12 }}>
+        <StatTile label="Investor's money still in" value={inr(b.investorStillIn)} note={`share today ${shareText(b.investorShareBp)}`} />
+        <StatTile label="Group's money still in" value={inr(b.groupStillIn)} note={`share today ${shareText(b.groupShareBp)}`} />
+        <StatTile label="Total in this branch" value={inr(b.total)} />
+      </div>
+      <table style={{ width: "100%", borderCollapse: "collapse" }} data-no-filters>
+        <tbody>
+          {line("Investor's money put in", money(b.investorIn))}
+          {line("Paid back to the investor", money(b.investorBack))}
+          {line("Your own money put in for this branch", money(b.ownerIn), b.ownerBack > 0n ? `taken back ${inr(b.ownerBack)}` : undefined)}
+          {line("Sales and other money in, less bills paid for this branch", inr(b.trading), "in the group's own bank and cash")}
+          {line("Add: investor's and your money still in", inr(b.investorStillIn + b.ownerStillIn))}
+          {line("Less: profit paid to investors", money(b.profitPaid))}
+          {line("Less: stock sent from the warehouse (at cost)", money(b.stockIn))}
+          {line("Add: stock sent back (at cost)", money(b.stockOut))}
+          {line("This branch's own money position", inr(b.position), undefined, true)}
+          {b.groupBeyond > 0n
+            ? line("Group paid beyond this branch's own and investor money", inr(b.groupBeyond), "counted as the group's investment in this branch", true)
+            : line("Branch money the group is holding", inr(b.groupHolds), b.groupHolds > 0n ? `due first: investor's capital ${inr(b.capitalDueToInvestor)}; after that ${inr(b.leftAfterCapital)}` : undefined, true)}
+        </tbody>
+      </table>
+    </Section>
+  );
+}
+
+/**
  * Investors and owner > Money in each place (owner, 11 Dec 2026): what the owner and each investor put into the
  * group, each division and each branch, what they took back and what is still in. Owner only (it shows everyone's
  * money); each investor sees only their own on My investment.
@@ -119,12 +161,13 @@ async function Content({ searchParams }: Props) {
   const businessId = user.legal_business_id;
   const today = todayInIndia();
   const to = q.to && isDate(q.to) && q.to <= today ? q.to : today;
-  const tab = q.tab === "people" || q.tab === "statement" || q.tab === "held" ? q.tab : "places";
+  const tab = q.tab === "people" || q.tab === "statement" || q.tab === "held" || q.tab === "branches" ? q.tab : "places";
   const from = q.from && isDate(q.from) && q.from <= to ? q.from : undefined;
 
-  const [places, ownerData, investors, brand, heldLines] = await Promise.all([
+  const [places, ownerData, investors, brand, heldLines, stockFlows] = await Promise.all([
     loadPlaces(businessId), loadOwnerMovements(businessId, to), loadInvestorMovements(businessId, to), getBrand(businessId),
-    q.tab === "held" ? loadHeldLines(businessId, to) : Promise.resolve([]),
+    q.tab === "held" || q.tab === "branches" ? loadHeldLines(businessId, to) : Promise.resolve([]),
+    q.tab === "branches" ? loadStockFlows(businessId, to) : Promise.resolve(new Map<number, { inCost: bigint; outCost: bigint }>()),
   ]);
   const owner = ownerData.movements;
   const ownerName = user.full_name || "Owner";
@@ -166,9 +209,22 @@ async function Content({ searchParams }: Props) {
         <Notice tone="warn">{inr(noAgreement)} of supplier bills were paid from investors&rsquo; money with no agreement chosen, so they count at the division, not a branch. Choose their agreement on <Link href="/accounting/investment-accounts#investor-bills">Investor money by account</Link> (Agreement column, or &ldquo;Link all&rdquo;).</Notice>
       )}
 
-      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }, { key: "held", label: "Money held by the group" }]} />
+      <Tabs base={base} current={tab} tabs={[{ key: "places", label: "By place" }, { key: "people", label: "By person", count: persons.length }, { key: "statement", label: "Statement (dates)" }, { key: "held", label: "Money held by the group" }, { key: "branches", label: "Investment in each branch" }]} />
 
-      {tab === "held" ? (
+      {tab === "branches" ? (
+        (() => {
+          const held = new Map(heldRows(heldLines, places, brand.groupName).map((r) => [r.key, r.total]));
+          const blocks = places.branches.map((br) => {
+            const node = tree.find((n) => n.key === `B${br.id}`);
+            const empty = { key: `B${br.id}`, label: br.name, level: 2 as const, divisionId: br.divisionId, branchId: br.id, totals: { ownerIn: 0n, ownerBack: 0n, investorsIn: 0n, investorsBack: 0n, profitPaid: 0n }, stillIn: 0n, people: [], own: [] };
+            return { br, b: branchInvestment(node ?? empty, held.get(`b${br.id}`) ?? NO_HELD, stockFlows.get(br.id) ?? { inCost: 0n, outCost: 0n }) };
+          });
+          return blocks.length === 0
+            ? <Section><p style={muted}>No branches yet.</p></Section>
+            : <>{blocks.map(({ br, b }) => <BranchBlock key={br.id} name={br.name} b={b} />)}
+                <p style={muted}>Shares today are from money still in. They only show the figures: investor agreements do not change by themselves.</p></>;
+        })()
+      ) : tab === "held" ? (
         <HeldTable rows={heldRows(heldLines, places, brand.groupName)} base={base} />
       ) : tab === "statement" ? (
         <PersonStatement businessId={businessId} all={all} places={places} ownerName={ownerName} q={{ person: q.person, place: q.place, from, to }} />

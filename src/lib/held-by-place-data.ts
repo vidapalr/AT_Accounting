@@ -41,3 +41,24 @@ export async function loadHeldLines(businessId: number, to: string, q: Pick<type
     debit: paise(r.debit), credit: paise(r.credit),
   }));
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (20 Dec 2026, tracker 1.74 part 2): stock sent to and from each branch, at cost, up to the date (stock moves
+ * between shops and the warehouse). Read from the stock movements of transfers (TRANSFER_IN at the receiving shop,
+ * TRANSFER_OUT at the sending one), placed by the shop's own branch. An unreadable cost stops the page (never taken as
+ * zero).
+ */
+export async function loadStockFlows(businessId: number, to: string, q: Pick<typeof db, "execute"> = db): Promise<Map<number, { inCost: bigint; outCost: bigint }>> {
+  const [rows] = await q.execute<Row[]>(
+    `SELECT loc.branch_id,
+            CAST(COALESCE(SUM(CASE WHEN m.movement_type = 'TRANSFER_IN' THEN ABS(m.total_cost) ELSE 0 END), 0) AS CHAR) AS in_cost,
+            CAST(COALESCE(SUM(CASE WHEN m.movement_type = 'TRANSFER_OUT' THEN ABS(m.total_cost) ELSE 0 END), 0) AS CHAR) AS out_cost
+       FROM acct_stock_movements m
+       JOIN acct_inventory_locations loc ON loc.id = m.location_id AND loc.legal_business_id = m.legal_business_id
+      WHERE m.legal_business_id = ? AND m.movement_date <= ? AND m.movement_type IN ('TRANSFER_IN', 'TRANSFER_OUT') AND loc.branch_id IS NOT NULL
+      GROUP BY loc.branch_id`,
+    [businessId, to]
+  );
+  return new Map(rows.map((r) => [Number(r.branch_id), { inCost: paise(r.in_cost), outCost: paise(r.out_cost) }]));
+}
