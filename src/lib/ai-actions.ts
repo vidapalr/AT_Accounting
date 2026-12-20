@@ -25,10 +25,17 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
     image = { mediaType: photo.type as "image/jpeg", base64: Buffer.from(await photo.arrayBuffer()).toString("base64") };
   }
   const brand = await getBrand(user.legal_business_id);
-  const canPrepare = canAccess(user, "ai_work");
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (20 Dec 2026, review D25: AI-04): preparing drafts needs EDIT on "Assistant work", and buying costs reach the
+   * assistant only for people who may see purchases. Before: VIEW was enough to prepare drafts, and every lookup gave
+   * the buying cost.
+   */
+  const canPrepare = canAccess(user, "ai_work", "EDIT");
+  const seeCosts = canAccess(user, "purchases");
   const answer = await askAssistant(db, {
     businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question, image,
-    work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT" } : null,
+    work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT", seeCosts } : null,
   });
   const said = image ? `${question || "Read this photo"} [photo]` : question;
   return { turns: [...prev.turns, { role: "user" as const, text: said }, { role: "assistant" as const, text: answer }].slice(-20) };

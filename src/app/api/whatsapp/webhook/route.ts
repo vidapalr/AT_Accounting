@@ -11,6 +11,8 @@ import { loadBrand } from "@/lib/brand";
 import { recordWhatsAppPunch } from "@/lib/attendance-data";
 import { staffMessageToDraft } from "@/lib/ai/staff-whatsapp";
 import { acceptLetterOnWhatsApp } from "@/lib/letter-send";
+import { claimMessage, companyForMessage, finishMessage } from "@/lib/whatsapp-inbox";
+import { companyCount } from "@/lib/backup-dump";
 
 /**
  * Where WhatsApp (Meta Cloud API) delivers messages that employees send to the
@@ -80,9 +82,26 @@ export async function POST(request: NextRequest) {
   }
 
   const fallbackBusiness = await currentBusinessId();
+  const companies = await companyCount(db).catch(() => 2); // unknown count: treated as several (fail closed)
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
-      const BUSINESS_ID = (await businessIdForWhatsAppNumber(change.value?.metadata?.phone_number_id).catch(() => null)) ?? fallbackBusiness;
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (20 Dec 2026, review D25-09): the company comes from the WhatsApp number the message came to. Before: when
+       * that link was missing or could not be read, the message went to the default company. Now: the default is used
+       * only when the server holds one company; otherwise the messages are recorded as held and not handled.
+       */
+      const phoneNumberId = change.value?.metadata?.phone_number_id ?? null;
+      let lookupFailed = false;
+      const linked = await businessIdForWhatsAppNumber(phoneNumberId).catch((e) => { console.error("WhatsApp company lookup failed:", e); lookupFailed = true; return null; });
+      const company = companyForMessage(linked, lookupFailed, companies, fallbackBusiness);
+      if (company === null) {
+        for (const message of change.value?.messages ?? []) {
+          if (message.id) await claimMessage(db, { businessId: null, providerId: message.id, phoneNumberId, from: message.from ?? null, note: lookupFailed ? "company lookup failed" : "no company linked to this WhatsApp number" }).catch((e) => console.error("Held message not recorded:", e));
+        }
+        continue;
+      }
+      const BUSINESS_ID = company;
       for (const echo of change.value?.message_echoes ?? []) {
         // A person answered from the phone: the bot steps back.
         if (!echo.to) continue;
@@ -94,6 +113,19 @@ export async function POST(request: NextRequest) {
       }
       for (const message of change.value?.messages ?? []) {
         if (!message.from) continue;
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (20 Dec 2026, review D25: AI-02 / D25-04): each message is recorded once by its WhatsApp id before it is
+         * handled. Before: WhatsApp delivering the same message again ran it again (a second draft, punch or reply).
+         * Now: a repeat is skipped; a message that could not be recorded is not handled (it will be delivered again).
+         */
+        if (message.id) {
+          let claim: Awaited<ReturnType<typeof claimMessage>>;
+          try { claim = await claimMessage(db, { businessId: BUSINESS_ID, providerId: message.id, phoneNumberId, from: message.from }); }
+          catch (e) { console.error("WhatsApp message not recorded, left for WhatsApp to deliver again:", e); continue; }
+          if (claim === "repeat") continue;
+        }
+        let failed = false;
         // Read the words whether the person typed them or tapped a quick-reply/list option, so IN and
         // OUT are recognised in every case. A photo or voice note still has no text.
         const text =
@@ -144,7 +176,7 @@ export async function POST(request: NextRequest) {
           // Staff writing in plain words ("received 10 Kanchi sarees from Ravi Silks", "spent 200 on auto"):
           // the assistant turns it into a draft for the owner to approve, and replies in a line.
           if (text) {
-            const staffReply = await staffMessageToDraft(BUSINESS_ID, message.from, text);
+            const staffReply = await staffMessageToDraft(BUSINESS_ID, message.from, text, message.id ?? null);
             if (staffReply) {
               await sendWhatsAppText(message.from, staffReply).catch((e) => console.error("Staff assistant reply failed:", e));
               continue;
@@ -154,6 +186,10 @@ export async function POST(request: NextRequest) {
           await handleIncoming(BUSINESS_ID, { from: message.from, text, id: message.id ?? null, name });
         } catch (error) {
           console.error("WhatsApp message failed:", error);
+          failed = true; // stays RECEIVED in the inbox, so it can be found
+        } finally {
+          // Every way out of the handling above ("continue" included) passes here; only a failure is left RECEIVED.
+          if (!failed && message.id) await finishMessage(db, message.id).catch((e) => console.error("Inbox finish failed:", e));
         }
       }
     }

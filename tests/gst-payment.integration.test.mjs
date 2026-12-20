@@ -19,18 +19,29 @@ before(async () => {
     password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 6 });
   gst = await import("../src/lib/gst/payment-save.ts");
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
-  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [P, `GST pay ${P}`]);
+  await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?), (?, ?)", [P, `GST pay ${P}`, P + 1, `Other ${P + 1}`]);
   await pool.query("INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value) VALUES (?, 'gst_status', 'REGULAR'), (?, 'gst_effective_date', '2024-01-01'), (?, 'gst_state_code', '36')", [P, P, P]);
   await pool.query(`INSERT INTO acct_bank_accounts (id, legal_business_id, ownership_type, account_label, account_holder_name, bank_name, ifsc_code, account_type,
         account_number_encrypted, account_number_iv, account_number_auth_tag, account_number_last4, account_number_fingerprint, created_by, verification_status, status, can_send)
      VALUES (?, ?, 'BUSINESS', 'Ours', 'Us', 'Bank', 'TEST0000001', 'CURRENT', 'x', 'x', 'x', '0000', ?, 1, 'VERIFIED', 'ACTIVE', 1)`, [BANK, P, `fp-gst-${P}`]);
+  // Review D25 (GST-01): banks and drawers that must be refused: another company's, an investor's, an inactive one.
+  const bank = (id, biz, owner, status) => pool.query(`INSERT INTO acct_bank_accounts (id, legal_business_id, ownership_type, account_label, account_holder_name, bank_name, ifsc_code, account_type,
+        account_number_encrypted, account_number_iv, account_number_auth_tag, account_number_last4, account_number_fingerprint, created_by, verification_status, status, can_send)
+     VALUES (?, ?, ?, 'X', 'X', 'Bank', 'TEST0000001', 'CURRENT', 'x', 'x', 'x', '0000', ?, 1, 'VERIFIED', ?, 1)`, [id, biz, owner, `fp-gst-${id}`, status]);
+  await bank(P + 1, P + 1, "BUSINESS", "ACTIVE");
+  await bank(P + 2, P, "INVESTOR", "ACTIVE");
+  await bank(P + 3, P, "BUSINESS", "INACTIVE");
+  await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by, status)
+                    VALUES (?, ?, ?, 'Other drawer', 'SHOP_CASH', 'X', 1, 1, 'ACTIVE')`, [P + 1, P + 1, `G${P}`]);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
 });
 after(async () => {
   if (!enabled) return;
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
-  for (const t of ["acct_gst_payments", "acct_business_settings", "acct_bank_accounts", "acct_audit_events"]) await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [P]);
-  await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [P]);
+  for (const b of [P, P + 1]) {
+    for (const t of ["acct_gst_payments", "acct_business_settings", "acct_bank_accounts", "acct_cash_accounts", "acct_audit_events"]) await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [b]);
+    await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [b]);
+  }
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
 });
@@ -58,4 +69,23 @@ test("D18 regression: a period paid long ago (older than the latest 24 payments)
   const again = await gst.recordGstPaymentCore(user, form("2024-02"));
   assert.equal(again.ok, false, JSON.stringify(again)); assert.match(again.message, /already recorded/);
   assert.equal(await active("2024-02-01"), 1);
+});
+
+test("D25 GST-01 regression: a bank or drawer that is not this company's active paying account is refused; nothing saved, no history", { skip: !enabled }, async () => {
+  const try_ = async (account, ym) => {
+    const f = form(ym); f.set("account", account);
+    const before = Number((await pool.query("SELECT COUNT(*) AS n FROM acct_gst_payments WHERE legal_business_id = ?", [P]))[0][0].n);
+    const hist = Number((await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'GST_PAYMENT_RECORDED'", [P]))[0][0].n);
+    const r = await gst.recordGstPaymentCore(user, f);
+    assert.equal(r.ok, false, `${account}: ${r.message}`);
+    assert.match(r.message, /cannot pay GST/);
+    assert.equal(Number((await pool.query("SELECT COUNT(*) AS n FROM acct_gst_payments WHERE legal_business_id = ?", [P]))[0][0].n), before);
+    assert.equal(Number((await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'GST_PAYMENT_RECORDED'", [P]))[0][0].n), hist);
+  };
+  await try_("BANK:999999999", "2026-06");      // does not exist
+  await try_(`BANK:${P + 1}`, "2026-06");       // another company's
+  await try_(`BANK:${P + 2}`, "2026-06");       // an investor's bank
+  await try_(`BANK:${P + 3}`, "2026-06");       // inactive
+  await try_(`CASH:${P + 1}`, "2026-06");       // another company's drawer
+  assert.equal((await gst.recordGstPaymentCore(user, form("2026-06"))).ok, true, "this company's own active bank still pays");
 });

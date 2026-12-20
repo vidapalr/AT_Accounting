@@ -15,7 +15,8 @@
  * Held by the group = everything in minus everything out. Above zero: the group holds that place's money. Below zero:
  * the group has paid more for the place than came in for it.
  */
-export type HeldLine = { divisionId: number | null; branchId: number | null; sourceType: string | null; debit: bigint; credit: bigint };
+/** `reversal`: the line reverses an earlier entry of `sourceType`, so it takes the amount off that entry's column. */
+export type HeldLine = { divisionId: number | null; branchId: number | null; sourceType: string | null; debit: bigint; credit: bigint; reversal?: boolean };
 
 export type Held = {
   tookIn: bigint; investorIn: bigint; ownerIn: bigint;
@@ -32,10 +33,13 @@ const MOVES = new Set(["CASH_DEPOSIT", "CHANGE_SETTLEMENT"]);
 export function addLine(h: Held, l: HeldLine): Held {
   const t = l.sourceType ?? "";
   const n = { ...h, held: h.held + l.debit - l.credit };
+  // Review D25-08 (20 Dec 2026): a reversal's credit undoes money in, its debit undoes money out, in the same column.
+  const inn = l.reversal ? -l.credit : l.debit;
+  const out = l.reversal ? -l.debit : l.credit;
   if (MOVES.has(t)) n.moved += l.debit - l.credit;
-  else if (INVESTOR.has(t)) { n.investorIn += l.debit; n.paidInvestors += l.credit; }
-  else if (OWNER.has(t)) { n.ownerIn += l.debit; n.ownerOut += l.credit; }
-  else { n.tookIn += l.debit; n.paidFor += l.credit; }
+  else if (INVESTOR.has(t)) { n.investorIn += inn; n.paidInvestors += out; }
+  else if (OWNER.has(t)) { n.ownerIn += inn; n.ownerOut += out; }
+  else { n.tookIn += inn; n.paidFor += out; }
   return n;
 }
 

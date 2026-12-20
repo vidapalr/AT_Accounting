@@ -64,8 +64,12 @@ test("1.74: held by the group for Branch 2 = sales in its group accounts, minus 
   await entry(C, ACC.invBank, "77777.00");                                        // the investor's own bank: not the group's
   await entry(C, ACC.bank, "1234.00", { date: "2026-12-20" });                   // after the date asked
   await entry(C + 1, ACC.bank, "8888.00");                                        // another company
-  const wrong = await entry(C, ACC.bank, "3000.00");                              // entered wrongly, then reversed
-  await pool.query("INSERT INTO acct_journal_reversals (legal_business_id, original_journal_id, reversal_journal_id, reversal_reason, reversed_by) VALUES (?, ?, ?, 'test', 1)", [C, wrong, wrong]);
+  const wrong = await entry(C, ACC.bank, "3000.00");                              // entered wrongly on 10 Dec
+  const rev = await entry(C, ACC.bank, "3000.00", { out: true, date: "2026-12-12", source: "JOURNAL_REVERSAL" }); // reversed on 12 Dec
+  await pool.query("INSERT INTO acct_journal_reversals (legal_business_id, original_journal_id, reversal_journal_id, reversal_reason, reversed_by) VALUES (?, ?, ?, 'test', 1)", [C, wrong, rev]);
+  // Review D25-08: as of 11 Dec the wrong entry still counts (the books then had it); from 12 Dec its reversal takes it off.
+  const on11 = rows(await load(C, "2026-12-11", pool), { divisions: [{ id: 1, name: "Sarees" }], branches: [{ id: BR2, name: "Branch 2", divisionId: 1 }] }, "Group");
+  assert.equal(on11.find((x) => x.key === `b${BR2}`).total.held, 15700000n, "₹1,54,000 + ₹3,000 on 11 Dec");
   const lines = await load(C, "2026-12-19", pool);
   const r = rows(lines, { divisions: [{ id: 1, name: "Sarees" }], branches: [{ id: BR2, name: "Branch 2", divisionId: 1 }] }, "Group");
   const b2 = r.find((x) => x.key === `b${BR2}`).total;

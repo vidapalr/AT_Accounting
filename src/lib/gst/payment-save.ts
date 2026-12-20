@@ -49,16 +49,8 @@ async function save(user: { id: number; legal_business_id: number }, formData: F
   const cfg = await loadGstConfig(db, businessId);
   if (cfg.scheme === "NOT_REGISTERED") fail("GST is not switched on in GST settings.");
   const range = periodRange(cfg.scheme === "COMPOSITION" ? "QUARTER" : "MONTH", ym);
-  const p = await gstPeriod(businessId, range.from, range.to);
-  if (p.alreadyPaid) fail("GST for this period is already recorded. Remove that payment first to record it again.");
-  const f = paymentFigures(p);
-  const comp = cfg.scheme === "COMPOSITION" ? p.composition.tax.cgst + p.composition.tax.sgst : 0n;
-  const settled = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.settled;
-  const used = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.used;
-  const cashHeads = cfg.scheme === "COMPOSITION" ? 0n : f.cash.cgst + f.cash.sgst + f.cash.igst;
-  const cashTotal = cashHeads + f.rcm + comp + (fee ?? 0n);
-  if (cashTotal <= 0n && settled.cgst + settled.sgst + settled.igst === 0n) fail("There is nothing to pay for this period.");
 
+  let done = "";
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -75,6 +67,39 @@ async function save(user: { id: number; legal_business_id: number }, formData: F
       `SELECT payment_no FROM acct_gst_payments WHERE legal_business_id = ? AND status = 'ACTIVE' AND period_from <= ? AND period_to >= ? LIMIT 1 FOR UPDATE`,
       [businessId, range.to, range.from]);
     if (paidBefore.length > 0) { await conn.rollback(); fail(`GST for this period (or part of it) is already recorded as ${String(paidBefore[0].payment_no)}. Remove that payment first to record it again.`); }
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (20 Dec 2026, review D25: GST-01 / D25-01, P0): the account the GST is paid from is checked under the lock:
+     * a bank must be this company's own, active, verified bank that may pay; a drawer must be this company's own active
+     * drawer. Before: the number in the form was saved as it came, so a bank that does not exist, or another company's,
+     * was recorded and the payment could not reach the books. Now: refused, nothing saved.
+     */
+    if (bank) {
+      const [b] = await conn.execute<import("mysql2").RowDataPacket[]>(
+        `SELECT id FROM acct_bank_accounts WHERE id = ? AND legal_business_id = ? AND ownership_type = 'BUSINESS' AND status = 'ACTIVE' AND verification_status = 'VERIFIED' AND can_send = 1 FOR UPDATE`,
+        [Number(bank[1]), businessId]);
+      if (b.length !== 1) { await conn.rollback(); fail("That bank account cannot pay GST: it is not one of this company's active, verified bank accounts that can pay. Nothing was saved."); }
+    } else if (cash) {
+      const [c] = await conn.execute<import("mysql2").RowDataPacket[]>(
+        `SELECT id FROM acct_cash_accounts WHERE id = ? AND legal_business_id = ? AND status = 'ACTIVE' FOR UPDATE`, [Number(cash[1]), businessId]);
+      if (c.length !== 1) { await conn.rollback(); fail("That cash drawer cannot pay GST: it is not one of this company's active drawers. Nothing was saved."); }
+    }
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (20 Dec 2026, review D25-10): the figures are worked out here, after the lock and the checks above.
+     * Before: they were worked out before the save started, so a change saved in between could leave the amount out
+     * of date. Now: read at the moment of saving, while other GST payments wait.
+     */
+    const p = await gstPeriod(businessId, range.from, range.to);
+    if (p.alreadyPaid) { await conn.rollback(); fail("GST for this period is already recorded. Remove that payment first to record it again."); }
+    const f = paymentFigures(p);
+    const comp = cfg.scheme === "COMPOSITION" ? p.composition.tax.cgst + p.composition.tax.sgst : 0n;
+    const settled = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.settled;
+    const used = cfg.scheme === "COMPOSITION" ? { cgst: 0n, sgst: 0n, igst: 0n } : f.used;
+    const cashHeads = cfg.scheme === "COMPOSITION" ? 0n : f.cash.cgst + f.cash.sgst + f.cash.igst;
+    const cashTotal = cashHeads + f.rcm + comp + (fee ?? 0n);
+    if (cashTotal <= 0n && settled.cgst + settled.sgst + settled.igst === 0n) { await conn.rollback(); fail("There is nothing to pay for this period."); }
+
     /*
      * Author: Ravi Shanker Vidapalapati
      * Change (17 Dec 2026, tracker 1.70 part 2): GST paid from a cash drawer is checked against the cash in it on every
@@ -96,6 +121,7 @@ async function save(user: { id: number; legal_business_id: number }, formData: F
     );
     await audit(conn, { businessId, userId: user.id, action: "GST_PAYMENT_RECORDED", subject: "GST_PAYMENT", subjectId: ins.insertId, details: { payment_no: no, period: range.label, cash_total: pText(cashTotal) } });
     await conn.commit();
+    done = `GST paid for ${range.label}: ₹${pText(cashTotal)} from the account; ₹${pText(used.cgst + used.sgst + used.igst)} set off from input credit.`;
   } catch (e) {
     await conn.rollback().catch(() => {});
     if (e instanceof Stop) throw e;
@@ -104,6 +130,6 @@ async function save(user: { id: number; legal_business_id: number }, formData: F
   } finally {
     conn.release();
   }
-  return `GST paid for ${range.label}: ₹${pText(cashTotal)} from the account; ₹${pText(used.cgst + used.sgst + used.igst)} set off from input credit.`;
+  return done;
 }
 

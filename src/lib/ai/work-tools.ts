@@ -5,6 +5,8 @@ import "server-only";
  * assistant's own draft list (acct_ai_drafts): nothing reaches the books, stock or staff records until a
  * person approves the draft on "Assistant drafts to approve", which runs the normal screen's own save code.
  */
+import { createHash } from "node:crypto";
+import { isMissingColumn } from "@/lib/db-errors";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { checkDraft, DRAFT_WORDS } from "./draft-kinds";
@@ -13,14 +15,19 @@ import { customerBalances } from "@/lib/customer-balance";
 import { duesReminderText, waLink } from "./dues";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
-export type WorkContext = { businessId: number; userId: number | null; source: "CHAT" | "PHOTO" | "WHATSAPP"; fromPhone?: string | null; today: string; shop: string };
+/**
+ * `seeCosts`: the person may see buying costs (review D25, AI-01). Left out (staff on WhatsApp, anyone without the
+ * purchases screen) means no buying cost ever reaches the assistant. `messageId`: the WhatsApp message being answered
+ * (review D25, AI-02), so one message can make one draft of each thing however often it arrives.
+ */
+export type WorkContext = { businessId: number; userId: number | null; source: "CHAT" | "PHOTO" | "WHATSAPP"; fromPhone?: string | null; today: string; shop: string; seeCosts?: boolean; messageId?: string | null };
 
 const like = (s: unknown) => `%${String(s ?? "").trim().slice(0, 40).replace(/[%_]/g, "")}%`;
 
 export const WORK_TOOL_DEFS = [
   {
     name: "find_items",
-    description: "Find products by name, code or barcode words. Returns variantId (needed for drafts), name, size, colour, code, shop price, suggested price, last buying cost and stock in hand.",
+    description: "Find products by name, code or barcode words. Returns variantId (needed for drafts), name, size, colour, code, shop price, suggested price and stock in hand (and the last buying cost, only for people allowed to see it).",
     input_schema: { type: "object", properties: { search: { type: "string" } }, required: ["search"] },
   },
   {
@@ -88,10 +95,11 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
           ORDER BY p.product_name LIMIT 15`,
         [b, like(input.search), like(input.search), String(input.search ?? "").trim()]
       );
+      // Review D25 (AI-01): the buying cost is added only for a person allowed to see it; never for staff.
       return rows.map((r) => ({
         variantId: Number(r.id), name: [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" "), code: r.sku,
         shopPrice: r.shop_price == null ? null : Number(r.shop_price), suggestedPrice: r.suggested_price == null ? null : Number(r.suggested_price),
-        lastCost: r.last_cost == null ? null : Number(r.last_cost), inStock: Number(r.qty),
+        ...(ctx.seeCosts === true ? { lastCost: r.last_cost == null ? null : Number(r.last_cost) } : {}), inStock: Number(r.qty),
       }));
     }
     case "find_customers": {
@@ -143,10 +151,48 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       const kind = String(input.kind ?? "");
       const checked = checkDraft(kind, (input.details ?? {}) as Record<string, unknown>, ctx.today);
       if (!checked.ok) return { saved: false, problem: checked.error };
-      const [res] = await db.execute(
-        `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [b, kind, checked.summary.slice(0, 400), JSON.stringify(checked.payload), ctx.source, ctx.userId, ctx.fromPhone ?? null]
-      );
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (20 Dec 2026, review D25: AI-02): the same request never makes a second draft.
+       *  - From a WhatsApp message: the draft's key is made from the message id and the draft itself, and is unique per
+       *    company (migration 143), so the same message delivered again, or the assistant saving the same thing twice
+       *    for it, finds the first draft. Two different messages make two drafts.
+       *  - Without a message (the owner's chat): the same person's identical draft still waiting from the last 10
+       *    minutes is returned instead of a second one.
+       * Before: every call saved a new draft, so a repeat could become two approved records.
+       */
+      const payloadJson = JSON.stringify(checked.payload);
+      const sender = ctx.messageId ? `msg:${ctx.messageId}` : `who:${ctx.userId ?? ""}:${ctx.fromPhone ?? ""}`;
+      const key = ctx.messageId ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, payloadJson])).digest("hex") : null;
+      const already = async (): Promise<number | null> => {
+        const [rows] = key
+          ? await db.execute<Row[]>(`SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND draft_key = ? LIMIT 1`, [b, key])
+          : await db.execute<Row[]>(
+            `SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND kind = ? AND payload_json = ? AND source = ? AND status = 'WAITING'
+                AND created_by <=> ? AND from_phone <=> ? AND created_at >= NOW() - INTERVAL 10 MINUTE ORDER BY id DESC LIMIT 1`,
+            [b, kind, payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null]);
+        return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
+      };
+      const same = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
+      if (same !== null) return { saved: true, draftId: same, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+      let res: unknown;
+      try {
+        [res] = await db.execute(
+          `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone, draft_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null, key]
+        );
+      } catch (e) {
+        if (isMissingColumn(e)) {
+          // Migration 143 not run yet: saved as before, without the key.
+          [res] = await db.execute(
+            `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null]);
+        } else if ((e as { code?: string }).code === "ER_DUP_ENTRY") {
+          // The same message's draft was saved at the same moment by another delivery: that one stands.
+          const first = await already();
+          return { saved: true, draftId: first, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+        } else throw e;
+      }
       return { saved: true, draftId: Number((res as { insertId: number }).insertId), summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
     }
     default:

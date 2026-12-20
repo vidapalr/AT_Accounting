@@ -20,6 +20,8 @@ const REQUIRED = [
   "money-flow", "agreement-versions", "month-close", "operation-keys", "books-integrity", "integrity-fix",
   "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
   "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment", "advance-cancel", "funding-receipt", "held-by-place", "bill-payment",
+  // Review D25 (20 Dec 2026): company-only backups, one draft per message and the inbox, and the reviewer's probes.
+  "backup-company", "ai-draft-once", "review-d25-probes",
 ];
 /** Suites that run without tsx (plain type stripping). */
 const PLAIN = new Set(["money-flow"]);
