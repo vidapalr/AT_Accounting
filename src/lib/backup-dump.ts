@@ -9,6 +9,45 @@ type Row = RowDataPacket & Record<string, unknown>;
 const SKIP = new Set(["acct_sessions"]);
 const BATCH = 500;
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (20 Dec 2026, review D25: SAAS-01 / D25-06, P0): a company's own copy. Before: the backup copied every row of
+ * every table, so on a server with more than one company, one company's owner downloaded the others' records too.
+ * Now: with more than one company, the owner's backup holds only rows of their own company: a table with a company
+ * column is filtered by it; the tables below that have no company column are filtered through their parent; any
+ * other table without a company column is left out (deny by default) and named in the file's header. Temporary
+ * sign-in tables are never copied. The whole-server backup (every company) is not offered in the app then: it is the
+ * hosting provider's job (Hostinger backups or phpMyAdmin export by the server operator).
+ */
+const THROUGH_PARENT: Record<string, string> = {
+  acct_legal_businesses: "id = ?",
+  acct_app_users: "id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
+  acct_user_totp: "user_id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
+  acct_user_backup_codes: "user_id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
+  acct_asset_depreciation: "asset_id IN (SELECT id FROM acct_fixed_assets WHERE legal_business_id = ?)",
+  acct_staff_advance_recoveries: "advance_id IN (SELECT id FROM acct_staff_advances WHERE legal_business_id = ?)",
+  acct_purchase_order_lines: "order_id IN (SELECT id FROM acct_purchase_orders WHERE legal_business_id = ?)",
+  acct_party_setoff_lines: "setoff_id IN (SELECT id FROM acct_party_setoffs WHERE legal_business_id = ?)",
+  acct_offer_products: "offer_id IN (SELECT id FROM acct_offers WHERE legal_business_id = ?)",
+  acct_online_order_lines: "order_id IN (SELECT id FROM acct_online_orders WHERE legal_business_id = ?)",
+  acct_scenario_assumptions: "scenario_id IN (SELECT id FROM acct_financial_scenarios WHERE legal_business_id = ?)",
+};
+/** Never in a company copy: temporary sign-in, verification and delivery-log rows. */
+const NOT_IN_COMPANY_COPY = new Set(["acct_sessions", "acct_login_attempts", "acct_login_challenges", "acct_shop_sessions", "acct_shop_password_resets", "acct_shop_email_verifications", "acct_wa_delivery", "acct_wa_status_log"]);
+
+/** Which rows of a table belong in a company copy: a WHERE clause with one "?", or null when the table is left out. */
+export function companyFilter(table: string, hasCompanyColumn: boolean): string | null {
+  if (NOT_IN_COMPANY_COPY.has(table)) return null;
+  if (hasCompanyColumn) return "legal_business_id = ?";
+  return THROUGH_PARENT[table] ?? null;
+}
+
+/** How many companies this database holds (a company copy is used when it is more than one). */
+export async function companyCount(db: Pick<Pool, "query">): Promise<number> {
+  const [r] = await db.query<Row[]>(`SELECT COUNT(*) AS n FROM acct_legal_businesses`);
+  return Number(r[0]?.n ?? 0);
+}
+
 /** Which tables a backup holds: every accounting table (acct_*), except the temporary ones. */
 export async function backupTables(db: Pool): Promise<string[]> {
   const [rows] = await db.query<Row[]>(
@@ -30,29 +69,42 @@ const typeCast = (field: CastField) => (BLOBS.has(field.type) ? field.buffer() :
  */
 export async function* dumpSql(
   db: Pool,
-  done: (summary: { tables: number; rows: number; triggers: number; complete: boolean }) => Promise<void>
+  done: (summary: { tables: number; rows: number; triggers: number; complete: boolean; companyId?: number; leftOut?: string[] }) => Promise<void>,
+  /** Review D25 (SAAS-01): the company whose rows are copied. Required: a copy of every company is never made here. */
+  companyId?: number
 ): AsyncGenerator<string> {
+  if (!Number.isSafeInteger(companyId) || (companyId as number) <= 0) throw new Error("A backup is made for one company: the company is missing.");
+  const company = companyId as number;
   const conn = await db.getConnection();
   let rowTotal = 0;
   let triggerTotal = 0;
   let complete = true;
   try {
     const tables = await backupTables(db);
+    const [cols] = await db.query<Row[]>(
+      `SELECT table_name AS t FROM information_schema.columns WHERE table_schema = DATABASE() AND column_name = 'legal_business_id' AND table_name LIKE 'acct\\_%'`);
+    const withCompany = new Set(cols.map((c) => String(c.t)));
+    const plan = tables.map((t) => ({ table: t, where: companyFilter(t, withCompany.has(t)) }));
+    const leftOut = plan.filter((x) => x.where === null).map((x) => x.table);
     await conn.query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
 
-    yield `-- Accounting backup\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length}\n`;
-    yield `-- To restore: phpMyAdmin > choose the database > Import > choose this file. This REPLACES the data in these tables.\n\n`;
+    yield `-- Accounting backup of company ${company} only\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length - leftOut.length}\n`;
+    yield `-- Left out (not this company's own data): ${leftOut.join(", ") || "none"}\n`;
+    yield `-- To restore: into an EMPTY database (phpMyAdmin > new database > Import). It holds only this company's rows, so do not import it over a database that holds other companies.\n\n`;
     yield `SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET UNIQUE_CHECKS = 0;\nSET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';\n\n`;
 
-    for (const table of tables) {
+    for (const { table, where } of plan) {
+      if (where === null) continue;
       const [create] = await conn.query<Row[]>(`SHOW CREATE TABLE ${escapeId(table)}`);
       const ddl = String(create[0]["Create Table"]);
       yield `-- ${table}\nDROP TABLE IF EXISTS ${escapeId(table)};\n${ddl};\n\n`;
 
       for (let offset = 0; ; offset += BATCH) {
+        // Only this company's rows (review D25, SAAS-01), in a fixed order so batches never skip or repeat a row.
         const [rows, fields] = (await conn.query({
-          sql: `SELECT * FROM ${escapeId(table)} LIMIT ${BATCH} OFFSET ${offset}`,
+          sql: `SELECT * FROM ${escapeId(table)} WHERE ${where} ORDER BY 1 LIMIT ${BATCH} OFFSET ${offset}`,
+          values: [company],
           typeCast: typeCast as never,
         })) as unknown as [Row[], FieldPacket[]];
         if (rows.length === 0) break;
@@ -86,7 +138,7 @@ export async function* dumpSql(
 
     yield `\nSET FOREIGN_KEY_CHECKS = 1;\nSET UNIQUE_CHECKS = 1;\n-- End of backup\n`;
     await conn.query("COMMIT");
-    await done({ tables: tables.length, rows: rowTotal, triggers: triggerTotal, complete });
+    await done({ tables: tables.length - leftOut.length, rows: rowTotal, triggers: triggerTotal, complete, companyId: company, leftOut });
   } finally {
     await conn.query("ROLLBACK").catch(() => {});
     conn.release();

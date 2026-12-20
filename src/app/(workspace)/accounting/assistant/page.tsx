@@ -9,7 +9,8 @@ import { Notice, PageHeader } from "@/components/ui";
 
 async function Content() {
   const user = await requireAccess("reports");
-  const canPrepare = canAccess(user, "ai_work");
+  // Review D25 (AI-04, 20 Dec 2026): preparing drafts needs EDIT on assistant work; view-only sees the page only.
+  const canPrepare = canAccess(user, "ai_work", "EDIT");
   return (
     <main style={{ maxWidth: 900 }}>
       <PageHeader

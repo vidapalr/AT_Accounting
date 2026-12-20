@@ -4,6 +4,7 @@ import "server-only";
  * What the assistant may look up. Every tool only READS, always for the signed-in company, with
  * checked inputs and small answers. Nothing here can change a record.
  */
+import { customerBalances } from "@/lib/customer-balance";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { getProfitReport } from "@/lib/reports/report-data";
@@ -102,20 +103,24 @@ export async function runTool(db: Pool, businessId: number, name: string, input:
       return rows.map((r) => ({ item: [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" "), code: r.sku, qty: Number(r.qty), costValue: Number(r.value), shopPrice: r.shop_price == null ? null : Number(r.shop_price) }));
     }
     case "dues": {
-      const [customers] = await db.query<Row[]>(
-        `SELECT COALESCE(c.full_name, MAX(h.customer_name)) AS name,
-                SUM(h.grand_total) - COALESCE(SUM((SELECT SUM(p.amount) FROM acct_sales_payments p WHERE p.legal_business_id = h.legal_business_id AND p.sale_id = h.id AND p.status = 'RECORDED')), 0) AS due
-           FROM acct_sales_headers h LEFT JOIN acct_customers c ON c.id = h.customer_id
-          WHERE h.legal_business_id = ? AND h.status = 'POSTED' AND h.customer_id IS NOT NULL
-          GROUP BY h.customer_id, c.full_name HAVING due > 0.5 ORDER BY due DESC LIMIT 15`,
-        [businessId]
-      );
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (20 Dec 2026, review D25: AI-05): customers' dues come from the same calculation as the Customers screen
+       * (customerBalances: bills less payments, return value and credit they hold, and set-off with their supplier side).
+       * Before: the assistant had its own sum (bills less payments only), so a customer with ₹400 of return credit on
+       * ₹1,000 due was told ₹1,000 instead of ₹600.
+       */
+      const owed = await customerBalances(db, businessId, { includeSupplier: true });
+      const [people] = await db.query<Row[]>(`SELECT id, full_name FROM acct_customers WHERE legal_business_id = ?`, [businessId]);
+      const nameOfCustomer = new Map(people.map((p) => [Number(p.id), String(p.full_name)]));
+      const customers = [...owed.entries()].filter(([, b]) => b.net > 50n).sort((a, b) => (b[1].net > a[1].net ? 1 : b[1].net < a[1].net ? -1 : 0)).slice(0, 15)
+        .map(([id, b]) => ({ name: nameOfCustomer.get(id) ?? `Customer ${id}`, due: toNumber(b.net) }));
       const balances = await loadSupplierBalances(db, businessId);
       const [names] = await db.query<Row[]>(`SELECT id, supplier_name FROM acct_suppliers WHERE legal_business_id = ?`, [businessId]);
       const nameOf = new Map(names.map((n) => [Number(n.id), String(n.supplier_name)]));
       const suppliers = [...balances.values()].filter((b) => b.balance > 0n).sort((a, b) => (b.balance > a.balance ? 1 : -1)).slice(0, 15)
         .map((b) => ({ name: nameOf.get(b.supplierId) ?? `Supplier ${b.supplierId}`, weOwe: toNumber(b.balance) }));
-      return { customersOwe: customers.map((c) => ({ name: String(c.name), due: Number(c.due) })), weOweSuppliers: suppliers };
+      return { customersOwe: customers, weOweSuppliers: suppliers };
     }
     default:
       return { error: `Unknown tool ${name}` };

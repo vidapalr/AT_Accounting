@@ -160,6 +160,12 @@ export function roleDefaults(role: string): Partial<Record<Feature, AccessLevel>
 export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns"];
 
 export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (20 Dec 2026, review D25: AI-04): "Assistant work" is only ever doing (preparing and approving drafts), so
+   * it always needs EDIT; a VIEW grant gives nothing. Before: a VIEW grant let a person prepare drafts.
+   */
+  if (feature === "ai_work") level = "EDIT";
   const role = roleOf(who);
   if (feature === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;

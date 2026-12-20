@@ -40,7 +40,13 @@ export function billTrails(ins: TrailIn[], outs: TrailOut[], bills: ReadonlySet<
     let need = o.qtyMilli;
     for (const lot of lots.get(o.variantId) ?? []) {
       if (need <= 0n) break;
-      if (lot.left <= 0n || lot.date > o.date) continue;
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (20 Dec 2026, review D25: STOCK-01): a piece can only leave after it arrived: same date counts only when
+       * the receipt was recorded before the move (its sequence is lower). Before: on the same date a receipt recorded
+       * after a sale or transfer was used up by it, so the bill looked moved when it was not.
+       */
+      if (lot.left <= 0n || lot.date > o.date || (lot.date === o.date && lot.seq > o.seq)) continue;
       const take = need < lot.left ? need : lot.left;
       const cost = take === lot.left ? lot.costLeft : share(lot.costPaise, take, lot.qtyMilli);
       lot.left -= take; lot.costLeft -= cost; need -= take;

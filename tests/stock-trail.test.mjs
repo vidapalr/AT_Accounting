@@ -31,3 +31,11 @@ test("costs of the parts add up to the bill exactly, even when they do not divid
   assert.equal(total, P(100));
   assert.equal(t.leftQtyMilli, 0n);
 });
+
+test("D25 STOCK-01 regression: on the same date, a piece sent before the bill was received does not come from that bill", () => {
+  const [t] = billTrails([inn("NEW", "2026-12-15", 1, 1, 100, 20)], [out("2026-12-15", 1, 1, "SENT", "Branch A", "T1", 10)], new Set(["NEW"]));
+  assert.equal(t.leftQtyMilli, Q(1), "the bill's piece is still there");
+  assert.equal(t.steps.length, 0);
+  const [later] = billTrails([inn("NEW", "2026-12-15", 1, 1, 100, 20)], [out("2026-12-15", 1, 1, "SENT", "Branch A", "T2", 30)], new Set(["NEW"]));
+  assert.equal(later.leftQtyMilli, 0n, "recorded after the receipt: it does come from the bill");
+});

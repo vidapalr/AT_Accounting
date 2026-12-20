@@ -6,7 +6,11 @@ import { db } from "@/lib/db";
 import { dumpSql } from "@/lib/backup-dump";
 import { getBrand } from "@/lib/brand";
 
-/** Owner only: a full copy of the accounting data as a compressed SQL file. */
+/**
+ * Owner only: a copy of the accounting data of THIS company as a compressed SQL file.
+ * Change (20 Dec 2026, review D25: SAAS-01, P0), Ravi Shanker Vidapalapati: before, every company's rows; now only the
+ * signed-in owner's company (backup-dump.ts). The copy of the whole server is the hosting provider's job.
+ */
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
@@ -20,7 +24,7 @@ export async function GET() {
          VALUES (?, ?, 'BACKUP_DOWNLOADED', 'BACKUP', 0, ?)`,
         [user.legal_business_id, user.id, JSON.stringify(summary)]
       );
-    }),
+    }, user.legal_business_id),
     { objectMode: false, encoding: "utf8" }
   );
   const gzip = source.pipe(createGzip());

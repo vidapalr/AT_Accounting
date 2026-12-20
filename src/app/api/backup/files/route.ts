@@ -7,12 +7,23 @@ import { Readable } from "node:stream";
 import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
+import { companyCount } from "@/lib/backup-dump";
 
 /** Owner only: a compressed copy of uploaded documents and product photos/videos (the database backup does not hold these). */
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return new Response("Sign in first.", { status: 401 });
   if (user.role !== "GROUP_OWNER") return new Response("Not allowed.", { status: 403 });
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (20 Dec 2026, review D25: SAAS-01, P0): uploaded files are kept in one shared folder, not one per company.
+   * Before: any company's owner could download the whole folder, other companies' documents included. Now: while this
+   * server holds more than one company, the files copy is refused here; the server operator takes it from the hosting
+   * File Manager. With one company it works as before.
+   */
+  if ((await companyCount(db)) > 1) {
+    return new Response("This server holds more than one company, and uploaded files are kept together, so a files copy is not given here. Ask the server operator for it (Hostinger File Manager).", { status: 403 });
+  }
 
   const folders = [PRIVATE_BASE];
   if (process.env.MEDIA_DIR) {

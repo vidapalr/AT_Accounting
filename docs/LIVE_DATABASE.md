@@ -169,6 +169,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 140 | 140_transfer_part_states_and_receipt_fingerprint.sql | Unknown | 16 Dec 2026 | Owner | Run (owner: "all the 142 queries are available in the live db", 17 Dec 2026 20:10; check output not yet saved) | Needed by release 2026-12-16-d (after 139). Owner ran it on 16 Dec 2026; confirm with `scripts/verify-migrations.sql` |
 | 141 | 141_transfer_attempt_and_checked_parts.sql | Unknown | by 17 Dec 2026 | Owner | Run (owner: "all the 142 queries are available in the live db", 17 Dec 2026 20:10; check output not yet saved) | Needed by release 2026-12-17-a (prepared as 2026-12-16-f), live since 17 Dec 2026 11:45. Not confirmed on live: if it was not run, Pay a person refuses to make parts with a message. Confirm with `scripts/verify-migrations.sql` (corrected 17 Dec 2026) |
 | 142 | 142_transfer_check_outcomes.sql | Unknown | 17 Dec 2026 | Owner | Run (owner: "all the 142 queries are available in the live db", 17 Dec 2026 20:10; check output not yet saved) | Needed by release 2026-12-17-b (live 583b247). Confirm with `scripts/verify-migrations.sql` |
+| 143 | 143_ai_draft_key_and_whatsapp_inbox.sql | Pending |  |  | Not run yet | Needed by release 2026-12-20-d (review D25: one draft per WhatsApp message, message inbox). Run it before the merge. Safe to run twice. Without it, WhatsApp messages are handled as before (no protection against a repeated delivery) |
 
 ## Evidence (live checks)
 

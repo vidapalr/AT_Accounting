@@ -21,7 +21,7 @@ Scheduled jobs (automatic posting, WhatsApp reports) run for every company in tu
 ## Still shared by all companies on one installation (roadmap)
 
 - WhatsApp, Instagram, Facebook and email keys are server settings (one set). Per-company keys should move to the database, encrypted like bank numbers (`bank-crypto.ts`).
-- The SQL backup downloads the whole database; a per-company export is needed before hosting unrelated companies together.
+- The SQL backup (Backup page) holds only the signed-in owner's company (review D25, SAAS-01, 20 Dec 2026): rows filtered by company, child tables through their parent, temporary sign-in rows left out; restore it into an empty database. The whole-server copy is the hosting provider's job. Uploaded files are kept in one shared folder, so the in-app files backup is refused while the server holds more than one company (the operator copies them from the File Manager).
 - Country code 91, Indian time and rupees are assumed throughout.
 - Product attributes are size, colour and fabric; other trades need custom attribute sets.
 - There is no starter chart of accounts for a brand-new company yet; it must be loaded before posting.

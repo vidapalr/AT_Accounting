@@ -13,7 +13,7 @@ import { askAssistant, assistantReady } from "./assistant";
  * send, or null when this is not a staff number, the assistant is off, or the owner switched this off
  * (setting ai_staff_whatsapp = off). Staff never see business figures.
  */
-export async function staffMessageToDraft(businessId: number, from: string, text: string): Promise<string | null> {
+export async function staffMessageToDraft(businessId: number, from: string, text: string, messageId: string | null = null): Promise<string | null> {
   if (!assistantReady()) return null;
   if ((await businessSetting(businessId, "ai_staff_whatsapp").catch(() => "")) === "off") return null;
   const staff = await findStaffByPhone(businessId, from);
@@ -23,7 +23,8 @@ export async function staffMessageToDraft(businessId: number, from: string, text
     const answer = await askAssistant(db, {
       businessId, shop: brand.groupName, today: todayInIndia(), history: [],
       question: `WhatsApp message from staff member ${staff.name}: ${text.slice(0, 1000)}`,
-      work: { userId: null, source: "WHATSAPP", fromPhone: from.replace(/\D/g, "").slice(-10) },
+      // Review D25 (AI-02): the WhatsApp message id makes its drafts once; staff never get buying costs (AI-01).
+      work: { userId: null, source: "WHATSAPP", fromPhone: from.replace(/\D/g, "").slice(-10), messageId, seeCosts: false },
       staffName: staff.name,
     });
     return answer.slice(0, 900);
