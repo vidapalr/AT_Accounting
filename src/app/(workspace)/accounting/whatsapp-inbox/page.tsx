@@ -17,7 +17,7 @@ import { fieldFull, muted } from "@/lib/ui/styles";
 type Props = { searchParams: Promise<{ result?: string }> };
 
 const MESSAGES = {
-  done: { tone: "ok", text: "Done. The message was handled this time." },
+  done: { tone: "ok", text: "Done. The message was handled this time (work already saved earlier is not done again)." },
   failed: { tone: "error", text: "It failed again. The reason is shown on the message. You can try again later or close it." },
   "no-copy": { tone: "error", text: "This message arrived before the app kept the words of messages, so it cannot be run again. Ask the sender to send it again, then close it." },
   closed: { tone: "ok", text: "Closed. It stays in the history with your note." },
@@ -51,7 +51,7 @@ async function Content({ searchParams }: Props) {
                   <p style={{ margin: "0 0 4px" }}><strong>{r.name ?? "Unknown sender"}</strong> <span style={muted}>{r.from ?? ""} · {r.receivedAt}</span></p>
                   <p style={{ margin: "0 0 6px", whiteSpace: "pre-wrap" }}>{r.text ?? <span style={muted}>(no words kept)</span>}</p>
                   <p style={{ ...muted, margin: 0 }}>
-                    {r.stuck ? "Stopped part way" : "Failed"} · tried {r.attempts} time{r.attempts === 1 ? "" : "s"}
+                    {r.workDone ? "Work saved · reply not sent" : r.stuck ? "Stopped part way" : "Failed"} · tried {r.attempts} time{r.attempts === 1 ? "" : "s"}
                     {r.attempts >= MAX_ATTEMPTS && !r.stuck ? " · WhatsApp has stopped sending it again" : ""}
                     {r.lastError ? <><br />{r.lastError}</> : null}
                   </p>
@@ -59,7 +59,7 @@ async function Content({ searchParams }: Props) {
                 <div style={{ display: "grid", gap: 6, alignContent: "start" }}>
                   <form action={tryMessageAgainAction}>
                     <input type="hidden" name="id" value={r.providerId} />
-                    <SubmitButton label="Try again" />
+                    <SubmitButton label={r.workDone ? "Send the reply again" : "Try again"} />
                   </form>
                   <form action={closeMessageAction} style={{ display: "grid", gap: 4 }}>
                     <input type="hidden" name="id" value={r.providerId} />

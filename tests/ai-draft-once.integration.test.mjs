@@ -35,6 +35,7 @@ before(async () => {
 after(async () => {
   if (!enabled) return;
   await pool.query("DELETE FROM acct_ai_drafts WHERE legal_business_id = ?", [B]);
+  await pool.query("DELETE FROM acct_ai_requests WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_sales_returns WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_sales_headers WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_customers WHERE legal_business_id = ?", [B]);
@@ -173,4 +174,31 @@ test("D25-F03 regression: a Reports-only person is not offered or answered dues;
   assert.equal(customersOnly.weOweSuppliers, "not allowed", "suppliers owed need Purchases");
   const purchasesOnly = await runTool(pool, B, "dues", {}, (f) => f === "purchases");
   assert.equal(purchasesOnly.customersOwe, "not allowed");
+});
+
+// Added 21 Dec 2026 (review D26-02), Ravi Shanker Vidapalapati. Failed on b7e8178 (two drafts; no request claim).
+test("D26-02 regression: one chat request worded two ways by the assistant gives one draft; the request itself runs once", { skip: !enabled }, async () => {
+  const start = await draftsFor();
+  const chat = { source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-26` };
+  const spend = (note) => ({ kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note } });
+  const both = await Promise.all([runWorkTool(pool, ctx(chat), "save_draft", spend("Auto fare")), runWorkTool(pool, ctx(chat), "save_draft", spend("Auto transport fare"))]);
+  assert.equal(both[0].draftId, both[1].draftId, "the same expense, worded two ways: one draft");
+  assert.equal(await draftsFor(), start + 1);
+  const other = await runWorkTool(pool, ctx(chat), "save_draft", { kind: "SHOP_SPENDING", details: { amount: "50", drawerId: 1, drawerName: "Shop drawer", kind: "SUPPLIES", note: "Tea" } });
+  assert.notEqual(other.draftId, both[0].draftId, "a second, different action in the same request is its own draft");
+  const again = await runWorkTool(pool, ctx({ ...chat, requestId: `req-${runId}-27` }), "save_draft", spend("Auto fare"));
+  assert.notEqual(again.draftId, both[0].draftId, "a separate request for the same amount is a genuine second expense");
+
+  const claims = await import("../src/lib/ai/request-claim.ts");
+  const ref = `req-${runId}-claim`;
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "start", attempt: 1 });
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "running" }, "sent again while it runs: told to wait");
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 8), { claim: "running" }, "another person's reference shows nothing");
+  await claims.failChatRequest(pool, B, ref, 1, new Error("assistant down"));
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "start", attempt: 2 }, "after a failure: the next attempt");
+  await claims.finishChatRequest(pool, B, ref, 1, "late answer of attempt 1");
+  await claims.finishChatRequest(pool, B, ref, 2, "Saved 2 drafts.");
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "done", answer: "Saved 2 drafts." }, "finished: the same answer, no second run");
+  const both2 = await Promise.all([1, 2, 3].map(() => claims.claimChatRequest(pool, B, `${ref}-x`, 7)));
+  assert.equal(both2.filter((c) => c.claim === "start").length, 1, "three arrivals at once: one run");
 });
