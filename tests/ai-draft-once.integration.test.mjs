@@ -21,6 +21,7 @@ const ctx = (extra) => ({ businessId: B, userId: null, source: "WHATSAPP", fromP
 const note = (text) => ({ kind: "NOTE", details: { text } });
 // Changed 21 Dec 2026 (review D27-04): a request's drafts need its list of actions first (plan_actions, migration 147).
 const plan = (c, actions) => runWorkTool(pool, c, "plan_actions", { actions });
+// Changed 21 Dec 2026 (review D29-02): an action that moves money is listed with its amount (expect.amount).
 const draftsFor = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_ai_drafts WHERE legal_business_id = ?", [B]))[0][0].n);
 
 before(async () => {
@@ -188,8 +189,8 @@ test("D26-02 regression: one chat request worded two ways by the assistant gives
   const start = await draftsFor();
   const chat = { source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-26` };
   const spend = (note) => ({ kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note } });
-  await plan(ctx(chat), [{ kind: "SHOP_SPENDING", summary: "auto fare 200" }, { kind: "SHOP_SPENDING", summary: "tea 50" }]);
-  await plan(ctx({ ...chat, requestId: `req-${runId}-27` }), [{ kind: "SHOP_SPENDING", summary: "auto fare 200" }]);
+  await plan(ctx(chat), [{ kind: "SHOP_SPENDING", summary: "auto fare 200", expect: { amount: 200 } }, { kind: "SHOP_SPENDING", summary: "tea 50", expect: { amount: 50 } }]);
+  await plan(ctx({ ...chat, requestId: `req-${runId}-27` }), [{ kind: "SHOP_SPENDING", summary: "auto fare 200", expect: { amount: 200 } }]);
   const both = await Promise.all([runWorkTool(pool, ctx(chat), "save_draft", spend("Auto fare")), runWorkTool(pool, ctx(chat), "save_draft", spend("Auto transport fare"))]);
   assert.equal(both[0].draftId, both[1].draftId, "the same expense, worded two ways: one draft");
   assert.equal(await draftsFor(), start + 1);
@@ -233,7 +234,7 @@ test("D27-01 regression: a draft saved by the earlier version is found on retry,
   assert.equal(worded.draftId, old.insertId, "found by what it does, in other words");
   assert.equal(await draftsFor(), start, "nothing saved twice, nothing deleted");
   const other = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-legacy-2` });
-  await plan(other, [{ kind: "SHOP_SPENDING", summary: "auto fare" }]);
+  await plan(other, [{ kind: "SHOP_SPENDING", summary: "auto fare", expect: { amount: Number(details.amount) } }]);
   assert.notEqual((await runWorkTool(pool, other, "save_draft", { kind: "SHOP_SPENDING", details })).draftId, old.insertId, "a separate request is still its own");
 });
 
@@ -247,7 +248,7 @@ test("D27-04: a draft needs the request's list first; the list can grow but not 
   assert.deepEqual(listed.list.map((i) => [i.action, i.done]), [[1, false], [2, false]]);
   await runWorkTool(pool, c, "save_draft", { ...note("first"), action: 1 });
   assert.deepEqual((await pendingActions(pool, B, `chat:req-${runId}-plan`)).map((i) => i.summary), ["second"]);
-  const again = await plan(c, [{ kind: "NOTE", summary: "First" }, { kind: "SHOP_SPENDING", summary: "tea" }]);
+  const again = await plan(c, [{ kind: "NOTE", summary: "First" }, { kind: "SHOP_SPENDING", summary: "tea", expect: { amount: 30 } }]);
   assert.deepEqual(again.list.map((i) => i.summary), ["first", "second", "tea"], "kept, and one added; nothing removed");
   const wrongKind = await runWorkTool(pool, c, "save_draft", { kind: "ATTENDANCE", details: { employeeId: 1, employeeName: "x", date: "2026-12-20", status: "PRESENT" } });
   assert.equal(wrongKind.saved, false, "not on the list: refused");
@@ -264,4 +265,53 @@ test("D27: a stored chat answer carries the lookups it used, so it is shown agai
   assert.deepEqual(done.tools, ["dues", "profit"]);
   assert.equal(done.tools.every((t) => toolAllowed(t, (f) => f === "reports" || f === "customers" || f === "purchases")), true, "still allowed: shown");
   assert.equal(done.tools.every((t) => toolAllowed(t, (f) => f === "reports")), false, "lost Customers and Purchases: not shown again");
+});
+
+// Added 21 Dec 2026 (review D29-02). On d70aa87 a ₹2,000 draft finished an action asking for ₹200 (0 pending).
+test("D29-02 regression: a draft that does not match the action's amount, person or date is refused and the action stays to do", { skip: !enabled }, async () => {
+  const { pendingActions } = await import("../src/lib/ai/action-plan.ts");
+  const ref = `req-${runId}-d29`;
+  const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref });
+  const spend = (amount) => ({ kind: "SHOP_SPENDING", details: { amount, drawerId: 1, drawerName: "Shop drawer", kind: "OTHER", note: "expense" } });
+  const noAmount = await plan(c, [{ kind: "SHOP_SPENDING", summary: "expense" }]);
+  assert.equal(noAmount.listed, false, "a money action must say its amount");
+  assert.match(noAmount.problem, /amount/);
+  await plan(c, [{ kind: "SHOP_SPENDING", summary: "expense 200", expect: { amount: 200 } }]);
+  const wrong = await runWorkTool(pool, c, "save_draft", spend("2000"));
+  assert.equal(wrong.saved, false);
+  assert.match(wrong.problem, /amount ₹2000.00 but the message asked for ₹200.00/);
+  assert.equal((await pendingActions(pool, B, `chat:${ref}`)).length, 1, "still to do");
+  const [[n]] = await pool.query("SELECT COUNT(*) AS n FROM acct_ai_drafts WHERE legal_business_id = ? AND source_ref = ?", [B, `chat:${ref}`]);
+  assert.equal(Number(n.n), 0, "nothing saved");
+  const right = await runWorkTool(pool, c, "save_draft", spend("200"));
+  assert.equal(right.saved, true);
+  assert.equal((await pendingActions(pool, B, `chat:${ref}`)).length, 0);
+
+  // Person and date: an advance listed for Ravi on 19 Dec is not done by one for Suresh, or for another day.
+  const ref2 = `req-${runId}-d29b`;
+  const c2 = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref2 });
+  await plan(c2, [{ kind: "STAFF_ADVANCE", summary: "advance Ravi", expect: { amount: 500, person: "Ravi", date: "2026-12-19" } }]);
+  const adv = (name, date) => ({ kind: "STAFF_ADVANCE", details: { employeeId: 1, employeeName: name, amount: "500", account: "CASH:1", date } });
+  assert.match((await runWorkTool(pool, c2, "save_draft", adv("Suresh", "2026-12-19"))).problem, /person Suresh but the message named Ravi/);
+  assert.match((await runWorkTool(pool, c2, "save_draft", adv("Ravi Kumar", "2026-12-18"))).problem, /date 2026-12-18 but the message said 2026-12-19/);
+  const ok2 = await runWorkTool(pool, c2, "save_draft", adv("Ravi Kumar", "2026-12-19"));
+  assert.equal(ok2.saved, true, `Ravi Kumar is the Ravi named: ${JSON.stringify(ok2)}`);
+  assert.equal((await pendingActions(pool, B, `chat:${ref2}`)).length, 0);
+});
+
+// Added 21 Dec 2026 (review D29-01). On d70aa87 an answer with buying costs was shown again after Purchases was removed
+// (the lookup itself stayed allowed through Reports or Stock).
+test("D29-01 regression: a stored answer made with buying costs is not shown again once Purchases access is gone; older answers are never reused", { skip: !enabled }, async () => {
+  const claims = await import("../src/lib/ai/request-claim.ts");
+  const { storedAnswerAllowed, STORED_ANSWER_VERSION } = await import("../src/lib/ai/assistant.ts");
+  const ref = `req-${runId}-costs`;
+  await claims.claimChatRequest(pool, B, ref, 7);
+  await claims.finishChatRequest(pool, B, ref, 1, "Kanchi saree costs ₹4,500 to buy", [STORED_ANSWER_VERSION, "costs", "stock", "find_items"]);
+  const done = await claims.claimChatRequest(pool, B, ref, 7);
+  const withPurchases = (f) => ["stock", "reports", "purchases", "ai_work"].includes(f);
+  const withoutPurchases = (f) => ["stock", "reports", "ai_work"].includes(f);
+  assert.equal(storedAnswerAllowed(done.tools, withPurchases), true, "still allowed: shown");
+  assert.equal(storedAnswerAllowed(done.tools, withoutPurchases), false, "Purchases taken away: the costs are not shown again");
+  assert.equal(storedAnswerAllowed(["stock", "find_items"], withPurchases), false, "an answer stored before this check is not reused");
+  assert.equal(storedAnswerAllowed([STORED_ANSWER_VERSION, "stock"], withoutPurchases), true, "an answer made without costs stays available");
 });

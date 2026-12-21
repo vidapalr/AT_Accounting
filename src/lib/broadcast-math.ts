@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // Small rules for automatic WhatsApp messages. Plain functions so they can be tested.
 
 /** STOP / START words a customer may reply with. */
@@ -40,9 +42,17 @@ export function isBlockingCode(code: number | undefined): boolean {
   return code !== undefined && [190, 100, 132000, 132001, 132005, 132007, 132012, 132015, 132016, 133010].includes(code);
 }
 
-/** Key that stops the same arrival being sent twice to a customer. */
+/**
+ * Key that stops the same arrival being sent twice to a customer.
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D30-01): Before: the sorted numbers cut at 120 characters, so two different large sets
+ * of arrivals that start the same got the same key (the second could be taken as "already sent"). Now: up to 120
+ * characters it is the same as before (so earlier sends still match); longer lists get "h" and a SHA-256 of the whole
+ * list (64 characters), which cannot clash with a plain key (those start with a digit).
+ */
 export function eventKey(ids: number[]): string {
-  return [...new Set(ids)].sort((a, b) => a - b).join("-").slice(0, 120);
+  const plain = [...new Set(ids)].sort((a, b) => a - b).join("-");
+  return plain.length <= 120 ? plain : `h${createHash("sha256").update(plain).digest("hex")}`;
 }
 
 export function whatsappDigits(phone10: string): string | null {

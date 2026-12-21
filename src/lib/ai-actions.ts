@@ -5,7 +5,7 @@ import { canAccess } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
-import { askAssistant, toolAllowed, type ChatTurn } from "@/lib/ai/assistant";
+import { askAssistant, storedAnswerAllowed, STORED_ANSWER_VERSION, type ChatTurn } from "@/lib/ai/assistant";
 import { alreadySavedNote, claimChatRequest, failChatRequest, finishChatRequest, savedFor } from "@/lib/ai/request-claim";
 import { pendingActions } from "@/lib/ai/action-plan";
 import type { Feature } from "@/lib/access";
@@ -57,12 +57,14 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
     if (claim.claim === "running") return { ...prev, error: "This request is still being worked on. Wait a moment, then look at Assistant drafts to approve." };
     if (claim.claim === "done") {
       // Review D27 (21 Dec 2026): a stored answer is shown again only if the person may still see every lookup it used.
-      const still = claim.tools !== null && claim.tools.every((t) => toolAllowed(t, canSee));
+      // Review D29-01: and still may see buying costs if the answer was made with them.
+      const still = storedAnswerAllowed(claim.tools, canSee);
       return reply(still ? claim.answer : "This request was answered earlier, but your access has changed since (or the answer is from before this check), so it is not shown again. Ask it as a new question.");
     }
   }
   const attempt = claim.claim === "start" ? claim.attempt : 1;
-  const used: string[] = [];
+  // Review D29-01 (21 Dec 2026): what the stored answer depended on: the lookups (added as used), and buying costs.
+  const used: string[] = [STORED_ANSWER_VERSION, ...(seeCosts ? ["costs"] : [])];
   const earlier = canPrepare && requestId && attempt > 1 ? alreadySavedNote(await savedFor(db, user.legal_business_id, `chat:${requestId}`)) : "";
   try {
     const answer = await askAssistant(db, {

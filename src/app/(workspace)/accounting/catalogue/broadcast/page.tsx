@@ -122,7 +122,7 @@ async function Content({ searchParams }: Props) {
           {history.map(h => (
             <div key={String(h.id)} style={{ padding: "8px 0", borderTop: "1px solid #f1f5f9" }}>
               <Link href={`/accounting/catalogue/broadcast/${h.id}`}>{String(h.product_label)}</Link>
-              <span style={{ color: "#64748b" }}> · {String(h.at)} · {Number(h.sent)} of {Number(h.total)} sent{h.status === "DONE" ? "" : " (not finished)"}</span>
+              <span style={{ color: "#64748b" }}> · {String(h.at)} · {Number(h.sent)} of {Number(h.total)} sent{h.status === "DONE" ? "" : h.status === "PROBLEMS" ? " (finished with problems)" : " (not finished)"}</span>
             </div>
           ))}
         </section>

@@ -150,3 +150,26 @@ test("one click: customers who bought come first, then those who wrote on WhatsA
   const aud = await bc.audienceFor(B, "k-test");
   assert.deepEqual(aud.todo.map((c) => c.name), ["Bought", "Wrote to us", "Imported never bought", "Imported too"]);
 });
+
+// Added 21 Dec 2026 (review D30-06): on d70aa87 a lost answer during the commit was reported as "nothing was saved".
+test("D30-06: when the commit's answer is lost, the person is told it is not known (never 'nothing saved'); adding again is safe", { skip: !enabled }, async () => {
+  const rows = data.checkRows(list(5, 9600000000)).rows;
+  const lostAnswer = {
+    getConnection: async () => {
+      const conn = await pool.getConnection();
+      return new Proxy(conn, { get(t, k) {
+        if (k === "commit") return async () => { await t.commit(); throw Object.assign(new Error("connection lost after commit"), { code: "PROTOCOL_CONNECTION_LOST" }); };
+        const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
+      } });
+    },
+  };
+  const r = await data.saveContacts(lostAnswer, { businessId: C, userId: 1, rows, repeats: 0, optIn: false, today: "2026-12-21" });
+  assert.equal(r.ok, false);
+  assert.equal(r.unknown, true);
+  assert.doesNotMatch(r.problem, /nothing was saved/);
+  assert.match(r.problem, /not known/);
+  assert.equal(await count(C, "phone LIKE '960%'"), 5, "it was in fact saved");
+  const again = await data.saveContacts(pool, { businessId: C, userId: 1, rows, repeats: 0, optIn: false, today: "2026-12-21" });
+  assert.equal(again.added, 0);
+  assert.equal(again.alreadyCustomer, 5, "adding again does not duplicate");
+});

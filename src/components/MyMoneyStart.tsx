@@ -36,7 +36,9 @@ export default function MyMoneyStart({ start, today, rows, suggested }: { start:
         </Notice>
       )}
       <form action={setMyMoneyStartAction} style={{ display: "grid", gap: 10 }}>
-        {open ? <p style={{ ...muted, margin: 0 }}>Changing the date: the balances below are for the morning of {pretty(date)} only; for a new date, type that morning&rsquo;s balances again (review D28).</p> : null}
+        {open ? <p style={{ ...muted, margin: 0 }}>Changing the date: the balances below are for the morning of {pretty(date)} only. To use a new date, save it first with the balance boxes empty, then type that morning&rsquo;s balances.</p> : null}
+        {/* Review D28 follow-up (21 Dec 2026): the balances below belong to this saved start date; the server refuses them for another. */}
+        {open && start ? <input type="hidden" name="balances_for" value={start} /> : null}
         <label style={{ display: "grid", gap: 4, maxWidth: 220 }}>
           <span style={{ fontWeight: 600 }}>Start date</span>
           <input type="date" name="start_date" defaultValue={date} required style={field} />

@@ -155,7 +155,9 @@ export function readCsv(text: string): { list: { name: string; phones: string[] 
   const first = at("first name", "given name"), middle = at("middle name", "additional name"), last = at("last name", "family name", "surname");
   const phoneCols = head
     .map((h, i) => ({ h, i }))
-    .filter(({ h }) => /(phone|mobile|whatsapp|number)/.test(h) && !/(label|type)$/.test(h))
+    // Review D30-05 (21 Dec 2026): Before: any heading with "number" counted, so "Order Number" was read as a phone.
+    // Now: only headings that name a phone ("Phone", "Mobile", "WhatsApp", "Cell", "Contact number", "Phone 1 - Value").
+    .filter(({ h }) => /(phone|mobile|whatsapp|\bcell\b|\btel\b|contact (no|number)|mobile (no|number))/.test(h) && !/(label|type)$/.test(h))
     .map(({ i }) => i);
   if ((full < 0 && first < 0 && last < 0) || phoneCols.length === 0) {
     return { problem: "Could not find a Name column and a Phone column in the first row of the file." };

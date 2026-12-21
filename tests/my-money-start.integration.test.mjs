@@ -57,9 +57,11 @@ test("1.77: the start sets each account to the typed balance with one line dated
   const check = await start.startCheck(pool, B, OWNER, START, TODAY);
   assert.deepEqual(check.map((r) => [r.name, r.foundNow]), [["SBI savings", R(11500)], ["HDFC card", R(-4000)]], "what My money has for the start morning");
 
+  // Changed 21 Dec 2026 (review D28 follow-up): balances are typed for the saved start date, as on the screen.
+  await start.setStartDateOnly(pool, B, OWNER, START);
   // Two presses at the same moment: the second waits for the first and adds nothing.
   const typed = new Map([[BANK, R(12000)], [CARD, R(4200)]]);
-  const both = await Promise.all([start.setStart(pool, B, OWNER, START, TODAY, typed), start.setStart(pool, B, OWNER, START, TODAY, typed)]);
+  const both = await Promise.all([start.setStart(pool, B, OWNER, START, TODAY, typed, START), start.setStart(pool, B, OWNER, START, TODAY, typed, START)]);
   assert.deepEqual(both.map((x) => x.added).sort(), [0, 2]);
   assert.deepEqual(await lines(), [[BANK, "2026-12-09", "ADJUST_IN", "500.00"], [CARD, "2026-12-09", "ADJUST_OUT", "200.00"]]);
   assert.equal(await start.startOf(pool, B, OWNER), START);
@@ -81,7 +83,7 @@ test("1.77: something dated before the start changes later: flagged, and setting
   const bank = check.find((r) => r.accountId === BANK);
   assert.equal(bank.drift, true);
   assert.equal(bank.foundNow, R(12100));
-  const again = await start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(12000)]]));
+  const again = await start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(12000)]]), START);
   assert.equal(again.added, 1);
   assert.deepEqual((await lines()).at(-1), [BANK, "2026-12-09", "ADJUST_OUT", "100.00"]);
   assert.ok((await start.startCheck(pool, B, OWNER, START, TODAY)).every((r) => !r.drift));
@@ -91,7 +93,7 @@ test("1.77: something dated before the start changes later: flagged, and setting
 
 test("1.77: another owner's account is refused and nothing is saved; another owner sees no start", { skip: !enabled }, async () => {
   const before = (await lines()).length;
-  await assert.rejects(start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(1)], [OTHER_ACC, R(999)]])), /not one of yours/);
+  await assert.rejects(start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(1)], [OTHER_ACC, R(999)]]), START), /not one of yours/);
   assert.equal((await lines()).length, before, "the first account's line was not left behind");
   assert.equal(await start.startOf(pool, B, OTHER), null);
 });
@@ -141,7 +143,7 @@ test("D28-02 regression: when a figure cannot be read, the start is not saved (n
       return c;
     },
   };
-  await assert.rejects(start.setStart(failing, B, OWNER, START, TODAY, new Map([[BANK, R(5)]])), /Lost connection/);
+  await assert.rejects(start.setStart(failing, B, OWNER, START, TODAY, new Map([[BANK, R(5)]]), START), /Lost connection/);
   assert.equal((await lines()).length, before, "no correcting line saved");
   const [[row]] = await pool.query("SELECT balance FROM acct_personal_start_balances WHERE legal_business_id = ? AND account_id = ?", [B, BANK]);
   assert.equal(String(row.balance), "12000.00", "the earlier start balance is unchanged");
@@ -179,7 +181,7 @@ test("D28: an account opened after the start keeps its own opening figure; nothi
   const row = (await start.startCheck(pool, B, OWNER, START, TODAY)).find((r) => r.accountId === ins.insertId);
   assert.equal(row.openedAfter, true);
   const before = (await lines()).length;
-  const r = await start.setStart(pool, B, OWNER, START, TODAY, new Map([[ins.insertId, R(1)]]));
+  const r = await start.setStart(pool, B, OWNER, START, TODAY, new Map([[ins.insertId, R(1)]]), START);
   assert.equal(r.added, 0);
   assert.equal((await lines()).length, before);
 });
@@ -194,4 +196,38 @@ test("D28: the same idea sent twice at once is saved once; a changed target date
   await notesData.updateNote(pool, B, OWNER, ids[0], { notedOn: "2026-12-22", words: null, stage: null, targetDate: "2027-02-28" });
   const note = (await notesData.loadNotes(pool, B, OWNER)).find((x) => x.id === ids[0]);
   assert.deepEqual(note.updates.map((u) => u.words).filter(Boolean), ["Target date set to 2027-01-31", "Target date changed from 2027-01-31 to 2027-02-28"]);
+});
+
+// Added 21 Dec 2026 (review D28 follow-up, D30 round): on d70aa87 balances typed for one start date were saved for
+// another (the date box changed, or the start changed in another window); only the screen warned.
+test("D28 follow-up: balances are saved only for the start date they were typed for", { skip: !enabled }, async () => {
+  const before = (await lines()).length;
+  // The date box was changed to another day while the balances (typed for START) were sent with it.
+  await assert.rejects(start.setStart(pool, B, OWNER, "2026-12-05", TODAY, new Map([[BANK, R(99)]]), START), start.StartChanged);
+  // The start was changed in another window after this screen showed the balances for START.
+  await start.setStartDateOnly(pool, B, OWNER, "2026-12-08");
+  await assert.rejects(start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(99)]]), START), start.StartChanged);
+  // A screen from before this check sends no date for its balances.
+  await assert.rejects(start.setStart(pool, B, OWNER, START, TODAY, new Map([[BANK, R(99)]]), ""), start.StartChanged);
+  assert.equal((await lines()).length, before, "nothing saved");
+  await start.setStartDateOnly(pool, B, OWNER, START); // put the start back for the other tests
+});
+
+// Added 21 Dec 2026 (review D28-02 follow-up, D30 round): on d70aa87 a missing column in a business link read still
+// counted as "no business money", and the start correction was saved from the incomplete figure.
+test("D28-02 follow-up: a missing column in a linked read stops the start too (only a missing table means none)", { skip: !enabled }, async () => {
+  const before = (await lines()).length;
+  const missingColumn = {
+    getConnection: async () => {
+      const c = await pool.getConnection();
+      const real = c.execute.bind(c);
+      c.execute = async (sql, params) => {
+        if (/acct_cash_closings/i.test(sql) && /SELECT/i.test(sql)) throw Object.assign(new Error("Unknown column 'c.taken_owner_account_id'"), { code: "ER_BAD_FIELD_ERROR", errno: 1054 });
+        return real(sql, params);
+      };
+      return c;
+    },
+  };
+  await assert.rejects(start.setStart(missingColumn, B, OWNER, START, TODAY, new Map([[BANK, R(7)]]), START), /Unknown column/);
+  assert.equal((await lines()).length, before, "no correcting line saved");
 });

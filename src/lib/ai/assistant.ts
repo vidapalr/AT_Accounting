@@ -84,6 +84,20 @@ export const TOOL_ACCESS: Record<string, Feature[]> = {
   find_items: ["ai_work"], find_customers: ["customers"], find_suppliers: ["purchases"], find_staff: ["salary", "ai_work"],
   find_places: ["ai_work"], dues_reminders: ["customers"], save_draft: ["ai_work"], plan_actions: ["ai_work"],
 };
+/**
+ * Whether a stored chat answer may be shown again to this person.
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D29-01): Before: only the lookups were checked, but the same lookup gives buying costs
+ * only to people with Purchases access, so an answer with costs was shown again after Purchases was taken away. Now:
+ * an answer made with costs carries "costs" (needs Purchases), and every answer carries "v2"; answers stored before
+ * this check (no "v2") are never shown again.
+ */
+export const STORED_ANSWER_VERSION = "v2";
+export function storedAnswerAllowed(tools: string[] | null, canSee: ((f: Feature) => boolean) | undefined): boolean {
+  if (!tools || !tools.includes(STORED_ANSWER_VERSION)) return false;
+  return tools.filter((t) => t !== STORED_ANSWER_VERSION).every((t) => (t === "costs" ? Boolean(canSee?.("purchases")) : toolAllowed(t, canSee)));
+}
+
 /** Whether this person may be given this tool: any one of its features, as on the screens. */
 export function toolAllowed(name: string, canSee: ((f: Feature) => boolean) | undefined): boolean {
   const needs = TOOL_ACCESS[name];
