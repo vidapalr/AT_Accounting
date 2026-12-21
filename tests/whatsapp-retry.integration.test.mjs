@@ -10,6 +10,10 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 
 process.env.ANTHROPIC_API_KEY ??= "synthetic-test-key";
+// Changed 21 Dec 2026 (review D26-04): WhatsApp sending is switched on with fake keys, so replies are really sent (to
+// the faked graph.facebook.com) and a refusal can be tested.
+process.env.WHATSAPP_ACCESS_TOKEN ??= "synthetic-token";
+process.env.WHATSAPP_PHONE_NUMBER_ID ??= "synthetic-sender";
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const W = 860000 + Math.floor(Math.random() * 4000) * 2, OTHER = W + 1;
 const run = `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
@@ -20,16 +24,27 @@ let pool, processWebhook, inbox;
 // The AI provider and WhatsApp, faked. `ai` is a list of answers to give in turn: "fail" or a ready response body.
 let ai = [];
 let aiCalls = 0;
+let graph = [];          // answers WhatsApp gives to our replies in turn: 200 (default) or a refusal status
+let sent = [];           // replies WhatsApp accepted
+let asked = [];          // the question words the assistant was given
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.includes("api.anthropic.com")) {
     aiCalls++;
+    const body = JSON.parse(init.body);
+    const firstUser = body.messages.find((m) => m.role === "user");
+    if (typeof firstUser?.content === "string") asked.push(firstUser.content);
     const next = ai.shift() ?? "fail";
     if (next === "fail") return new Response("overloaded", { status: 529 });
     return new Response(JSON.stringify(next), { status: 200, headers: { "content-type": "application/json" } });
   }
-  if (u.includes("graph.facebook.com")) return new Response(JSON.stringify({ messages: [{ id: "wamid.sent" }] }), { status: 200 });
+  if (u.includes("graph.facebook.com")) {
+    const status = graph.shift() ?? 200;
+    if (status !== 200) return new Response(JSON.stringify({ error: { message: "synthetic refusal" } }), { status });
+    sent.push(JSON.parse(init.body).text?.body);
+    return new Response(JSON.stringify({ messages: [{ id: "wamid.sent" }] }), { status: 200 });
+  }
   return realFetch(url, init);
 };
 const saveNote = (text) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: `tu-${Math.random()}`, name: "save_draft", input: { kind: "NOTE", details: { text } } }] });
@@ -93,17 +108,74 @@ test("D25-F02 regression: the AI fails before the draft; the same message delive
   assert.deepEqual(await historyOf(id), ["1:RECEIVED", "1:FAILED", "2:RECEIVED", "2:DONE"]);
 });
 
-test("D25-F02: the draft was saved, then the AI failed; the retry does not make a second draft or ask the AI again", { skip: !enabled }, async () => {
+// Changed 21 Dec 2026 (review D26-05): before, the retry answered "already received" without asking the assistant, so
+// the unfinished part of a message was never done. Now it is told what is saved and does the rest.
+test("D26-05 regression: two requests in one message, the first saved, then the AI failed: the retry does only the second", { skip: !enabled }, async () => {
   const id = `wamid.${run}-b`;
-  ai = [saveNote("Received 10 Kanchi sarees"), "fail"];
-  assert.equal(await processWebhook(delivery(id, "received 10 kanchi sarees"), W), true);
+  const words = "received 3 kanchi sarees and spent 200 on transport";
+  ai = [saveNote("Received 3 Kanchi sarees"), "fail"];
+  assert.equal(await processWebhook(delivery(id, words), W), true);
   assert.equal((await row(id)).status, "FAILED");
-  assert.equal((await drafts(id)).length, 1, "the draft was saved before the failure");
-  const callsBefore = aiCalls;
-  assert.equal(await processWebhook(delivery(id, "received 10 kanchi sarees"), W), false);
-  assert.equal(aiCalls, callsBefore, "the retry sees the saved draft and does not ask again");
+  assert.equal((await drafts(id)).length, 1, "the first part was saved before the failure");
+  asked = [];
+  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s", name: "save_draft", input: { kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
+  // The assistant also saves the first part again, in other words: it is recognised as the same draft.
+  ai = [saveNote("Received 3 Kanchi sarees"), spend, finished];
+  assert.equal(await processWebhook(delivery(id, words), W), false);
+  assert.match(asked[0], /Already saved from this same request/, "the assistant is told what is already saved");
+  assert.match(asked[0], /Received 3 Kanchi sarees/);
+  const saved = await drafts(id);
+  assert.deepEqual(saved.map((d) => d.kind).sort(), ["NOTE", "SHOP_SPENDING"], "both parts, each once");
   assert.equal((await row(id)).status, "DONE");
+});
+
+// Added 21 Dec 2026 (review D26-04). Failed on b7e8178 (the refusal was ignored and the message counted as done).
+test("D26-04 regression: WhatsApp refuses the reply: the work stays saved once, only the reply is sent again", { skip: !enabled }, async () => {
+  const id = `wamid.${run}-r`;
+  ai = [saveNote("Spent 80 on tea"), finished];
+  graph = [503];
+  sent = [];
+  assert.equal(await processWebhook(delivery(id, "spent 80 on tea"), W), true, "asks WhatsApp to deliver again");
+  let r = (await pool.query("SELECT status, work_done, reply_text, replied_at, last_error FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]))[0][0];
+  assert.equal(r.status, "FAILED");
+  assert.equal(Number(r.work_done), 1, "the work is saved");
+  assert.equal(r.reply_text, "Saved for the owner.");
+  assert.equal(r.replied_at, null);
+  assert.match(String(r.last_error), /did not accept the reply/);
   assert.equal((await drafts(id)).length, 1);
+  const callsBefore = aiCalls;
+  assert.equal(await processWebhook(delivery(id, "spent 80 on tea"), W), false);
+  assert.equal(aiCalls, callsBefore, "the assistant is not asked again: the work was done");
+  assert.deepEqual(sent, ["Saved for the owner."], "the kept reply is sent");
+  r = (await pool.query("SELECT status, replied_at FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]))[0][0];
+  assert.equal(r.status, "DONE");
+  assert.notEqual(r.replied_at, null);
+  assert.equal((await drafts(id)).length, 1, "still one draft");
+});
+
+// Added 21 Dec 2026 (review D26-03). Failed on b7e8178 (the second delivery was a repeat; the message stayed held).
+test("D26-03 regression: held while the company could not be looked up, handled once it is known; unlinked stays held", { skip: !enabled }, async () => {
+  const id = `wamid.${run}-h`;
+  const held = await inbox.claimMessage(pool, { businessId: null, providerId: id, phoneNumberId: PN, from: STAFF, payload: { id }, note: "company lookup failed", holdReason: "LOOKUP_FAILED" });
+  assert.equal(held.claim, "held");
+  assert.equal((await inbox.claimMessage(pool, { businessId: OTHER, providerId: id, phoneNumberId: "another-number", from: STAFF })).claim, "repeat", "not taken through another number");
+  const again = await inbox.claimMessage(pool, { businessId: W, providerId: id, phoneNumberId: PN, from: STAFF });
+  assert.deepEqual(again, { claim: "retry", attempt: 2 });
+  const r = await row(id);
+  assert.equal(Number(r.legal_business_id), W);
+  assert.equal(r.status, "RECEIVED");
+
+  const un = `wamid.${run}-u`;
+  await inbox.claimMessage(pool, { businessId: null, providerId: un, phoneNumberId: PN, from: STAFF, payload: { id: un }, note: "no company linked to this WhatsApp number", holdReason: "UNLINKED" });
+  assert.equal((await inbox.claimMessage(pool, { businessId: W, providerId: un, phoneNumberId: PN, from: STAFF })).claim, "repeat", "an unlinked message is never taken by a company");
+  assert.equal((await row(un)).legal_business_id, null);
+  // Only the server operator assigns it, with the script.
+  const { spawnSync } = await import("node:child_process");
+  const out = spawnSync(process.execPath, ["scripts/assign-held-message.mjs", un, String(W)], { encoding: "utf8", env: process.env });
+  assert.equal(out.status, 0, out.stderr);
+  const a = await row(un);
+  assert.deepEqual([Number(a.legal_business_id), a.status], [W, "FAILED"], "assigned: its owner can now Try again");
+  assert.ok((await inbox.inboxProblems(pool, W)).some((p) => p.providerId === un));
 });
 
 test("D25-F02: after the attempt limit it waits for a person; Try again and Close are this company's only", { skip: !enabled }, async () => {

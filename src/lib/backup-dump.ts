@@ -5,8 +5,12 @@ import type { RowDataPacket } from "mysql2";
 
 type Row = RowDataPacket & Record<string, unknown>;
 
-/** Tables that must not be copied: login sessions are temporary and are not needed to restore. */
-const SKIP = new Set(["acct_sessions"]);
+/**
+ * Tables left out of a backup entirely. Change (21 Dec 2026, review D26-01): none any more. Before: the sign-in
+ * sessions table was left out whole, so after a restore into an empty database nobody could sign in. Now: its
+ * structure is written and its rows never are (NOT_IN_COMPANY_COPY).
+ */
+const SKIP = new Set<string>();
 const BATCH = 500;
 
 /**
@@ -29,6 +33,8 @@ const THROUGH_PARENT: Record<string, string> = {
   acct_offer_products: "offer_id IN (SELECT id FROM acct_offers WHERE legal_business_id = ?)",
   acct_online_order_lines: "order_id IN (SELECT id FROM acct_online_orders WHERE legal_business_id = ?)",
   acct_scenario_assumptions: "scenario_id IN (SELECT id FROM acct_financial_scenarios WHERE legal_business_id = ?)",
+  // Review D26-01 (21 Dec 2026): the company's own WhatsApp message history, through its messages.
+  acct_whatsapp_inbox_history: "inbox_id IN (SELECT id FROM acct_whatsapp_inbox WHERE legal_business_id = ?)",
 };
 /**
  * Never in a company copy: temporary sign-in, verification and delivery-log rows, and (review D25-F01, 21 Dec 2026)
@@ -115,17 +121,24 @@ export async function* dumpSql(
     await conn.query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
 
-    yield `-- Accounting backup of company ${company} only\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length - leftOut.length}\n`;
-    yield `-- Left out (not this company's own data): ${leftOut.join(", ") || "none"}\n`;
+    yield `-- Accounting backup of company ${company} only\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length} (rows of ${tables.length - leftOut.length})\n`;
+    yield `-- Structure only, no rows (not this company's own data, or sign-in secrets): ${leftOut.join(", ") || "none"}\n`;
     yield `-- Sign-in secrets are not in this file: after a restore, set the owner's password with scripts/reset-password.mjs, then give everyone else a new password (Users > Reset password); each person sets up the authenticator again. Tax-portal passwords are entered again.\n`;
     yield `-- To restore: into an EMPTY database (phpMyAdmin > new database > Import). It holds only this company's rows, so do not import it over a database that holds other companies.\n\n`;
     yield `SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET UNIQUE_CHECKS = 0;\nSET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';\n\n`;
 
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D26-01): every table's structure is in the file; only its rows are filtered. Before: a
+     * table whose rows were left out (sign-in sessions, authenticator, recovery codes, and tables of no one company)
+     * was left out whole, so a restore into an empty database had no session table and nobody could sign in. Now: such
+     * a table is created empty ("structure only"), and the company's WhatsApp history comes through its messages.
+     */
     for (const { table, where } of plan) {
-      if (where === null) continue;
       const [create] = await conn.query<Row[]>(`SHOW CREATE TABLE ${escapeId(table)}`);
       const ddl = String(create[0]["Create Table"]);
-      yield `-- ${table}\nDROP TABLE IF EXISTS ${escapeId(table)};\n${ddl};\n\n`;
+      yield `-- ${table}${where === null ? " (structure only: no rows in a company copy)" : ""}\nDROP TABLE IF EXISTS ${escapeId(table)};\n${ddl};\n\n`;
+      if (where === null) continue;
 
       for (let offset = 0; ; offset += BATCH) {
         // Only this company's rows (review D25, SAAS-01), in a fixed order so batches never skip or repeat a row.

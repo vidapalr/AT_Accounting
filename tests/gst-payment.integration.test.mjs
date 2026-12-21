@@ -126,3 +126,35 @@ test("D25-F06: GST settings changed while a payment waits for the company lock: 
     holder.release();
   }
 });
+
+// Added 21 Dec 2026 (review D26-06), Ravi Shanker Vidapalapati. On b7e8178 the settings were written one by one with
+// no lock: the first test saw them change while a payment held the company lock, the second left them half changed.
+test("D26-06 regression: GST settings wait for a payment holding the company lock, then save all together", { skip: !enabled }, async () => {
+  const { saveGstSettingsCore } = await import("../src/lib/gst/settings-save.ts");
+  const read = async () => Object.fromEntries((await pool.query("SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN ('gst_status', 'gst_composition_rate')", [P]))[0].map((r) => [r.setting_key, r.setting_value]));
+  const holder = await pool.getConnection();
+  try {
+    await holder.beginTransaction();
+    await holder.query("SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE", [P]);   // as a GST payment does first
+    const saving = saveGstSettingsCore(pool, P, 1, [["gst_status", "COMPOSITION"], ["gst_composition_rate", "1.5"]]);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal((await read()).gst_status, "REGULAR", "nothing changes while the payment holds the lock");
+    await holder.commit();
+    await saving;
+    assert.deepEqual(await read(), { gst_status: "COMPOSITION", gst_composition_rate: "1.5" }, "then both change together");
+    const [[a]] = await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'GST_SETTINGS_CHANGED'", [P]);
+    assert.ok(Number(a.n) >= 1, "with its audit line");
+  } finally {
+    holder.release();
+    await saveGstSettingsCore(pool, P, 1, [["gst_status", "REGULAR"], ["gst_composition_rate", "1"]]);
+  }
+});
+
+test("D26-06: a GST settings save that fails part way changes nothing", { skip: !enabled }, async () => {
+  const { saveGstSettingsCore } = await import("../src/lib/gst/settings-save.ts");
+  const [[before]] = await pool.query("SELECT setting_value AS v FROM acct_business_settings WHERE legal_business_id = ? AND setting_key = 'gst_status'", [P]);
+  const tooLong = "gst_" + "x".repeat(400); // longer than a setting name may be: the second statement fails
+  await assert.rejects(saveGstSettingsCore(pool, P, 1, [["gst_status", "COMPOSITION"], [tooLong, "1"]]));
+  const [[after]] = await pool.query("SELECT setting_value AS v FROM acct_business_settings WHERE legal_business_id = ? AND setting_key = 'gst_status'", [P]);
+  assert.equal(after.v, before.v, "the first setting was not left changed");
+});

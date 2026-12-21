@@ -217,3 +217,28 @@ export function draftOutcome(kind: DraftKind, url: string): { ok: boolean; link:
   if (saved) return { ok: true, link: url.slice(0, 300), message: saved.slice(0, 250) };
   return { ok: false, link: null, message: "It was not saved." };
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D26-02): what makes two drafts of one request the same action: the facts that would be
+ * saved (who, how much, which items and quantities, which account or drawer, which date), never the assistant's own
+ * wording (notes, descriptions, names it spelled). Before: the draft key used the whole payload, so "Auto fare ₹200"
+ * and "Auto transport fare ₹200" from the same request became two drafts. A note's text is its fact.
+ * Limitation: two genuinely separate items with the same facts in one message (₹200 on auto twice) count as one.
+ */
+export function actionFingerprint(kind: string, p: DraftPayload): string {
+  const lines = (v: unknown) => (Array.isArray(v) ? (v as Line[]).map((l) => [l.variantId, l.quantity, l.price]).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) : []);
+  const words = (v: unknown) => String(v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  switch (kind) {
+    case "SALE": return JSON.stringify([p.branchId, String(p.customerPhone ?? "") || words(p.customerName), p.date, lines(p.lines)]);
+    case "PURCHASE": return JSON.stringify([p.supplierId, p.locationId, p.date, words(p.invoiceNo), lines(p.lines)]);
+    case "PURCHASE_ORDER": return JSON.stringify([p.supplierId, p.locationId, p.date, lines(p.lines)]);
+    case "SHOP_SPENDING": return JSON.stringify([p.kind, p.amount, p.drawerId]);
+    case "STAFF_ADVANCE": return JSON.stringify([p.employeeId, p.amount, p.account, p.date]);
+    case "ATTENDANCE": return JSON.stringify([p.employeeId, p.date, p.status, p.inTime, p.outTime]);
+    case "PAYROLL": return JSON.stringify([p.month]);
+    case "LETTER": return JSON.stringify([p.employeeId, p.letterType]);
+    case "NOTE": return JSON.stringify([words(p.text)]);
+    default: return JSON.stringify(p);
+  }
+}

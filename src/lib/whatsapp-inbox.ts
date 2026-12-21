@@ -27,6 +27,8 @@ type Queryable = Pool | PoolConnection;
 type Row = RowDataPacket & Record<string, unknown>;
 export type Claim = "new" | "retry" | "repeat" | "held" | "no-inbox";
 export type ClaimResult = { claim: Claim; attempt: number };
+/** Why a message is held: the company could not be looked up at that moment, or the number is linked to no company. */
+export type HoldReason = "LOOKUP_FAILED" | "UNLINKED";
 
 /** How many times a message is tried by WhatsApp's own deliveries before it waits for a person. */
 export const MAX_ATTEMPTS = 3;
@@ -62,7 +64,7 @@ async function history(db: Queryable, providerId: string, attempt: number, statu
 
 export async function claimMessage(
   db: Queryable,
-  m: { businessId: number | null; providerId: string; phoneNumberId: string | null; from: string | null; note?: string; payload?: unknown; contactName?: string | null }
+  m: { businessId: number | null; providerId: string; phoneNumberId: string | null; from: string | null; note?: string; payload?: unknown; contactName?: string | null; holdReason?: HoldReason }
 ): Promise<ClaimResult> {
   const id = cut(m.providerId, 128) as string;
   const status = m.businessId === null ? "HELD" : "RECEIVED";
@@ -76,7 +78,7 @@ export async function claimMessage(
 
 async function claimIn(
   db: Queryable,
-  m: { businessId: number | null; providerId: string; phoneNumberId: string | null; from: string | null; note?: string; payload?: unknown; contactName?: string | null },
+  m: { businessId: number | null; providerId: string; phoneNumberId: string | null; from: string | null; note?: string; payload?: unknown; contactName?: string | null; holdReason?: HoldReason },
   id: string, status: string
 ): Promise<ClaimResult> {
   {
@@ -96,10 +98,32 @@ async function claimIn(
       return { claim: r.affectedRows === 0 ? "repeat" : m.businessId === null ? "held" : "new", attempt: 1 };
     }
     if (r.affectedRows === 1) {
+      if (m.businessId === null) {
+        await db.execute(`UPDATE acct_whatsapp_inbox SET hold_reason = ? WHERE provider_message_id = ?`, [m.holdReason ?? "UNLINKED", id])
+          .catch((e) => { if (!isMissingColumn(e)) throw e; }); // before 145: the note says why
+      }
       await history(db, id, 1, status, m.note ?? null, null);
       return { claim: m.businessId === null ? "held" : "new", attempt: 1 };
     }
     if (m.businessId === null) return { claim: "repeat", attempt: 0 };
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D26-03): a message held only because the company could not be looked up at that
+     * moment is taken by its company when it is delivered again and the company is now known, from the same WhatsApp
+     * number it came to. Before: it stayed held and every later delivery was skipped as a repeat. A message to a number
+     * linked to no company (UNLINKED) is never taken this way: only the server operator can assign it
+     * (scripts/assign-held-message.mjs).
+     */
+    const adopted = await db.execute<ResultSetHeader>(
+      `UPDATE acct_whatsapp_inbox SET status = 'RECEIVED', legal_business_id = ?, hold_reason = NULL, attempts = attempts + 1, claimed_at = NOW()
+        WHERE provider_message_id = ? AND legal_business_id IS NULL AND status = 'HELD' AND phone_number_id <=> ?
+          AND (hold_reason = 'LOOKUP_FAILED' OR (hold_reason IS NULL AND note = 'company lookup failed'))`,
+      [m.businessId, id, cut(m.phoneNumberId, 64)]).then(([x]) => x.affectedRows).catch((e) => { if (isMissingColumn(e)) return 0; throw e; });
+    if (adopted === 1) {
+      const attempt = await currentAttempt(db, id);
+      await history(db, id, attempt, "RECEIVED", "company now known: handled after being held", null);
+      return { claim: "retry", attempt };
+    }
     // Already recorded: try again only when the earlier attempt failed or is stuck, for the same company.
     const [u] = await db.execute<ResultSetHeader>(
       `UPDATE acct_whatsapp_inbox SET status = 'RECEIVED', attempts = attempts + 1, claimed_at = NOW()
@@ -169,6 +193,8 @@ export function companyForMessage(linked: number | null, lookupFailed: boolean, 
 export type InboxProblem = {
   providerId: string; from: string | null; name: string | null; text: string | null; status: string;
   attempts: number; lastError: string | null; receivedAt: string; stuck: boolean;
+  /** Review D26-04: the work is saved and only the reply is still to send. */
+  workDone: boolean;
 };
 
 /**
@@ -176,20 +202,27 @@ export type InboxProblem = {
  * company's. The time is shown in Indian time whatever clock the database server keeps (its own offset is taken off).
  */
 export async function inboxProblems(db: Queryable, businessId: number): Promise<InboxProblem[] | "needs-144"> {
+  const select = (extra: string) => db.execute<Row[]>(
+    `SELECT provider_message_id, from_phone, contact_name, payload_json, status, attempts, last_error${extra},
+            DATE_FORMAT(received_at - INTERVAL TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) MINUTE + INTERVAL 330 MINUTE, '%d %b %Y %H:%i') AS received,
+            (status = 'RECEIVED' AND claimed_at < NOW() - INTERVAL ${STUCK_MINUTES} MINUTE) AS stuck
+       FROM acct_whatsapp_inbox
+      WHERE legal_business_id = ? AND (status = 'FAILED' OR (status = 'RECEIVED' AND claimed_at < NOW() - INTERVAL ${STUCK_MINUTES} MINUTE))
+      ORDER BY id DESC`,
+    [businessId]);
   try {
-    const [rows] = await db.execute<Row[]>(
-      `SELECT provider_message_id, from_phone, contact_name, payload_json, status, attempts, last_error,
-              DATE_FORMAT(received_at - INTERVAL TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) MINUTE + INTERVAL 330 MINUTE, '%d %b %Y %H:%i') AS received,
-              (status = 'RECEIVED' AND claimed_at < NOW() - INTERVAL ${STUCK_MINUTES} MINUTE) AS stuck
-         FROM acct_whatsapp_inbox
-        WHERE legal_business_id = ? AND (status = 'FAILED' OR (status = 'RECEIVED' AND claimed_at < NOW() - INTERVAL ${STUCK_MINUTES} MINUTE))
-        ORDER BY id DESC`,
-      [businessId]);
+    let rows: Row[];
+    try {
+      [rows] = await select(", work_done");
+    } catch (e) {
+      if (!isMissingColumn(e)) throw e;
+      [rows] = await select(""); // before 145
+    }
     return rows.map((r) => ({
       providerId: String(r.provider_message_id), from: r.from_phone == null ? null : String(r.from_phone),
       name: r.contact_name == null ? null : String(r.contact_name), text: messageText(r.payload_json),
       status: String(r.status), attempts: Number(r.attempts), lastError: r.last_error == null ? null : String(r.last_error),
-      receivedAt: String(r.received), stuck: Number(r.stuck) === 1,
+      receivedAt: String(r.received), stuck: Number(r.stuck) === 1, workDone: Number(r.work_done ?? 0) === 1,
     }));
   } catch (e) {
     if (isMissingTable(e) || isMissingColumn(e)) return "needs-144";

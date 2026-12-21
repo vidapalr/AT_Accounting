@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { isMissingColumn } from "@/lib/db-errors";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
-import { checkDraft, DRAFT_WORDS } from "./draft-kinds";
+import { actionFingerprint, checkDraft, DRAFT_WORDS } from "./draft-kinds";
 import { LETTER_TYPES } from "@/lib/staff-letters";
 import { customerBalances } from "@/lib/customer-balance";
 import { duesReminderText, waLink } from "./dues";
@@ -169,7 +169,9 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       const payloadJson = JSON.stringify(checked.payload);
       const ref = ctx.messageId ? `wa:${ctx.messageId}` : ctx.requestId ? `chat:${ctx.requestId}` : null;
       const sender = ref ?? `who:${ctx.userId ?? ""}:${ctx.fromPhone ?? ""}`;
-      const key = ref ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, payloadJson])).digest("hex") : null;
+      // Review D26-02 (21 Dec 2026): the key is made from the action's facts (actionFingerprint), not the assistant's
+      // wording, so one request asking the same thing twice in other words still gives one draft.
+      const key = ref ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, actionFingerprint(kind, checked.payload)])).digest("hex") : null;
       const already = async (): Promise<number | null> => {
         const [rows] = key
           ? await db.execute<Row[]>(`SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND draft_key = ? LIMIT 1`, [b, key])

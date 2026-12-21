@@ -12,7 +12,8 @@ import "server-only";
 import { db } from "@/lib/db";
 import { findReporterByPhone, saveStockDrafts } from "@/lib/stock-drafts";
 import { handleIncoming } from "@/lib/bot/handle";
-import { sendWhatsAppText } from "@/lib/bot/send";
+import { botConfigured, sendWhatsAppText } from "@/lib/bot/send";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { optWord } from "@/lib/broadcast-math";
 import { loadBrand } from "@/lib/brand";
 import { recordWhatsAppPunch } from "@/lib/attendance-data";
@@ -33,6 +34,15 @@ export type IncomingMessage = {
   interactive?: { type?: string; button_reply?: { id?: string; title?: string }; list_reply?: { id?: string; title?: string } };
 };
 
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D26-04): the work a message asks for and the reply to it are tracked apart. Before: each
+ * step sent its own reply and ignored WhatsApp refusing it, so a message counted as done even when the staff member was
+ * never told. Now: the step returns its reply; once the work is saved the inbox records it (work_done, reply_text,
+ * migration 145); then the reply is sent, and a refusal throws, so the attempt is FAILED and the next attempt only sends
+ * the kept reply again: the expense, attendance or acceptance is not done twice. The customer chatbot keeps its own
+ * conversation and replies (not covered here).
+ */
 export async function handleWhatsAppMessage(BUSINESS_ID: number, message: IncomingMessage & { from: string }, contactName: string | null, attempt = 1): Promise<void> {
   // Read the words whether the person typed them or tapped a quick-reply/list option, so IN and
   // OUT are recognised in every case. A photo or voice note still has no text.
@@ -46,6 +56,21 @@ export async function handleWhatsAppMessage(BUSINESS_ID: number, message: Incomi
           : null;
   // Keep the last message received, so the Attendance register can show what actually arrived.
   await noteLastIncoming(BUSINESS_ID, message.from, message.type ?? "?", text).catch(() => {});
+  const earlier = message.id && attempt > 1 ? await workAlreadyDone(BUSINESS_ID, message.id) : null;
+  let reply: string | null;
+  if (earlier) {
+    reply = earlier.reply; // the work was saved on an earlier attempt: only its reply is still to send
+  } else {
+    const outcome = await doWork(BUSINESS_ID, message, text, contactName, attempt);
+    if (outcome === "chatbot") return;
+    reply = outcome.reply;
+    if (message.id) await markWorkDone(BUSINESS_ID, message.id, reply);
+  }
+  if (reply) await sendReply(BUSINESS_ID, message.from, reply, message.id ?? null);
+}
+
+/** Does what the message asks and returns the reply to send (null: none), or "chatbot" when the chatbot answered it. */
+async function doWork(BUSINESS_ID: number, message: IncomingMessage & { from: string }, text: string | null, contactName: string | null, attempt: number): Promise<{ reply: string | null } | "chatbot"> {
   // What a tapped button sends back (I accept on a staff letter carries LACCEPT:<id>).
   const replyId =
     message.type === "button" ? (message.button?.payload ?? null)
@@ -53,22 +78,13 @@ export async function handleWhatsAppMessage(BUSINESS_ID: number, message: Incomi
     : null;
   // A staff member accepting a letter sent to them (button or "I accept").
   const accepted = await acceptLetterOnWhatsApp(BUSINESS_ID, message.from, replyId, text, message.id ?? null);
-  if (accepted) {
-    await sendWhatsAppText(message.from, accepted).catch((e) => console.error("Acceptance reply failed:", e));
-    return;
-  }
+  if (accepted) return { reply: accepted };
   // STOP / START about offer messages work even when the bot is off.
   const word = optWord(text);
-  if (word) {
-    await handleOptWord(BUSINESS_ID, message.from, word);
-    return;
-  }
+  if (word) return { reply: await handleOptWord(BUSINESS_ID, message.from, word) };
   // Staff attendance: IN / OUT from the WhatsApp number saved on the staff record.
   const punchReply = await recordWhatsAppPunch(BUSINESS_ID, message.from, text, message.timestamp ? Number(message.timestamp) : null);
-  if (punchReply) {
-    await sendWhatsAppText(message.from, punchReply).catch((e) => console.error("Attendance reply failed:", e));
-    return;
-  }
+  if (punchReply) return { reply: punchReply };
   const reporter = text ? await findReporterByPhone(db, BUSINESS_ID, message.from) : null;
   if (reporter && text) {
     await saveStockDrafts({
@@ -78,18 +94,46 @@ export async function handleWhatsAppMessage(BUSINESS_ID: number, message: Incomi
       text,
       waMessageId: message.id ?? null,
     });
-    return;
+    return { reply: null };
   }
   // Staff writing in plain words ("received 10 Kanchi sarees from Ravi Silks", "spent 200 on auto"):
   // the assistant turns it into a draft for the owner to approve, and replies in a line.
   if (text) {
     const staffReply = await staffMessageToDraft(BUSINESS_ID, message.from, text, message.id ?? null, attempt);
-    if (staffReply) {
-      await sendWhatsAppText(message.from, staffReply).catch((e) => console.error("Staff assistant reply failed:", e));
-      return;
-    }
+    if (staffReply) return { reply: staffReply };
   }
   await handleIncoming(BUSINESS_ID, { from: message.from, text, id: message.id ?? null, name: contactName });
+  return "chatbot";
+}
+
+/** The work of this message saved on an earlier attempt, with the reply kept for it (null: not done yet, or before 145). */
+async function workAlreadyDone(businessId: number, providerId: string): Promise<{ reply: string | null } | null> {
+  try {
+    const [rows] = await db.execute<import("mysql2").RowDataPacket[]>(
+      `SELECT work_done, reply_text FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [providerId.slice(0, 128), businessId]);
+    return rows[0] && Number(rows[0].work_done) === 1 ? { reply: rows[0].reply_text == null ? null : String(rows[0].reply_text) } : null;
+  } catch (e) {
+    if (isMissingColumn(e) || isMissingTable(e)) return null;
+    throw e;
+  }
+}
+
+async function markWorkDone(businessId: number, providerId: string, reply: string | null): Promise<void> {
+  await db.execute(
+    `UPDATE acct_whatsapp_inbox SET work_done = 1, reply_text = ? WHERE provider_message_id = ? AND legal_business_id = ?`,
+    [reply, providerId.slice(0, 128), businessId]).catch((e) => { if (!isMissingColumn(e) && !isMissingTable(e)) throw e; });
+}
+
+/** Sends the reply; a refusal by WhatsApp throws (the work stays saved; the next attempt sends only the reply). */
+async function sendReply(businessId: number, to: string, reply: string, providerId: string | null): Promise<void> {
+  // Sending not set up on this server: the reply cannot go, so the message is not called done (it says why on the screen).
+  if (!botConfigured()) throw new Error("WhatsApp sending is not set up on this server, so the reply could not be sent. The work itself is saved.");
+  const ok = await sendWhatsAppText(to, reply);
+  if (!ok) throw new Error("WhatsApp did not accept the reply. The work itself is saved; only the reply will be sent again.");
+  if (providerId) {
+    await db.execute(`UPDATE acct_whatsapp_inbox SET replied_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ?`, [providerId.slice(0, 128), businessId])
+      .catch((e) => { if (!isMissingColumn(e) && !isMissingTable(e)) throw e; });
+  }
 }
 
 /**
@@ -108,11 +152,11 @@ async function noteLastIncoming(businessId: number, from: string, type: string, 
   );
 }
 
-/** A customer replied STOP or START: change their offers tick and answer. Free, because they just wrote to us. */
-async function handleOptWord(BUSINESS_ID: number, from: string, word: "STOP" | "START") {
+/** A customer replied STOP or START: change their offers tick; returns the answer to send (sent by sendReply). */
+async function handleOptWord(BUSINESS_ID: number, from: string, word: "STOP" | "START"): Promise<string | null> {
   const shop = (await loadBrand(BUSINESS_ID)).shopName;
   const phone = from.replace(/\D/g, "").slice(-10);
-  if (phone.length !== 10) return;
+  if (phone.length !== 10) return null;
   const [found] = await db.execute<import("mysql2").RowDataPacket[]>(
     `SELECT id FROM acct_customers WHERE legal_business_id = ? AND phone = ?`, [BUSINESS_ID, phone]);
   if (word === "STOP") {
@@ -121,15 +165,16 @@ async function handleOptWord(BUSINESS_ID: number, from: string, word: "STOP" | "
     } catch {
       await db.execute(`UPDATE acct_customers SET whatsapp_opt_in = 0 WHERE legal_business_id = ? AND phone = ?`, [BUSINESS_ID, phone]);
     }
-    await sendWhatsAppText(from, `You will not get offer messages from ${shop} any more. Reply START if you want them again.`);
+    return `You will not get offer messages from ${shop} any more. Reply START if you want them again.`;
   } else if (found.length) {
     try {
       await db.execute(`UPDATE acct_customers SET whatsapp_opt_in = 1, whatsapp_opted_out_at = NULL WHERE legal_business_id = ? AND phone = ?`, [BUSINESS_ID, phone]);
     } catch {
       await db.execute(`UPDATE acct_customers SET whatsapp_opt_in = 1 WHERE legal_business_id = ? AND phone = ?`, [BUSINESS_ID, phone]);
     }
-    await sendWhatsAppText(from, `Thank you. You will get new-stock messages from ${shop}. Reply STOP any time to stop them.`);
+    return `Thank you. You will get new-stock messages from ${shop}. Reply STOP any time to stop them.`;
   }
+  return null;
 }
 
 export type Incoming = {
@@ -154,7 +199,8 @@ export type Incoming = {
  * asked to deliver again (a message could not be recorded, or failed below the attempt limit).
  */
 export async function processWebhook(body: Incoming, fallbackBusiness: number): Promise<boolean> {
-  const companies = await companyCount(db).catch(() => 2); // unknown count: treated as several (fail closed)
+  let countFailed = false;
+  const companies = await companyCount(db).catch(() => { countFailed = true; return 2; }); // unknown count: treated as several (fail closed)
   let askAgain = false;
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
@@ -170,8 +216,13 @@ export async function processWebhook(body: Incoming, fallbackBusiness: number): 
       const company = companyForMessage(linked, lookupFailed, companies, fallbackBusiness);
       if (company === null) {
         for (const message of change.value?.messages ?? []) {
-          if (message.id) await claimMessage(db, { businessId: null, providerId: message.id, phoneNumberId, from: message.from ?? null, payload: message, note: lookupFailed ? "company lookup failed" : "no company linked to this WhatsApp number" })
+          // Review D26-03 (21 Dec 2026): held for a passing failure, WhatsApp is asked to deliver it again (it is then
+          // handled once the company is known); held because the number is linked to no company, it waits for the operator.
+          const passing = lookupFailed || (countFailed && linked === null);
+          if (message.id) await claimMessage(db, { businessId: null, providerId: message.id, phoneNumberId, from: message.from ?? null, payload: message,
+            note: passing ? "company lookup failed" : "no company linked to this WhatsApp number", holdReason: passing ? "LOOKUP_FAILED" : "UNLINKED" })
             .catch((e) => { console.error("Held message not recorded:", e); askAgain = true; });
+          if (passing) askAgain = true;
         }
         continue;
       }

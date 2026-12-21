@@ -10,6 +10,7 @@ import { requireAccess, requireGroupOwner, requireGroupWideChange } from "@/lib/
 import { GSTIN_PATTERN, GST_STATES, parseRate, validHsn } from "@/lib/gst";
 import { isMissingColumn } from "@/lib/db-errors";
 import { recordGstPaymentCore } from "@/lib/gst/payment-save";
+import { saveGstSettingsCore } from "@/lib/gst/settings-save";
 
 const STATUSES = new Set(["NOT_REGISTERED", "REGULAR", "COMPOSITION"]);
 
@@ -44,19 +45,8 @@ export async function saveGstSettingsAction(formData: FormData) {
     ["gst_effective_date", registered ? effective : ""],
     ["gst_composition_rate", compRate],
   ];
-  const [oldRows] = await db.query<import("mysql2").RowDataPacket[]>(
-    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN (?)`, [user.legal_business_id, values.map(([k]) => k)]);
-  const before = Object.fromEntries(oldRows.map((r) => [String(r.setting_key), String(r.setting_value)]));
-  const changed = values.filter(([k, v]) => (before[k] ?? "") !== v).map(([k, v]) => ({ setting: k, before: before[k] ?? null, after: v }));
-  if (changed.length) await audit(db, { businessId: user.legal_business_id, userId: user.id, action: "GST_SETTINGS_CHANGED", subject: "BUSINESS", subjectId: user.legal_business_id, details: { changed } });
-  for (const [key, value] of values) {
-    await db.execute(
-      `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
-      [user.legal_business_id, key, value, user.id]
-    );
-  }
+  // Review D26-06 (21 Dec 2026): all settings and the audit line in one save, under the company lock (settings-save.ts).
+  await saveGstSettingsCore(db, user.legal_business_id, user.id, values);
   revalidatePath("/accounting/gst-settings");
   redirect("/accounting/gst-settings?result=saved");
 }

@@ -45,6 +45,7 @@ export default function AssistantChat({ canPrepare = false }: { canPrepare?: boo
   // Review D25-F05 (21 Dec 2026): one reference per request; a new one only after an answer came back, so sending the
   // same request again (a double press, a slow screen) can never make a second draft.
   const requestRef = useRef<string>("");
+  const requestWords = useRef<string>("");
   useEffect(() => {
     if (!state.error) requestRef.current = "";
     if (!state.error) formRef.current?.reset();
@@ -94,7 +95,9 @@ export default function AssistantChat({ canPrepare = false }: { canPrepare?: boo
       <form
         ref={formRef}
         action={(fd: FormData) => {
-          if (!requestRef.current) requestRef.current = crypto.randomUUID();
+          // Review D26-02 (21 Dec 2026): the same words after a failure continue the same request; changed words are a new one.
+          const words = `${String(fd.get("question") ?? "").trim()}|${photo ? `${photo.name}:${photo.size}` : ""}`;
+          if (!requestRef.current || requestWords.current !== words) { requestRef.current = crypto.randomUUID(); requestWords.current = words; }
           fd.set("requestId", requestRef.current);
           if (photo) fd.set("photo", photo); else fd.delete("photo");
           setPhoto(null);
