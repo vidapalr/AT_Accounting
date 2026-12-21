@@ -6,7 +6,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import BroadcastRunner from "@/components/BroadcastRunner";
-import { broadcastSummary } from "@/lib/broadcast-send";
+import { broadcastSummary, settle } from "@/lib/broadcast-send";
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ go?: string; page?: string }> };
 const PAGE = 200;
@@ -36,6 +36,10 @@ async function Content({ params, searchParams }: Props) {
    * list of 1,600 showed wrong totals and too few waiting. Now: the counts come from every person on the list (in the
    * database), and the list itself is shown 200 a page. A customer removed since is still listed (no name).
    */
+  // Review D31-02/03: a list stuck "sending" with nobody waiting is closed when its page is opened.
+  await settle(db, user.legal_business_id, Number(id));
+  const [st] = await db.execute<RowDataPacket[]>(`SELECT status FROM acct_wa_broadcasts WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, Number(id)]);
+  bc[0].status = st[0]?.status ?? bc[0].status;
   const summary = await broadcastSummary(db, user.legal_business_id, Number(id));
   const queued = summary.waiting;
   const pages = Math.max(1, Math.ceil(summary.total / PAGE));

@@ -112,18 +112,32 @@ export async function sentToday(businessId: number): Promise<number> {
  * the people most likely to want the message get it first. The two tables' numbers are compared byte for byte
  * (their text settings differ, and a plain = stops the query).
  */
-export async function audienceFor(businessId: number, key: string, q: Pick<typeof db, "execute"> = db) {
+export async function audienceFor(businessId: number, eventIds: number[], q: Pick<typeof db, "execute"> = db) {
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (21 Dec 2026, review D31-01 and D30-01 retest): Before: "already got it" was matched by the send's key, which
+   * differs for the same arrivals across the upgrade (long lists now get a hashed key) and for overlapping groups. Now:
+   * by the arrival numbers themselves: a customer who already has ANY of these arrivals in an earlier send (sent,
+   * waiting, being sent or may have been sent), before or after the upgrade, is left out, so nobody hears about the
+   * same arrival twice. They can be reached with a send of only the arrivals that are new to them.
+   */
+  const ids = [...new Set(eventIds.filter((n) => Number.isSafeInteger(n) && n > 0))];
+  if (ids.length === 0) return { todo: [], alreadyGot: 0 };
+  const [had] = await q.execute<Row[]>(
+    `SELECT DISTINCT r.customer_id FROM acct_wa_broadcast_recipients r
+       JOIN acct_wa_broadcasts b ON b.id = r.broadcast_id AND b.legal_business_id = r.legal_business_id
+      WHERE r.legal_business_id = ? AND r.status IN ('QUEUED','SENDING','SENT','UNKNOWN')
+        AND (${ids.map(() => "FIND_IN_SET(?, REPLACE(b.event_ids, ' ', ''))").join(" OR ")})`,
+    [businessId, ...ids.map(String)]);
+  const got = new Set(had.map((r) => Number(r.customer_id)));
   const [rows] = await q.execute<Row[]>(
-    `SELECT c.id, c.full_name, c.phone,
-            EXISTS (SELECT 1 FROM acct_wa_broadcast_recipients r
-                     WHERE r.legal_business_id = c.legal_business_id AND r.customer_id = c.id AND r.event_key = ?
-                       AND r.status IN ('QUEUED','SENDING','SENT','UNKNOWN')) AS got
+    `SELECT c.id, c.full_name, c.phone
        FROM acct_customers c
       WHERE c.legal_business_id = ? AND c.status = 'ACTIVE' AND c.whatsapp_opt_in = 1 AND c.phone REGEXP '^[6-9][0-9]{9}$'
       ORDER BY EXISTS (SELECT 1 FROM acct_sales_headers s WHERE s.legal_business_id = c.legal_business_id AND s.customer_id = c.id) DESC,
                EXISTS (SELECT 1 FROM acct_whatsapp_inbox w WHERE w.legal_business_id = c.legal_business_id AND BINARY RIGHT(w.from_phone, 10) = BINARY c.phone) DESC,
-               c.id`, [key, businessId]);
-  const todo = rows.filter((r) => !Number(r.got));
+               c.id`, [businessId]);
+  const todo = rows.filter((r) => !got.has(Number(r.id)));
   return { todo: todo.map((r) => ({ id: Number(r.id), name: String(r.full_name), phone: String(r.phone) })), alreadyGot: rows.length - todo.length };
 }
 

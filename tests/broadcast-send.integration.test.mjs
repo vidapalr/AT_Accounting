@@ -44,9 +44,11 @@ async function company(count, { events = [1, 2] } = {}) {
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   return { C, customers: ids, arrival: { productId: 1, label: "New arrivals: A, B", imageId: 1, many: true, eventIds } };
 }
-const audience = (conn, biz, key) => data.audienceFor(biz, key, conn);
+// Changed 21 Dec 2026 (review D31-01): the audience is found by the arrival numbers, not the send's key.
+const audience = (conn, biz, ids) => data.audienceFor(biz, ids, conn);
 const make = (c, extra = {}) => send.createBroadcast(pool, { businessId: c.C, userId: 1, arrival: c.arrival, template: "new_stock", language: "en", expectedCount: c.customers.length, audience, ...extra });
 const status = async (id) => Object.fromEntries((await pool.query("SELECT status, COUNT(*) AS n FROM acct_wa_broadcast_recipients WHERE broadcast_id = ? GROUP BY status", [id]))[0].map((r) => [r.status, Number(r.n)]));
+// Changed 21 Dec 2026 (owner's #132012): the sender gets the values to fill the template with.
 const fakeOk = (calls) => async (digits) => { calls.push(digits); await new Promise((r) => setTimeout(r, 15)); return { ok: true, id: `wamid.${digits}.${calls.length}` }; };
 const run = (c, id, sender, dailyMax = 1000) => send.sendNext(pool, { businessId: c.C, broadcastId: id, dailyMax, shopBase: "https://shop.test", send: sender, batch: 50 });
 
@@ -117,7 +119,7 @@ test("D30-04: a lost WhatsApp answer is 'may have been sent': never sent again, 
   const [ev] = await pool.query("SELECT status FROM acct_stock_events WHERE legal_business_id = ?", [c.C]);
   assert.deepEqual(ev.map((e) => e.status), ["NEW", "NEW"], "arrivals stay on New stock");
   // A later send of the same arrivals goes only to the one refused.
-  const aud = await data.audienceFor(c.C, (await import("../src/lib/broadcast-math.ts")).eventKey(c.arrival.eventIds));
+  const aud = await data.audienceFor(c.C, c.arrival.eventIds);
   assert.equal(aud.todo.length, 1);
   assert.equal(aud.alreadyGot, 3);
 });
@@ -149,4 +151,85 @@ test("D30-01: a send that changed since the page was shown is refused; nobody le
   const r = await make(c);
   await run(c, r.id, fakeOk([]));
   assert.deepEqual(await make(c), { ok: false, why: "nobody" });
+});
+
+// Added 21 Dec 2026 (review D31-01). On 159c7ed a customer who got 22 arrivals before the upgrade (old key, cut at 120
+// characters) was listed again for the same arrivals; overlapping groups also repeated.
+test("D31-01: customers who already have any of these arrivals, from before or after the upgrade, are left out", { skip: !enabled }, async () => {
+  const c = await company(3, { events: Array.from({ length: 22 }, (_, i) => 100 + i) });
+  const [got, waiting, fresh] = c.customers;
+  const ids = c.arrival.eventIds;
+  const oldKey = [...ids].sort((a, b) => a - b).join("-").slice(0, 120); // the earlier version's key
+  const [old] = await pool.query(`INSERT INTO acct_wa_broadcasts (legal_business_id, product_id, event_ids, event_key, template_name, language_code, image_media_id, product_label, status)
+                                  VALUES (?, 1, ?, ?, 'new_stock', 'en', 1, 'old send', 'DONE')`, [c.C, ids.join(","), oldKey]);
+  await pool.query("INSERT INTO acct_wa_broadcast_recipients (broadcast_id, legal_business_id, customer_id, event_key, phone, status, sent_at) VALUES (?, ?, ?, ?, '9500000000', 'SENT', NOW())", [old.insertId, c.C, got, oldKey]);
+  // Another, smaller earlier send of two of these arrivals still waiting for the third customer.
+  const [part] = await pool.query(`INSERT INTO acct_wa_broadcasts (legal_business_id, product_id, event_ids, event_key, template_name, language_code, image_media_id, product_label)
+                                   VALUES (?, 1, ?, ?, 'new_stock', 'en', 1, 'part')`, [c.C, `${ids[3]},${ids[4]}`, `${ids[3]}-${ids[4]}`]);
+  await pool.query("INSERT INTO acct_wa_broadcast_recipients (broadcast_id, legal_business_id, customer_id, event_key, phone) VALUES (?, ?, ?, ?, '9500000001')", [part.insertId, c.C, waiting, `${ids[3]}-${ids[4]}`]);
+  const aud = await data.audienceFor(c.C, ids);
+  assert.deepEqual(aud.todo.map((x) => x.id), [fresh], "only the customer who has none of them");
+  assert.equal(aud.alreadyGot, 2);
+  const r = await make({ ...c, customers: [fresh] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(await status(r.id), { QUEUED: 1 });
+});
+
+// Added 21 Dec 2026 (review D31-02). On 159c7ed a list whose last message used the day's last place stayed unfinished.
+test("D31-02: a list that ends exactly at the daily limit is finished, not left waiting; an old stuck one is closed when opened", { skip: !enabled }, async () => {
+  const c = await company(5);
+  const r = await make(c);
+  const res = await run(c, r.id, fakeOk([]), 5);
+  assert.equal(res.state, "done");
+  const [[b]] = await pool.query("SELECT status FROM acct_wa_broadcasts WHERE id = ?", [r.id]);
+  assert.equal(b.status, "DONE");
+  // A list left by the earlier version: everyone sent, still "sending".
+  const c2 = await company(2);
+  const r2 = await make(c2);
+  await pool.query("UPDATE acct_wa_broadcast_recipients SET status = 'SENT', sent_at = NOW() WHERE broadcast_id = ?", [r2.id]);
+  await send.settle(pool, c2.C, r2.id);
+  const [[b2]] = await pool.query("SELECT status FROM acct_wa_broadcasts WHERE id = ?", [r2.id]);
+  assert.equal(b2.status, "DONE");
+});
+
+// Added 21 Dec 2026 (review D31-03). On 159c7ed a row the earlier version left "sending" without a time stayed stuck.
+test("D31-03: an old 'being sent' row with no time becomes 'may have been sent' and is never sent again", { skip: !enabled }, async () => {
+  const c = await company(2);
+  const r = await make(c);
+  await pool.query("UPDATE acct_wa_broadcast_recipients SET status = 'SENDING', sent_at = NULL WHERE broadcast_id = ? ORDER BY id LIMIT 1", [r.id]);
+  const calls = [];
+  const res = await run(c, r.id, fakeOk(calls));
+  assert.equal(calls.length, 1, "only the other customer");
+  assert.equal(res.state, "done");
+  assert.deepEqual(await status(r.id), { SENT: 1, UNKNOWN: 1 });
+  const [[b]] = await pool.query("SELECT status FROM acct_wa_broadcasts WHERE id = ?", [r.id]);
+  assert.equal(b.status, "PROBLEMS");
+});
+
+// Added 21 Dec 2026 (review D31, gateway). On 159c7ed a 502 from WhatsApp was a definite "Not sent".
+test("D31: a gateway failure (502, 503, 504) is 'may have been sent'; a clear refusal (400) stays 'not sent'", { skip: !enabled }, async () => {
+  process.env.WHATSAPP_ACCESS_TOKEN ??= "synthetic-token";
+  process.env.WHATSAPP_PHONE_NUMBER_ID ??= "synthetic-sender";
+  const { sendWhatsAppTemplateParts } = await import("../src/lib/bot/send.ts");
+  const real = globalThis.fetch;
+  try {
+    for (const [status, uncertain] of [[502, true], [503, true], [504, true], [500, true], [400, false], [429, false]]) {
+      globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: `synthetic ${status}`, code: 1 } }), { status });
+      const r = await sendWhatsAppTemplateParts("919500000000", "t", "en", []);
+      assert.equal(r.ok, false);
+      assert.equal(Boolean(r.uncertain), uncertain, `status ${status}`);
+    }
+  } finally { globalThis.fetch = real; }
+});
+
+// Added 21 Dec 2026 (owner's #132012): a template that cannot be filled stops the list; nobody is counted as "not sent".
+test("#132012: when the template cannot be used, nothing is sent and the person stays waiting", { skip: !enabled }, async () => {
+  const c = await company(2);
+  const r = await make(c);
+  const stop = async () => ({ ok: false, stop: true, reason: "The template has a fill-in {{city}} the app cannot fill." });
+  const res = await run(c, r.id, stop);
+  assert.equal(res.state, "stopped");
+  assert.match(res.message, /\{\{city\}\}/);
+  assert.deepEqual(await status(r.id), { QUEUED: 2 });
+  assert.equal(await send.countedToday(pool, c.C), 0);
 });

@@ -62,19 +62,17 @@ async function businessLinks(db: Q, businessId: number, ids: number[]): Promise<
   if (ids.length === 0) return [];
   const marks = ids.map(() => "?").join(",");
   const out: Array<{ accountId: number; date: string; label: string; amount: bigint }> = [];
+  /*
+   * Review D28-02 (21 Dec 2026): a failed read never counts as "no business money" (before, it did, and the start
+   * could add a wrong correction). Follow-ups: first a missing column (review D30), then a missing business table
+   * (review D31, 21 Dec 2026) stopped counting as nothing too. Now: every failure stops; the business tables are part
+   * of every company's database (all files to 147 are live), so a missing one means the figure is unknown, not zero.
+   */
   const pull = async (sql: string, link: BusinessLink, detail: (r: RowDataPacket) => string) => {
-    try {
-      const [rows] = await db.execute<RowDataPacket[]>(sql, [businessId, ...ids]);
-      for (const r of rows) {
-        const d = detail(r);
-        out.push({ accountId: Number(r.oid), date: String(r.d), label: d ? `${LINK_WORDS[link]}: ${d}` : LINK_WORDS[link], amount: linkEffect(link, p(r.amt)) });
-      }
-    } catch (e) {
-      // Review D28-02 (21 Dec 2026): only a business table not there yet counts as nothing; any other failure stops
-      // (before: a failed read counted as "no business money", and the start could add a wrong correction).
-      // Change (21 Dec 2026, review D30 / D28-02 follow-up): Before: a missing column also counted as nothing. Now it
-      // stops too: a table that exists without the column the link needs is an incomplete database, not "no money".
-      if (!isMissingTable(e)) throw e;
+    const [rows] = await db.execute<RowDataPacket[]>(sql, [businessId, ...ids]);
+    for (const r of rows) {
+      const d = detail(r);
+      out.push({ accountId: Number(r.oid), date: String(r.d), label: d ? `${LINK_WORDS[link]}: ${d}` : LINK_WORDS[link], amount: linkEffect(link, p(r.amt)) });
     }
   };
   await pull(
@@ -163,6 +161,16 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
     throw e;
   }
 
+  // Review D31 / D28-03 retest (21 Dec 2026): the confirmed start date decides which card bills are not worked out.
+  let startDate: string | null = null;
+  try {
+    const [st] = await db.execute<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(start_date, '%Y-%m-%d') AS d FROM acct_personal_settings WHERE legal_business_id = ? AND owner_user_id = ?`, [businessId, ownerId]);
+    startDate = st[0]?.d ? String(st[0].d) : null;
+  } catch (e) {
+    if (!isMissingTable(e)) throw e; // before 146 there is no start
+  }
+
   const entries: PersonalEntry[] = entRows.map((r) => ({
     id: Number(r.id), date: String(r.d), kind: String(r.kind) as EntryKind, amount: p(r.amount), interest: p(r.interest_amount),
     accountId: r.account_id == null ? null : Number(r.account_id), toAccountId: r.to_account_id == null ? null : Number(r.to_account_id),
@@ -217,7 +225,7 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
     const billDay = r.bill_day == null ? null : Number(r.bill_day);
     const dueDay = r.due_day == null ? null : Number(r.due_day);
     const cycles = kind === "CREDIT_CARD" && billDay
-      ? billCycles({ lines, opening, openingDate: s(r.opening_date), billDay, dueDay, today: todayIso })
+      ? billCycles({ lines, opening, openingDate: s(r.opening_date), billDay, dueDay, today: todayIso, startDate })
       : null;
     const lastBill = cycles?.past[0];
     statements.set(id, lines.reverse());

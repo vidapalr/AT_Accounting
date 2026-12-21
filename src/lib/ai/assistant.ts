@@ -88,14 +88,24 @@ export const TOOL_ACCESS: Record<string, Feature[]> = {
  * Whether a stored chat answer may be shown again to this person.
  * Author: Ravi Shanker Vidapalapati
  * Created (21 Dec 2026, review D29-01): Before: only the lookups were checked, but the same lookup gives buying costs
- * only to people with Purchases access, so an answer with costs was shown again after Purchases was taken away. Now:
- * an answer made with costs carries "costs" (needs Purchases), and every answer carries "v2"; answers stored before
- * this check (no "v2") are never shown again.
+ * only to people with Purchases access, so an answer with costs was shown again after Purchases was taken away.
+ * Change (21 Dec 2026, review D29-01 retest): Before: "costs" alone was marked, so an answer with customer dues was
+ * shown again after Customers access was removed (the dues lookup stays allowed through Purchases). Now: the answer
+ * records every access its lookups were given ("f:customers", "f:purchases"...; buying costs as "f:purchases"), and is
+ * shown again only to someone who still has every one of them. Answers stored before this (no "v3") are not reused.
  */
-export const STORED_ANSWER_VERSION = "v2";
+export const STORED_ANSWER_VERSION = "v3";
+/** What a stored answer depended on: its lookups and every access those lookups were given at the time. */
+export function answerDependsOn(used: string[], canSee: ((f: Feature) => boolean) | undefined, seeCosts: boolean): string[] {
+  const tools = [...new Set(used.filter((t) => Object.hasOwn(TOOL_ACCESS, t)))];
+  const features = new Set<string>();
+  for (const t of tools) for (const f of TOOL_ACCESS[t]) if (canSee?.(f)) features.add(f);
+  if (seeCosts) features.add("purchases");
+  return [STORED_ANSWER_VERSION, ...tools, ...[...features].sort().map((f) => `f:${f}`)];
+}
 export function storedAnswerAllowed(tools: string[] | null, canSee: ((f: Feature) => boolean) | undefined): boolean {
   if (!tools || !tools.includes(STORED_ANSWER_VERSION)) return false;
-  return tools.filter((t) => t !== STORED_ANSWER_VERSION).every((t) => (t === "costs" ? Boolean(canSee?.("purchases")) : toolAllowed(t, canSee)));
+  return tools.filter((t) => t !== STORED_ANSWER_VERSION).every((t) => (t.startsWith("f:") ? Boolean(canSee?.(t.slice(2) as Feature)) : toolAllowed(t, canSee)));
 }
 
 /** Whether this person may be given this tool: any one of its features, as on the screens. */

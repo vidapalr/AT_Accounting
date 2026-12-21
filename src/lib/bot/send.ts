@@ -35,6 +35,13 @@ async function post(payload: Record<string, unknown>): Promise<SendResult> {
       reason = j.error?.message ? j.error.message.slice(0, 200) : reason;
     } catch { /* keep the generic reason */ }
     console.error("WhatsApp send failed:", res.status, code, reason);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D31, gateway responses): Before: any answer other than success was "refused". Now: a
+     * server or gateway failure (500 and above, or 408 timeout) does not show that WhatsApp refused the message: it
+     * may have been accepted, so it is uncertain (never repeated by itself). A clear refusal (400-range) stays refused.
+     */
+    if (res.status >= 500 || res.status === 408) return { ok: false, code, reason, uncertain: true };
     return { ok: false, code, reason };
   } catch (error) {
     console.error("WhatsApp send error:", error);
@@ -57,6 +64,11 @@ export function sendWhatsAppTextDetailed(toDigits: string, body: string): Promis
 }
 
 /** An approved message template with its {{1}}, {{2}}... filled in. Works any time, billed by Meta. */
+/** Sends a template with parts already built to match the approved template (template-shape.ts). */
+export function sendWhatsAppTemplateParts(toDigits: string, name: string, language: string, components: Record<string, unknown>[]): Promise<SendResult> {
+  return post({ to: toDigits, type: "template", template: { name, language: { code: language }, components } });
+}
+
 export function sendWhatsAppTemplate(toDigits: string, name: string, language: string, params: string[], headerImageUrl?: string): Promise<SendResult> {
   const components: Record<string, unknown>[] = [];
   if (headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: headerImageUrl } }] });

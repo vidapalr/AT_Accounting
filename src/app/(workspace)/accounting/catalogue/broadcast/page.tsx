@@ -5,7 +5,9 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
-import { eventKey, estimatePaise, roomLeft } from "@/lib/broadcast-math";
+import { loadTemplate } from "@/lib/bot/wa-connection";
+import { templateShape } from "@/lib/bot/template-shape";
+import { estimatePaise, roomLeft } from "@/lib/broadcast-math";
 import { startBroadcastAction, sendBroadcastTestAction } from "@/lib/broadcast-actions";
 import { card as box } from "@/lib/ui/styles";
 
@@ -16,6 +18,7 @@ const ERRORS: Record<string, string> = {
   confirm: "Tick the box to confirm the number of messages and the cost.",
   keys: "WhatsApp keys are not set on the server.",
   template: "Type the approved template name on the Chatbot page first.",
+  "template-shape": "The template could not be read from WhatsApp or cannot be filled: see Template check below. Nothing was sent.",
   arrival: "These arrivals cannot be sent: open them again from the New stock page.",
   photo: "This product needs a JPEG or PNG photo (WhatsApp does not take other kinds). Add one first.",
   shop: "Switch the product on for the online shop first, so WhatsApp can fetch its photo.",
@@ -45,8 +48,10 @@ async function Content({ searchParams }: Props) {
   // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026, one-click new stock): the arrivals that can go (several
   // products make one message); Before: the arrivals asked for, one product only.
   const sendIds = arrival && !("error" in arrival) ? arrival.eventIds : ids;
-  const key = eventKey(sendIds);
-  const aud = ready && arrival && !("error" in arrival) ? await audienceFor(businessId, key) : null;
+  const aud = ready && arrival && !("error" in arrival) ? await audienceFor(businessId, sendIds) : null;
+  // Owner 18:40 (#132012): the approved template is read from WhatsApp and checked before anything is sent.
+  const tplRead = ready && arrival && !("error" in arrival) && settings.wa_broadcast_template ? await loadTemplate(settings.wa_broadcast_template, settings.wa_broadcast_language || "en") : null;
+  const tpl = tplRead ? (tplRead.ok ? templateShape(tplRead.template) : { ok: false as const, problem: tplRead.problem }) : null;
   const max = Number(settings.wa_broadcast_daily_max ?? 0);
   const today = ready ? await sentToday(businessId) : 0;
   const rate = settings.wa_broadcast_rate_paise ? Number(settings.wa_broadcast_rate_paise) : null;
@@ -78,10 +83,13 @@ async function Content({ searchParams }: Props) {
                 <img src={`/api/catalogue/media/${arrival.imageId}`} alt={arrival.label} style={{ width: 120, aspectRatio: "4 / 5", objectFit: "cover", borderRadius: 8 }} />
               ) : <p style={{ color: "#b91c1c" }}>No JPEG or PNG photo yet.</p>}
               <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
-                <li><strong>{aud.todo.length}</strong> customers will get it{aud.alreadyGot > 0 ? ` (${aud.alreadyGot} already got this arrival)` : ""}</li>
+                <li><strong>{aud.todo.length}</strong> customers will get it{aud.alreadyGot > 0 ? ` (${aud.alreadyGot} left out: they already have some of these arrivals, sent or waiting in an earlier send)` : ""}</li>
                 <li>Cost: {cost === null ? "set the rate per message on the Chatbot page to see an estimate" : `about ₹${(cost / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</li>
                 <li>Daily limit: {max > 0 ? `${max} messages, ${today} sent today, ${room} left` : "not set on the Chatbot page, so nothing can be sent"}</li>
                 <li>Template: {settings.wa_broadcast_template ? <code>{settings.wa_broadcast_template}</code> : "not set on the Chatbot page"}</li>
+                {tpl && (tpl.ok
+                  ? <li style={{ color: "#166534" }}>Template check: {tpl.summary}. It will be filled as approved.</li>
+                  : <li style={{ color: "#b91c1c" }}>Template check: {tpl.problem} Nothing can be sent until this is fixed.</li>)}
                 {!arrival.shopOn && <li style={{ color: "#b91c1c" }}>Product is not on the online shop: switch it on so WhatsApp can fetch the photo.</li>}
                 {arrival.many && <li>One message with this photo; the link opens your online shop, which shows all the new photos.</li>}
                 {arrival.leftOut.length > 0 && (
@@ -110,7 +118,7 @@ async function Content({ searchParams }: Props) {
                 <input type="checkbox" name="confirm" value="1" style={{ width: 22, height: 22, flexShrink: 0 }} />
                 <span>Send to {aud.todo.length} customers{cost !== null ? `, about ₹${(cost / 100).toFixed(2)}` : ""}. I checked the test message.</span>
               </label>
-              <div><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 17, padding: "14px 22px" }} disabled={aud.todo.length === 0}>Send now</button></div>
+              <div><button type="submit" className="btn-link btn-link-primary" style={{ cursor: "pointer", fontSize: 17, padding: "14px 22px" }} disabled={aud.todo.length === 0 || !tpl?.ok}>Send now</button></div>
             </form>
           </section>
         </>

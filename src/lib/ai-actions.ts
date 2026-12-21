@@ -5,7 +5,7 @@ import { canAccess } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
-import { askAssistant, storedAnswerAllowed, STORED_ANSWER_VERSION, type ChatTurn } from "@/lib/ai/assistant";
+import { answerDependsOn, askAssistant, storedAnswerAllowed, type ChatTurn } from "@/lib/ai/assistant";
 import { alreadySavedNote, claimChatRequest, failChatRequest, finishChatRequest, savedFor } from "@/lib/ai/request-claim";
 import { pendingActions } from "@/lib/ai/action-plan";
 import type { Feature } from "@/lib/access";
@@ -63,8 +63,8 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
     }
   }
   const attempt = claim.claim === "start" ? claim.attempt : 1;
-  // Review D29-01 (21 Dec 2026): what the stored answer depended on: the lookups (added as used), and buying costs.
-  const used: string[] = [STORED_ANSWER_VERSION, ...(seeCosts ? ["costs"] : [])];
+  // Review D29-01 (21 Dec 2026): the lookups used are noted; what the stored answer depended on is worked out at the end.
+  const used: string[] = [];
   const earlier = canPrepare && requestId && attempt > 1 ? alreadySavedNote(await savedFor(db, user.legal_business_id, `chat:${requestId}`)) : "";
   try {
     const answer = await askAssistant(db, {
@@ -85,7 +85,7 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
     if (pending.length > 0) throw new Error(`Not finished: ${pending.map((i) => i.summary).join("; ")}`);
     const saved = await savedFor(db, user.legal_business_id, ref);
     const checked = saved.length > 0 ? `${answer}\n\nSaved for approval (checked): ${saved.map((d) => `draft ${d.id}, ${d.summary}`).join("; ")}.` : answer;
-    await finishChatRequest(db, user.legal_business_id, requestId as string, attempt, checked, used);
+    await finishChatRequest(db, user.legal_business_id, requestId as string, attempt, checked, answerDependsOn(used, canSee, seeCosts));
     return reply(checked);
   } catch (error) {
     console.error("Assistant request failed:", error);

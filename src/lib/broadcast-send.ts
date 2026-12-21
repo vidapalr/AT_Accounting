@@ -32,7 +32,7 @@ export const STALE_MINUTES = 2;
 export const UNKNOWN_REASON = "No answer from WhatsApp: it may have been sent, so it is not sent again";
 
 export type Arrival = { productId: number; label: string; imageId: number | null; many: boolean; eventIds: number[] };
-export type Audience = (conn: PoolConnection, businessId: number, key: string) => Promise<{ todo: { id: number; name: string; phone: string }[]; alreadyGot: number }>;
+export type Audience = (conn: PoolConnection, businessId: number, eventIds: number[]) => Promise<{ todo: { id: number; name: string; phone: string }[]; alreadyGot: number }>;
 
 export type CreateResult = { ok: true; id: number } | { ok: false; why: "nobody" | "changed" } | { ok: false; why: "open"; id: number };
 
@@ -48,7 +48,7 @@ export async function createBroadcast(pool: Pool, o: {
     const [open] = await conn.execute<Row[]>(
       `SELECT id FROM acct_wa_broadcasts WHERE legal_business_id = ? AND event_key = ? AND status = 'SENDING' ORDER BY id DESC LIMIT 1`, [o.businessId, key]);
     if (open[0]) { await conn.commit(); return { ok: false, why: "open", id: Number(open[0].id) }; }
-    const aud = await o.audience(conn, o.businessId, key);
+    const aud = await o.audience(conn, o.businessId, o.arrival.eventIds);
     if (aud.todo.length === 0) { await conn.commit(); return { ok: false, why: "nobody" }; }
     if (aud.todo.length !== o.expectedCount) { await conn.commit(); return { ok: false, why: "changed" }; }
     const [res] = await conn.execute<ResultSetHeader>(
@@ -78,7 +78,12 @@ export async function createBroadcast(pool: Pool, o: {
 }
 
 export type BatchResult = { state: "more" | "done" | "limit" | "stopped"; sent: number; failed: number; unknown: number; left: number; message?: string };
-export type Sender = (digits: string, template: string, language: string, params: string[], imageUrl: string) => Promise<SendResult>;
+/**
+ * Sends one message. values: what goes into the template's fill-ins (filled as the approved template asks, see
+ * template-shape.ts). stop: nothing was sent and the list must stop (for example the template cannot be read or filled):
+ * the person goes back to waiting, not "Not sent". (21 Dec 2026, owner's error #132012.)
+ */
+export type Sender = (digits: string, template: string, language: string, values: { firstName: string; products: string; link: string }, imageUrl: string) => Promise<SendResult & { stop?: boolean }>;
 
 /** Today's messages that count against the daily limit: sent, being sent, and may-have-been-sent. */
 export async function countedToday(q: Queryable, businessId: number): Promise<number> {
@@ -99,11 +104,13 @@ async function claim(pool: Pool, businessId: number, broadcastId: number, dailyM
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
-    if (dailyMax <= 0 || (await countedToday(conn, businessId)) >= dailyMax) { await conn.commit(); return "limit"; }
+    // Review D31-02 (21 Dec 2026): first whether anyone is waiting, then the limit. Before: the limit came first, so a
+    // list whose last message used the day's last place stayed "not finished" with nobody waiting.
     const [next] = await conn.execute<Row[]>(
       `SELECT id, customer_id, phone FROM acct_wa_broadcast_recipients WHERE broadcast_id = ? AND legal_business_id = ? AND status = 'QUEUED' ORDER BY id LIMIT 1 FOR UPDATE`,
       [broadcastId, businessId]);
     if (!next[0]) { await conn.commit(); return null; }
+    if (dailyMax <= 0 || (await countedToday(conn, businessId)) >= dailyMax) { await conn.commit(); return "limit"; }
     await conn.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'SENDING', sent_at = NOW() WHERE id = ? AND status = 'QUEUED'`, [Number(next[0].id)]);
     await conn.commit();
     return { id: Number(next[0].id), customerId: Number(next[0].customer_id), phone: String(next[0].phone) };
@@ -126,8 +133,10 @@ export async function sendNext(pool: Pool, o: {
   // A message left "being sent" for a while: the page or server stopped after claiming it. It may have gone out.
   await pool.execute(
     `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?
-      WHERE broadcast_id = ? AND status = 'SENDING' AND sent_at < NOW() - INTERVAL ${STALE_MINUTES} MINUTE`,
+      WHERE broadcast_id = ? AND status = 'SENDING' AND (sent_at IS NULL OR sent_at < NOW() - INTERVAL ${STALE_MINUTES} MINUTE)`,
     [UNKNOWN_REASON, o.broadcastId]);
+  // Review D31-03 (21 Dec 2026): the earlier version claimed a message ("SENDING") without a time; such a row left by an
+  // interrupted send now becomes "May have been sent" too (above: sent_at IS NULL), never sent again by itself.
 
   const b = bc[0];
   const link = String(b.kind) === ALL_ARRIVALS ? `${o.shopBase}/shop` : `${o.shopBase}/shop/${Number(b.product_id)}`;
@@ -152,7 +161,11 @@ export async function sendNext(pool: Pool, o: {
     if (Number(who.whatsapp_opt_in) !== 1) { await skip(c.id, "No longer agreed to messages"); continue; }
     if (String(who.phone) !== c.phone || !digits) { await skip(c.id, "Mobile number changed since the list was made"); continue; }
 
-    const r = await o.send(digits, String(b.template_name), String(b.language_code), [firstName(String(who.full_name)), String(b.product_label), link], image);
+    const r = await o.send(digits, String(b.template_name), String(b.language_code), { firstName: firstName(String(who.full_name)), products: String(b.product_label), link }, image);
+    if (r.stop) {
+      await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'QUEUED', sent_at = NULL WHERE id = ? AND status = 'SENDING'`, [c.id]);
+      return { state: "stopped", sent, failed, unknown, left: await leftOf(pool, o.broadcastId), message: `Nothing more was sent: ${r.reason ?? "the template could not be used"}` };
+    }
     if (r.ok) {
       sent += 1;
       await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'SENT', wa_message_id = ?, sent_at = NOW(), error_reason = NULL WHERE id = ? AND status IN ('SENDING','UNKNOWN')`, [r.id ?? null, c.id]);
@@ -173,6 +186,21 @@ export async function sendNext(pool: Pool, o: {
   const left = await leftOf(pool, o.broadcastId);
   if (left > 0) return { state: "more", sent, failed, unknown, left };
   return finish(pool, o.businessId, o.broadcastId, { sent, failed, unknown });
+}
+
+/**
+ * Review D31-02 and D31-03 (21 Dec 2026): a list still "sending" with nobody waiting (stuck at exactly the daily limit
+ * by the earlier version, or with old rows "being sent" left by an interruption) is closed when its page is opened:
+ * old interrupted rows become "May have been sent", then Done or Finished with problems. Nothing is sent here.
+ */
+export async function settle(pool: Pool, businessId: number, broadcastId: number): Promise<void> {
+  const [bc] = await pool.execute<Row[]>(`SELECT status FROM acct_wa_broadcasts WHERE legal_business_id = ? AND id = ?`, [businessId, broadcastId]);
+  if (!bc[0] || String(bc[0].status) !== "SENDING") return;
+  await pool.execute(
+    `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?
+      WHERE broadcast_id = ? AND legal_business_id = ? AND status = 'SENDING' AND (sent_at IS NULL OR sent_at < NOW() - INTERVAL ${STALE_MINUTES} MINUTE)`,
+    [UNKNOWN_REASON, broadcastId, businessId]);
+  if ((await leftOf(pool, broadcastId)) === 0) await finish(pool, businessId, broadcastId, { sent: 0, failed: 0, unknown: 0 });
 }
 
 /** Closes a list with nothing left: Done only when nothing failed and nothing may have been sent. */
