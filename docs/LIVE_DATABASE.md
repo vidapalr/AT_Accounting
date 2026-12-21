@@ -173,6 +173,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 144 | 144_whatsapp_retry_and_request_refs.sql | Unknown | 21 Dec 2026 | Owner | Run (owner: "all database migration files are in live and run on live database", 21 Dec 2026 12:36; check output not yet saved) | Needed by release 2026-12-21-a (live b7e8178). Confirm with `scripts/verify-migrations.sql` |
 | 145 | 145_ai_requests_and_whatsapp_replies.sql | Unknown | 21 Dec 2026 | Owner | Run (owner: "run the 145 migration query and its live, all data looks good", 21 Dec 2026 13:06; check output not yet saved) | Needed by release 2026-12-21-b (live 22e4c56). Confirm with `scripts/verify-migrations.sql` |
 | 146 | 146_my_money_start_and_plans.sql | Pending |  |  | Not run yet | Needed by release 2026-12-21-c (tracker 1.77: My money start date and Plans and ideas). Safe to run twice. Without it, My money works as before and the new tab and step ask for the file |
+| 147 | 147_ai_action_plans_and_reply_sending.sql | Pending |  |  | Not run yet | Needed by release 2026-12-21-c (review D27: assistant action lists, WhatsApp reply "sending" mark, lookups of a stored answer). Needs 145 first. Safe to run twice. Without it, drafts are saved and replies sent as with 145 and stored chat answers are not shown again |
 
 ## Evidence (live checks)
 

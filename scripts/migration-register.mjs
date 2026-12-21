@@ -373,6 +373,16 @@ export function lostFromLive(oldText, newText) {
  * the rows the generator rebuilds from the files. A hand edit there would be lost, so the run stops unless the
  * developer says the header change is intended (ACCEPT_GENERATED_HEADER_CHANGE=1). Pure.
  */
+/**
+ * Change (21 Dec 2026, review D27, migration verification), Ravi Shanker Vidapalapati: the live check's file rows can
+ * run over several lines (a unique key's check is a sub-query). Before: only a row's first line counted as rebuilt, so
+ * any change to such a row looked like lost hand-written lines and the run stopped. Now: the whole row, from its
+ * "SELECT 'NNN_" line up to the next "UNION ALL" or "ORDER BY file;", counts as rebuilt. Pure.
+ */
+export function withoutRowBlocks(sqlText) {
+  return sqlText.replace(/^SELECT '\d{3}_[\s\S]*?(?=^UNION ALL$|^ORDER BY file;$)/gm, "");
+}
+
 export function droppedHandLines(oldText, newText, isRebuiltRow) {
   const have = new Set(newText.split("\n").map((l) => l.trimEnd()));
   return oldText.split("\n").filter((l) => l.trim() !== "" && !isRebuiltRow(l) && !have.has(l.trimEnd()));
@@ -471,7 +481,7 @@ function main() {
   const oldVerify = existsSync(verifyPath) ? readFileSync(verifyPath, "utf8") : "";
   const accept = process.env.ACCEPT_GENERATED_HEADER_CHANGE === "1";
   const regDropped = droppedHandLines(oldReg, regText, (l) => /^\| \d{3} \| \d{3}_/.test(l));
-  const sqlDropped = droppedHandLines(oldVerify, verify, (l) => /^(SELECT '\d{3}_|UNION ALL$|ORDER BY file;$)/.test(l.trim()));
+  const sqlDropped = droppedHandLines(withoutRowBlocks(oldVerify), verify, (l) => /^(SELECT '\d{3}_|UNION ALL$|ORDER BY file;$)/.test(l.trim()));
   if (!accept && (regDropped.length || sqlDropped.length)) {
     console.error(`Not written: a line written by hand (not a file row) would be lost:\n  ${[...regDropped, ...sqlDropped].slice(0, 5).join("\n  ")}`);
     console.error("If this is an intended change to the generator's own header, run again with ACCEPT_GENERATED_HEADER_CHANGE=1.");
