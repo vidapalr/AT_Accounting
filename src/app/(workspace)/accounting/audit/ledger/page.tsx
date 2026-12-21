@@ -4,6 +4,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 type Props = {
   searchParams: Promise<{ from?: string; to?: string; account?: string; source?: string; q?: string }>;
@@ -13,7 +14,8 @@ type Row = RowDataPacket & Record<string, string | number | null>;
 const cell: React.CSSProperties = { padding: "6px 8px", borderBottom: "1px solid #e2e8f0", textAlign: "left", verticalAlign: "top" };
 const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
 const field: React.CSSProperties = { padding: "8px 10px", fontSize: 15, minWidth: 0 };
-const isDate = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (v?: string): v is string => isRealDate(v);
 const inr = (v: string | number | null) =>
   Number(v ?? 0) === 0 ? "" : Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const LIMIT = 500;

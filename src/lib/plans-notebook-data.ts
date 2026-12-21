@@ -51,6 +51,18 @@ export async function addNote(db: Pool, businessId: number, ownerId: number, n: 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+    /*
+     * Review D28 (21 Dec 2026): the same idea sent twice at once (a double press, a slow screen) is saved once. The
+     * owner is locked while checking; the same title, details, kind and date written in the last two
+     * minutes is the same submission. A genuinely separate idea differs in title or details, or comes later.
+     */
+    // The lock: the owner's settings row (as for money in My money), so even the very first note is checked one at a time.
+    await conn.execute(`INSERT INTO acct_personal_settings (legal_business_id, owner_user_id, start_date) VALUES (?, ?, NULL) ON DUPLICATE KEY UPDATE owner_user_id = owner_user_id`, [businessId, ownerId]);
+    await conn.execute(`SELECT owner_user_id FROM acct_personal_settings WHERE legal_business_id = ? AND owner_user_id = ? FOR UPDATE`, [businessId, ownerId]);
+    const [same] = await conn.execute<RowDataPacket[]>(
+      `SELECT id FROM acct_personal_notes WHERE legal_business_id = ? AND owner_user_id = ? AND title = ? AND body <=> ? AND kind = ? AND noted_on = ?
+          AND created_at >= NOW() - INTERVAL 2 MINUTE ORDER BY id LIMIT 1`, [businessId, ownerId, n.title, n.body, n.kind, n.notedOn]);
+    if (same[0]) { await conn.rollback(); return Number(same[0].id); }
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_personal_notes (legal_business_id, owner_user_id, noted_on, title, body, kind, status, target_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [businessId, ownerId, n.notedOn, n.title, n.body, n.kind, n.stage, n.targetDate]);
@@ -85,7 +97,8 @@ export async function updateNote(db: Pool, businessId: number, ownerId: number, 
     if (moved) await conn.execute(`UPDATE acct_personal_notes SET status = ? WHERE id = ?`, [u.stage, noteId]);
     if (retargeted) await conn.execute(`UPDATE acct_personal_notes SET target_date = ? WHERE id = ?`, [u.targetDate ?? null, noteId]);
     // A changed target date is written into the history too, so every change keeps its date.
-    const words = [u.words, retargeted ? (u.targetDate ? `Target date set to ${u.targetDate}` : "Target date removed") : null].filter(Boolean).join(" · ") || null;
+    // Review D28 (21 Dec 2026): both the old and the new target date are kept in the history line.
+    const words = [u.words, retargeted ? (u.targetDate ? (oldTarget ? `Target date changed from ${oldTarget} to ${u.targetDate}` : `Target date set to ${u.targetDate}`) : `Target date ${oldTarget} removed`) : null].filter(Boolean).join(" · ") || null;
     if (moved || words) {
       await conn.execute(
         `INSERT INTO acct_personal_note_updates (note_id, legal_business_id, owner_user_id, noted_on, words, status_from, status_to) VALUES (?, ?, ?, ?, ?, ?, ?)`,

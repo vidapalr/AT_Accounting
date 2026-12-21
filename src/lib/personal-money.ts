@@ -89,10 +89,16 @@ const dayAfter = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); d.se
 /** The first date on the given day of the month strictly after `iso`. */
 export const dayOfMonthAfter = (day: number, iso: string) => nextDayOfMonth(day, dayAfter(iso));
 
-export type CardLine = { date: string; amount: bigint };
+/**
+ * `startSet` (review D28-03, 21 Dec 2026): the line that set the card to its real balance for the My money start. It
+ * moves the balance but is neither money spent on the card nor a payment or refund.
+ */
+export type CardLine = { date: string; amount: bigint; startSet?: boolean };
 export type BillCycle<T extends CardLine> = {
   from: string; billOn: string; dueOn: string;
   openingOwed: bigint; spent: bigint; credits: bigint;
+  /** The start correction inside this cycle (0 if none): the bill of such a cycle is not known from the app alone. */
+  startSet: bigint;
   /** What the bill asked for on the bill date (never below zero). */
   billAmount: bigint;
   /** Payments and refunds after the bill date, until the next bill. */
@@ -100,7 +106,7 @@ export type BillCycle<T extends CardLine> = {
   stillDue: bigint;
   lines: T[];
 };
-export type OpenCycle<T extends CardLine> = { from: string; nextBillOn: string; spent: bigint; credits: bigint; owedNow: bigint; lines: T[] };
+export type OpenCycle<T extends CardLine> = { from: string; nextBillOn: string; spent: bigint; credits: bigint; startSet: bigint; owedNow: bigint; lines: T[] };
 
 /**
  * A credit card's statement grouped by bill cycle. Lines oldest first; a card balance is below zero while owed.
@@ -117,13 +123,16 @@ export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint;
   let i = 0;
   const take = (to: string) => {
     const got: T[] = [];
-    let spent = 0n, credits = 0n;
+    let spent = 0n, credits = 0n, startSet = 0n;
     while (i < lines.length && lines[i].date <= to) {
       const l = lines[i++];
       got.push(l); bal += l.amount;
-      if (l.amount < 0n) spent += -l.amount; else credits += l.amount;
+      // Review D28-03 (21 Dec 2026): the start correction is neither spending nor a payment. Before: +300 counted as
+      // ₹300 paid, and a negative one as spending.
+      if (l.startSet) startSet += l.amount;
+      else if (l.amount < 0n) spent += -l.amount; else credits += l.amount;
     }
-    return { got, spent, credits };
+    return { got, spent, credits, startSet };
   };
   const owed = (b: bigint) => (b < 0n ? -b : 0n);
 
@@ -134,14 +143,14 @@ export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint;
     const t = take(billOn);
     past.push({
       from, billOn, dueOn: p.dueDay ? dayOfMonthAfter(p.dueDay, billOn) : billOn,
-      openingOwed, spent: t.spent, credits: t.credits, billAmount: owed(bal), paidSince: 0n, stillDue: 0n, lines: t.got.reverse(),
+      openingOwed, spent: t.spent, credits: t.credits, startSet: t.startSet, billAmount: owed(bal), paidSince: 0n, stillDue: 0n, lines: t.got.reverse(),
     });
     from = dayAfter(billOn);
   }
   const t = take("9999-12-31");
   const open: OpenCycle<T> = {
     from, nextBillOn: bills.length ? dayOfMonthAfter(p.billDay, bills[bills.length - 1]) : nextDayOfMonth(p.billDay, start),
-    spent: t.spent, credits: t.credits, owedNow: owed(bal), lines: t.got.reverse(),
+    spent: t.spent, credits: t.credits, startSet: t.startSet, owedNow: owed(bal), lines: t.got.reverse(),
   };
   for (let k = 0; k < past.length; k++) {
     past[k].paidSince = k + 1 < past.length ? past[k + 1].credits : open.credits;

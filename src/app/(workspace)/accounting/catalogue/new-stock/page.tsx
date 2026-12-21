@@ -73,12 +73,26 @@ async function NewStock() {
         Copy the message, add the photo, post it, then tap &ldquo;Done&rdquo;.
       </p>
 
-      {groups.length > 1 && (
-        <p>
-          <Link className="btn-link btn-link-primary" href="/accounting/catalogue/share">
-            Send all {groups.length} new arrivals to customers in one message
+      {/*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (21 Dec 2026, owner 17:02 "a single button so that with one click i can send the photos to all the
+       * customers"): Before: an automatic send per product, and one by-hand link for all. Now: one big button sends
+       * every new arrival with a photo to every customer who agreed, in one paid WhatsApp message each (daily limit
+       * and STOP respected, customers who bought first). The free by-hand way stays next to it.
+       */}
+      {groups.length > 0 && user.role === "GROUP_OWNER" && (
+        <p style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <Link className="btn-link btn-link-primary" style={{ fontSize: 17, padding: "14px 22px" }}
+            href={`/accounting/catalogue/broadcast?events=${groups.flatMap((g) => g.eventIds).join(",")}`}>
+            Send {groups.length > 1 ? `all ${groups.length} new arrivals` : "this new arrival"} to all customers on WhatsApp
           </Link>
+          {groups.length > 1 && (
+            <Link className="btn-link" href="/accounting/catalogue/share">Send by hand instead (free, one customer at a time)</Link>
+          )}
         </p>
+      )}
+      {groups.length > 1 && user.role !== "GROUP_OWNER" && (
+        <p><Link className="btn-link btn-link-primary" href="/accounting/catalogue/share">Send all {groups.length} new arrivals to customers in one message</Link></p>
       )}
 
       {groups.length === 0 && (

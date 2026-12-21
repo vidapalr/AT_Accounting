@@ -11,6 +11,7 @@ import { nextCode } from "@/lib/codes";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { depreciationDue, monthIndex, monthsToRun } from "@/lib/asset-math";
 import { todayInIndia } from "@/lib/reports/money";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 const PAGE = "/accounting/fixed-assets";
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -19,7 +20,8 @@ const isRedirect = (e: unknown) =>
 class Stop extends Error {}
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
-const validDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const validDate = (v: string) => isRealDate(v);
 function paise(value: string): bigint {
   const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(value.replace(/,/g, "").trim());
   return m ? BigInt(m[1]) * 100n + BigInt((m[2] ?? "").padEnd(2, "0") || "0") : -1n;

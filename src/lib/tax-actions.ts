@@ -19,10 +19,12 @@ import { detectDocumentType, MAX_DOCUMENT_SIZE, savePrivateDocument } from "@/li
 import { parseStatement } from "@/lib/tax/form168";
 import { ASSET_BLOCKS } from "@/lib/tax/it-depreciation";
 import { isPan } from "@/lib/tax/year-figures";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 const BASE = "/accounting/tax";
 const text = (f: FormData, n: string) => String(f.get(n) ?? "").trim();
-const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (d: string) => isRealDate(d);
 const go = (page: string, params: Record<string, string>): never => redirect(`${page}?${new URLSearchParams(params).toString()}`);
 const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
 const NOT_READY = "Run migration 089 in phpMyAdmin first (see the delivery note).";

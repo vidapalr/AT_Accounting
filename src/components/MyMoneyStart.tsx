@@ -23,7 +23,7 @@ export default function MyMoneyStart({ start, today, rows, suggested }: { start:
   const date = start ?? suggested;
   const open = start !== null && today >= start;
   const drift = rows.filter((r) => r.drift);
-  const allSet = open && rows.length > 0 && rows.every((r) => r.typed !== null) && drift.length === 0;
+  const allSet = open && rows.length > 0 && rows.every((r) => r.typed !== null || r.openedAfter) && drift.length === 0;
   return (
     <Section title={start ? `My money starts on ${pretty(start)}` : "Start fresh"} aside={allSet ? <span style={muted}>All balances set</span> : undefined}>
       {!start && <p style={{ marginTop: 0 }}>Choose the day My money starts (for example 1 January 2027). Money dated before it will not be added. On that morning you type each account&rsquo;s balance from the bank or card app, and My money starts exactly right.</p>}
@@ -36,6 +36,7 @@ export default function MyMoneyStart({ start, today, rows, suggested }: { start:
         </Notice>
       )}
       <form action={setMyMoneyStartAction} style={{ display: "grid", gap: 10 }}>
+        {open ? <p style={{ ...muted, margin: 0 }}>Changing the date: the balances below are for the morning of {pretty(date)} only; for a new date, type that morning&rsquo;s balances again (review D28).</p> : null}
         <label style={{ display: "grid", gap: 4, maxWidth: 220 }}>
           <span style={{ fontWeight: 600 }}>Start date</span>
           <input type="date" name="start_date" defaultValue={date} required style={field} />
@@ -50,8 +51,9 @@ export default function MyMoneyStart({ start, today, rows, suggested }: { start:
                     <td style={cell}>{r.name}{r.kind === "CREDIT_CARD" ? <div style={muted}>Card: type what is owed</div> : null}</td>
                     <td style={right}>{inr(shown(r.kind, r.foundNow))}</td>
                     <td style={cell}>
+                      {r.openedAfter ? <span style={muted}>Added after the start: it keeps its own opening figure</span> : (
                       <input name={`bal_${r.accountId}`} inputMode="decimal" aria-label={`Balance of ${r.name} on the start morning`}
-                        defaultValue={r.typed === null ? "" : boxText(shown(r.kind, r.typed))} placeholder="leave empty to skip" style={{ ...field, maxWidth: 200 }} />
+                        defaultValue={r.typed === null ? "" : boxText(shown(r.kind, r.typed))} placeholder="leave empty to skip" style={{ ...field, maxWidth: 200 }} />)}
                     </td>
                   </tr>
                 ))}

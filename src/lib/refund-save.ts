@@ -28,10 +28,12 @@ import { lockReturnCredit } from "@/lib/return-credit";
 import { parsePaise } from "@/lib/returns-math";
 import { canUseBranch, type ScopedUser } from "@/lib/scope";
 import { UserError } from "@/lib/stock-damage";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const money = (paise: bigint) => `${paise / 100n}.${String(paise % 100n).padStart(2, "0")}`;
-const validDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const validDate = (v: string) => isRealDate(v);
 export type RefundUser = ScopedUser & { id: number; legal_business_id: number };
 export type RefundInput = { date: string; amount: string; method: string; account: string; cashNotes: string };
 export type RefundResult = { ok: boolean; message: string };

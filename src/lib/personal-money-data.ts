@@ -1,4 +1,5 @@
 import "server-only";
+import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import type { RowDataPacket } from "mysql2";
 import type { Pool, PoolConnection } from "mysql2/promise";
 
@@ -13,7 +14,7 @@ type Q = Pool | PoolConnection;
 export type AccountKind = "BANK" | "CREDIT_CARD" | "CASH" | "WALLET";
 export const ACCOUNT_KIND_WORDS: Record<AccountKind, string> = { BANK: "Bank account", CREDIT_CARD: "Credit card", CASH: "Cash at home", WALLET: "Wallet / UPI" };
 
-export type StatementLine = { date: string; label: string; amount: bigint; balance: bigint; entryId: number | null; fromBusiness: boolean };
+export type StatementLine = { date: string; label: string; amount: bigint; balance: bigint; entryId: number | null; fromBusiness: boolean; startSet?: boolean };
 
 export type PersonalAccount = {
   id: number; name: string; kind: AccountKind; bankName: string | null; last4: string | null; note: string | null;
@@ -68,7 +69,11 @@ async function businessLinks(db: Q, businessId: number, ids: number[]): Promise<
         const d = detail(r);
         out.push({ accountId: Number(r.oid), date: String(r.d), label: d ? `${LINK_WORDS[link]}: ${d}` : LINK_WORDS[link], amount: linkEffect(link, p(r.amt)) });
       }
-    } catch { /* that business table or column is not there yet */ }
+    } catch (e) {
+      // Review D28-02 (21 Dec 2026): only a business table or column not there yet counts as nothing; any other failure
+      // stops (before: a failed read counted as "no business money", and the start could add a wrong correction).
+      if (!isMissingTable(e) && !isMissingColumn(e)) throw e;
+    }
   };
   await pull(
     `SELECT c.taken_owner_account_id AS oid, DATE_FORMAT(c.closing_date, '%Y-%m-%d') AS d, c.taken_out AS amt, a.cash_name
@@ -129,8 +134,9 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
         ORDER BY FIELD(kind, 'BANK', 'CASH', 'WALLET', 'CREDIT_CARD'), account_name`;
     try {
       [accRows] = await db.execute<RowDataPacket[]>(accountSql(", account_holder, ifsc, account_no_cipher IS NOT NULL AS has_no"), [businessId, ownerId]);
-    } catch {
-      [accRows] = await db.execute<RowDataPacket[]>(accountSql(""), [businessId, ownerId]); // 099 not run yet
+    } catch (e) {
+      if (!isMissingColumn(e)) throw e; // review D28-02: only "099 not run yet" falls back
+      [accRows] = await db.execute<RowDataPacket[]>(accountSql(""), [businessId, ownerId]);
     }
     [loanRows] = await db.execute<RowDataPacket[]>(
       `SELECT id, direction, party_name, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, opening_outstanding, interest_rate,
@@ -150,8 +156,9 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
         ORDER BY entry_date, id`,
       [businessId, ownerId]
     );
-  } catch {
-    return empty; // 098_personal_money has not been run yet
+  } catch (e) {
+    if (isMissingTable(e)) return empty; // 098_personal_money has not been run yet (review D28-02: nothing else is "empty")
+    throw e;
   }
 
   const entries: PersonalEntry[] = entRows.map((r) => ({
@@ -176,7 +183,7 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
 
   for (const e of entries) {
     const fx = entryEffect(e.kind, e.amount, e.interest);
-    if (e.accountId && raw.has(e.accountId)) raw.get(e.accountId)!.push({ date: e.date, label: entryLabel(e, names, "from", loanNames, invNames, cards), amount: fx.account, entryId: e.id, fromBusiness: false });
+    if (e.accountId && raw.has(e.accountId)) raw.get(e.accountId)!.push({ date: e.date, label: entryLabel(e, names, "from", loanNames, invNames, cards), amount: fx.account, entryId: e.id, fromBusiness: false, startSet: e.kind === "ADJUST_IN" || e.kind === "ADJUST_OUT" });
     if (e.kind === "TRANSFER" && e.toAccountId && raw.has(e.toAccountId)) raw.get(e.toAccountId)!.push({ date: e.date, label: entryLabel(e, names, "to", loanNames, invNames, cards), amount: fx.toAccount, entryId: e.id, fromBusiness: false });
     if (e.loanId) {
       const m = loanMove.get(e.loanId) ?? { moved: 0n, interest: 0n, principal: 0n };

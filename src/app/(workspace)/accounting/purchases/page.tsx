@@ -443,7 +443,9 @@ async function PurchaseContent({ searchParams }: Props) {
       </section>
 
       <section className={styles.card}>
+        {/* Author: Ravi Shanker Vidapalapati. 21 Dec 2026: the last 100 here; the full list is "All purchases". */}
         <h2>Recent Purchases</h2>
+        <p><Link href="/accounting/purchase-bills">See all purchases and every item bought →</Link></p>
         <TableSearch />
 
         <div className={styles.tableWrap}>

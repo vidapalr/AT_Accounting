@@ -10,6 +10,7 @@ import { getBrand } from "@/lib/brand";
  * Owner only: a copy of the accounting data of THIS company as a compressed SQL file.
  * Change (20 Dec 2026, review D25: SAAS-01, P0), Ravi Shanker Vidapalapati: before, every company's rows; now only the
  * signed-in owner's company (backup-dump.ts). The copy of the whole server is the hosting provider's job.
+ * Change (21 Dec 2026, review D28-01): and only the signed-in owner's own private My money rows (not another owner's).
  */
 export async function GET() {
   const user = await getSessionUser();
@@ -24,7 +25,7 @@ export async function GET() {
          VALUES (?, ?, 'BACKUP_DOWNLOADED', 'BACKUP', 0, ?)`,
         [user.legal_business_id, user.id, JSON.stringify(summary)]
       );
-    }, user.legal_business_id),
+    }, user.legal_business_id, user.id), // review D28-01: only this owner's own private rows
     { objectMode: false, encoding: "utf8" }
   );
   const gzip = source.pipe(createGzip());

@@ -38,8 +38,15 @@ export function todayInIndia(now: Date = new Date()): string {
   return now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 }
 
+/**
+ * A real calendar date written YYYY-MM-DD.
+ * Change (21 Dec 2026, review D28-04), Ravi Shanker Vidapalapati: before, 2027-02-29 or 2026-04-31 passed (the
+ * JavaScript date reading rolls them over to 1 March / 1 May). Now the date must read back as the same day.
+ */
 export function isDate(value: string | undefined): value is string {
-  return !!value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
 }
 
 export function addDays(date: string, days: number): string {

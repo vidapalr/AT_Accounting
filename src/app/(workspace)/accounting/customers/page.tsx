@@ -104,6 +104,10 @@ async function CustomerList({ searchParams }: Props) {
         Everyone who buys from you, found by mobile number. A new customer is
         also saved automatically when you bill a new number.
       </p>
+      {/* Author: Ravi Shanker Vidapalapati. Added 21 Dec 2026 (owner 17:02): add many customers from the phone's contacts (owner only). */}
+      {user.role === "GROUP_OWNER" && (
+        <p><Link className="btn-link btn-link-primary" href="/accounting/customers/import">Add customers from phone contacts</Link></p>
+      )}
 
       {result && MESSAGES[result] && (
         <p role="status" style={{ color: "#b91c1c" }}>{MESSAGES[result]}</p>

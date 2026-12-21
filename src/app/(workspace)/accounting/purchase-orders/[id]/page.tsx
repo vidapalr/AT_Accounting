@@ -115,14 +115,24 @@ async function Content({ params, searchParams }: Props) {
       {waitingForGoods && (
         <section style={box}>
           <h2>Next step</h2>
+          {/*
+           * Author: Ravi Shanker Vidapalapati
+           * Change (21 Dec 2026, owner 17:02 "from supplier we will get the invoice why we need to send him the message
+           * again"): "Goods arrived" is the next step. Before: "Send to supplier on WhatsApp" came first, as the main
+           * button. Now: it is a small optional link below, only for an order the supplier has not had yet.
+           */}
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            {phone
-              ? <a className="btn-link btn-link-primary" target="_blank" rel="noreferrer" href={whatsappLink(`91${phone}`, message)}>Send to supplier on WhatsApp</a>
-              : <span style={{ color: "#b45309" }}>This supplier has no mobile number, so WhatsApp is not available.</span>}
             <form action={receivePurchaseOrderAction}>
               <input type="hidden" name="order_id" value={id} />
               <SubmitButton label={o.status === "PART_RECEIVED" ? "More goods arrived" : "Goods arrived: make purchase draft"} question="Make a purchase draft for what is still to come? Change the quantities to what really arrived, then receive it." />
             </form>
+          </div>
+          <p style={{ margin: "10px 0 0", fontSize: 14, color: "#64748b" }}>
+            {phone
+              ? <>Supplier has not had this order yet? <a target="_blank" rel="noreferrer" href={whatsappLink(`91${phone}`, message)}>Send it on WhatsApp</a> (not needed when you ordered by phone or the bill has come).</>
+              : null}
+          </p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
             {o.status === "PART_RECEIVED" && (
               <form action={closePurchaseOrderAction}>
                 <input type="hidden" name="order_id" value={id} />

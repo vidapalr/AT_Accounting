@@ -52,6 +52,10 @@ test("lender cannot open anything yet; investor sees only their own page; manage
     assert.equal(canOpenPath("DIVISION_MANAGER", p), false, p);
   }
   assert.equal(canOpenPath("CASHIER", "/accounting/purchases"), false);
+  // 21 Dec 2026: All purchases opens for a branch that buys (its own shops only, checked in purchase-list), never a cashier.
+  assert.equal(canOpenPath("DIVISION_MANAGER", "/accounting/purchase-bills"), true);
+  assert.equal(canOpenPath("CASHIER", "/accounting/purchase-bills"), false);
+  assert.equal(canOpenPath("ACCOUNTANT", "/accounting/purchase-bills"), canOpenPath("ACCOUNTANT", "/accounting/purchases"));
   for (const p of ["/dashboard", "/accounting/reports", "/accounting/journals", "/accounting/investor-shares", "/accounting/bank-accounts", "/users", "/accounting/both-sides", "/accounting/backup"]) {
     assert.equal(canOpenPath("DIVISION_MANAGER", p), false, p);
   }

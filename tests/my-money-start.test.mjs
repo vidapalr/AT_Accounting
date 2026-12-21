@@ -38,3 +38,26 @@ test("dates: the line is dated the day before the start (across a year end); ent
   assert.equal(startDateProblem("2027-01-01", "2027-01-01"), null, "the start day itself is allowed");
   assert.equal(startDateProblem("2026-06-01", null), null, "no start set: any date as before");
 });
+
+// Added 21 Dec 2026 (review D28-03, D28-04), Ravi Shanker Vidapalapati. Both failed on 215e01c.
+import { billCycles } from "../src/lib/personal-money.ts";
+import { isDate } from "../src/lib/reports/money.ts";
+
+test("D28-03 regression: the start correction on a card is neither a payment nor spending in its bill cycle", () => {
+  const lines = [{ date: "2026-12-05", amount: R(-1000) }, { date: "2026-12-09", amount: R(300), startSet: true }];
+  const c = billCycles({ lines, opening: 0n, openingDate: "2026-12-01", billDay: 20, dueDay: 5, today: "2026-12-15" });
+  assert.equal(c.open.credits, 0n, "not ₹300 paid");
+  assert.equal(c.open.spent, R(1000));
+  assert.equal(c.open.startSet, R(300));
+  assert.equal(c.open.owedNow, R(700), "the balance is still right");
+  const down = billCycles({ lines: [{ date: "2026-12-09", amount: R(-200), startSet: true }], opening: 0n, openingDate: "2026-12-01", billDay: 20, dueDay: 5, today: "2026-12-15" });
+  assert.equal(down.open.spent, 0n, "a negative correction is not spending");
+});
+
+test("D28-04 regression: only real calendar dates", () => {
+  assert.equal(isDate("2027-02-29"), false, "2027 is not a leap year");
+  assert.equal(isDate("2028-02-29"), true);
+  assert.equal(isDate("2026-04-31"), false);
+  assert.equal(isDate("2026-12-31"), true);
+  assert.equal(isDate("2026-13-01"), false);
+});

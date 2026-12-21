@@ -5,11 +5,13 @@ import { requireAccess } from "@/lib/auth";
 import { db } from "@/lib/db";
 import type { RowDataPacket } from "mysql2";
 import { field } from "@/lib/ui/styles";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 type Props = { searchParams: Promise<{ from?: string; to?: string }> };
 
 const btn: React.CSSProperties = { cursor: "pointer", fontSize: 16, padding: "12px 20px" };
-const isDate = (v?: string): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (v?: string): v is string => isRealDate(v);
 
 async function ExportContent({ searchParams }: Props) {
   const user = await requireAccess("audit_view");

@@ -12,18 +12,16 @@ import type { EntryKind } from "@/lib/personal-money";
 import { bankFromIfsc, IFSC_PATTERN, normalIfsc } from "@/lib/ifsc";
 import { openSecret, sealSecret, secretsReady } from "@/lib/secret-box";
 import { startDateProblem } from "@/lib/my-money-start";
-import { startOf } from "@/lib/my-money-start-data";
+import { withOwnerLock } from "@/lib/my-money-start-data";
+import type { PoolConnection } from "mysql2/promise";
 
 /*
  * Author: Ravi Shanker Vidapalapati
  * Change (21 Dec 2026, tracker 1.77): once the owner sets a start date for My money, money dated before it is refused
  * (entries, a loan or investment paid from an account, and removing an entry), so the start balances stay right.
  * Before: any date up to today was taken. A loan or investment typed as an older one (no account) is still allowed.
+ * Change (21 Dec 2026, review D28): checked under the owner's lock in the same save (withOwnerLock).
  */
-async function beforeStart(businessId: number, ownerId: number, date: string): Promise<string | null> {
-  const start = await startOf(db, businessId, ownerId);
-  return startDateProblem(date, start === "needs-146" ? null : start);
-}
 
 // Personal money is private to the owner who records it: every query is scoped to owner_user_id,
 // and nothing is written to the shared audit log (others with audit access would see it).
@@ -56,8 +54,8 @@ async function owns(table: "acct_personal_loans" | "acct_personal_investments", 
   const [r] = await db.execute<RowDataPacket[]>(`SELECT id FROM ${table} WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, businessId, ownerId]);
   return r.length > 0;
 }
-async function insertEntry(o: { businessId: number; ownerId: number; date: string; kind: EntryKind; amount: bigint; interest?: bigint; accountId: number | null; toAccountId?: number | null; category?: string | null; loanId?: number | null; investmentId?: number | null; note?: string | null }) {
-  await db.execute(
+async function insertEntry(q: Pick<PoolConnection, "execute">, o: { businessId: number; ownerId: number; date: string; kind: EntryKind; amount: bigint; interest?: bigint; accountId: number | null; toAccountId?: number | null; category?: string | null; loanId?: number | null; investmentId?: number | null; note?: string | null }) {
+  await q.execute(
     `INSERT INTO acct_personal_entries (legal_business_id, owner_user_id, entry_date, kind, amount, interest_amount, account_id, to_account_id, category, loan_id, investment_id, note)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [o.businessId, o.ownerId, o.date, o.kind, rupeesText(o.amount), rupeesText(o.interest ?? 0n), o.accountId, o.toAccountId ?? null, o.category || null, o.loanId ?? null, o.investmentId ?? null, o.note || null]
@@ -173,7 +171,7 @@ export async function addPersonalEntryAction(form: FormData): Promise<void> {
   if (!isDate(date) || date > todayInIndia()) fail(tab, "Choose a date (not in the future).", stay);
   if (amount === null || amount <= 0n) fail(tab, "Type the amount, for example 1500.", stay);
   if (interest === null || interest < 0n || interest > amount) fail(tab, "Interest must be a number no bigger than the amount.", stay);
-  { const p = await beforeStart(user.legal_business_id, user.id, date); if (p) fail(tab, p, stay); }
+  let problem: string | null = null;
   try {
     if (!(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "Choose which account the money went from or came into.", stay);
     if (kind === "TRANSFER") {
@@ -183,16 +181,23 @@ export async function addPersonalEntryAction(form: FormData): Promise<void> {
     if (needsLoan && !(await owns("acct_personal_loans", user.legal_business_id, user.id, loanId))) fail(tab, "Choose the loan.", stay);
     const needsInv = kind === "INVEST" || kind === "REDEEM";
     if (needsInv && !(await owns("acct_personal_investments", user.legal_business_id, user.id, investmentId))) fail(tab, "Choose the investment.", stay);
-    await insertEntry({
-      businessId: user.legal_business_id, ownerId: user.id, date, kind, amount, interest: needsLoan ? interest : 0n,
-      accountId, toAccountId: kind === "TRANSFER" ? toAccountId : null,
-      category: kind === "INCOME" || kind === "EXPENSE" ? text(form, "category", 60) || null : null,
-      loanId: needsLoan ? loanId : null, investmentId: needsInv ? investmentId : null, note: text(form, "note", 300),
+    // Review D28 (21 Dec 2026): the start date is checked under the owner's lock, in the same save as the entry.
+    problem = await withOwnerLock(db, user.legal_business_id, user.id, async (conn, start) => {
+      const p = startDateProblem(date, start);
+      if (p) return p;
+      await insertEntry(conn, {
+        businessId: user.legal_business_id, ownerId: user.id, date, kind, amount, interest: needsLoan ? interest : 0n,
+        accountId, toAccountId: kind === "TRANSFER" ? toAccountId : null,
+        category: kind === "INCOME" || kind === "EXPENSE" ? text(form, "category", 60) || null : null,
+        loanId: needsLoan ? loanId : null, investmentId: needsInv ? investmentId : null, note: text(form, "note", 300),
+      });
+      return null;
     });
   } catch (e) {
     unstable_rethrow(e);
     fail(tab, missing(e) ? NEEDS : "It could not be saved. Nothing was changed.", stay);
   }
+  if (problem) fail(tab, problem, stay);
   done(tab, "Saved.", stay);
 }
 
@@ -203,11 +208,17 @@ export async function voidPersonalEntryAction(form: FormData): Promise<void> {
   const tab = text(form, "tab", 20) || "overview";
   const extra = num(form, "account") ? `&account=${num(form, "account")}` : "";
   if (!id) fail(tab, "That entry was not found.", extra);
-  const [found] = await db.execute<RowDataPacket[]>(
-    `SELECT DATE_FORMAT(entry_date, '%Y-%m-%d') AS d FROM acct_personal_entries WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, user.legal_business_id, user.id]);
-  if (found.length !== 1) fail(tab, "That entry was not found.", extra);
-  { const p = await beforeStart(user.legal_business_id, user.id, String(found[0].d)); if (p) fail(tab, p.replace("is not added", "cannot be removed"), extra); }
-  await db.execute(`UPDATE acct_personal_entries SET status = 'VOID' WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, user.legal_business_id, user.id]);
+  // Review D28 (21 Dec 2026): read, checked against the start date and removed under the owner's lock, in one save.
+  const problem = await withOwnerLock(db, user.legal_business_id, user.id, async (conn, start) => {
+    const [found] = await conn.execute<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(entry_date, '%Y-%m-%d') AS d FROM acct_personal_entries WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? AND status = 'RECORDED' FOR UPDATE`, [id, user.legal_business_id, user.id]);
+    if (found.length !== 1) return "That entry was not found.";
+    const p = startDateProblem(String(found[0].d), start);
+    if (p) return p.replace("is not added", "cannot be removed");
+    await conn.execute(`UPDATE acct_personal_entries SET status = 'VOID' WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, user.legal_business_id, user.id]);
+    return null;
+  });
+  if (problem) fail(tab, problem, extra);
   done(tab, "Entry removed. Balances are recalculated.", extra);
 }
 
@@ -230,10 +241,13 @@ export async function addPersonalLoanAction(form: FormData): Promise<void> {
   if (rate && !/^\d{1,2}(\.\d{1,2})?$/.test(rate)) fail(tab, "Interest rate is a number like 12 or 10.5 (% a year).");
   if (end && !isDate(end)) fail(tab, "Choose a proper end date, or leave it empty.");
   if (text(form, "emi_amount", 20) && (emi === null || emi <= 0n)) fail(tab, "EMI must be a number.");
-  if (accountId) { const p = await beforeStart(user.legal_business_id, user.id, start); if (p) fail(tab, p); }
+  let problem: string | null = null;
   try {
     if (accountId && !(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "That account was not found.");
-    const [res] = await db.execute(
+    // Review D28 (21 Dec 2026): the loan and its money line are one save, under the owner's lock (start date checked there).
+    problem = await withOwnerLock(db, user.legal_business_id, user.id, async (conn, startDate) => {
+    if (accountId) { const p = startDateProblem(start, startDate); if (p) return p; }
+    const [res] = await conn.execute(
       `INSERT INTO acct_personal_loans (legal_business_id, owner_user_id, direction, party_name, start_date, opening_outstanding, interest_rate, emi_amount, emi_day, end_date, note)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [user.legal_business_id, user.id, direction, party, start, accountId ? "0.00" : rupeesText(amount), rate || null,
@@ -241,12 +255,15 @@ export async function addPersonalLoanAction(form: FormData): Promise<void> {
     );
     const loanId = Number((res as { insertId: number }).insertId);
     if (accountId) {
-      await insertEntry({ businessId: user.legal_business_id, ownerId: user.id, date: start, kind: direction === "GIVEN" ? "LOAN_GIVEN" : "LOAN_TAKEN", amount, accountId, loanId });
+      await insertEntry(conn, { businessId: user.legal_business_id, ownerId: user.id, date: start, kind: direction === "GIVEN" ? "LOAN_GIVEN" : "LOAN_TAKEN", amount, accountId, loanId });
     }
+    return null;
+    });
   } catch (e) {
     unstable_rethrow(e);
     fail(tab, missing(e) ? NEEDS : "It could not be saved. Nothing was changed.");
   }
+  if (problem) fail(tab, problem);
   done(tab, `Loan with ${party} added.`);
 }
 
@@ -276,21 +293,27 @@ export async function addPersonalInvestmentAction(form: FormData): Promise<void>
   if (amount === null || amount < 0n) fail(tab, "Type the amount put in, for example 100000.");
   if (text(form, "current_value", 20) && current === null) fail(tab, "Today's value must be a number, or leave it empty.");
   if (maturity && !isDate(maturity)) fail(tab, "Choose a proper maturity date, or leave it empty.");
-  if (accountId && amount !== null && amount > 0n) { const p = await beforeStart(user.legal_business_id, user.id, date); if (p) fail(tab, p); }
+  let problem: string | null = null;
   try {
     if (accountId && !(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "That account was not found.");
-    const [res] = await db.execute(
+    // Review D28 (21 Dec 2026): the investment and its money line are one save, under the owner's lock.
+    problem = await withOwnerLock(db, user.legal_business_id, user.id, async (conn, startDate) => {
+    if (accountId && amount !== null && amount > 0n) { const p = startDateProblem(date, startDate); if (p) return p; }
+    const [res] = await conn.execute(
       `INSERT INTO acct_personal_investments (legal_business_id, owner_user_id, kind, name, opening_invested, current_value, value_on, maturity_date, note)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [user.legal_business_id, user.id, kind, name, accountId ? "0.00" : rupeesText(amount), current === null ? null : rupeesText(current),
         current === null ? null : todayInIndia(), maturity || null, text(form, "note", 300) || null]
     );
     const investmentId = Number((res as { insertId: number }).insertId);
-    if (accountId && amount > 0n) await insertEntry({ businessId: user.legal_business_id, ownerId: user.id, date, kind: "INVEST", amount, accountId, investmentId });
+    if (accountId && amount !== null && amount > 0n) await insertEntry(conn, { businessId: user.legal_business_id, ownerId: user.id, date, kind: "INVEST", amount, accountId, investmentId });
+    return null;
+    });
   } catch (e) {
     unstable_rethrow(e);
     fail(tab, missing(e) ? NEEDS : "It could not be saved. Nothing was changed.");
   }
+  if (problem) fail(tab, problem);
   done(tab, `${name} added.`);
 }
 
