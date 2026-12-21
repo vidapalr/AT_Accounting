@@ -168,6 +168,12 @@ async function StatementContent({ searchParams }: Props) {
             received (oldest pieces first, item by item). For your eyes, not on the printed statement. */}
         <section style={box} className="no-print">
           <h2>Where this stock went</h2>
+          {/* Review D25-F04 (21 Dec 2026): pieces that left before any receipt covered them are shown, never put on a bill. */}
+          {trails.flatMap((p) => p.unmatched.map((u, i) => (
+            <p key={`${p.place}-u-${i}`} role="alert" style={{ background: "#fdf3e1", border: "1px solid #f0d9a8", borderRadius: 8, padding: "8px 12px" }}>
+              {pieces(u.qtyMilli)} of {u.item} left {p.place} on {prettyDate(u.date)} ({u.kind === "SENT" ? `sent to ${u.to}` : u.kind === "SOLD" ? "sold" : u.kind === "RETURNED" ? "returned" : u.kind === "CORRECTED" ? "bill corrected" : "stock count"}, {u.ref || "no reference"}) before any receipt of them was recorded. They are not counted on any bill below; check the receipt dates.
+            </p>
+          )))}
           {trails.every((p) => p.trails.length === 0) ? <p style={{ color: "#64748b" }}>No received stock from this supplier yet.</p> : trails.map((p) => p.trails.map((t) => (
             <div key={`${p.place}-${t.billRef}`} style={{ marginBottom: 14 }}>
               <h3 style={{ margin: "8px 0" }}>{t.billRef}: {pieces(t.receivedQtyMilli)} received at {p.place} ({rupees(t.receivedCostPaise)})</h3>
@@ -177,7 +183,7 @@ async function StatementContent({ searchParams }: Props) {
                   {t.steps.map((s, i) => (
                     <tr key={i}>
                       <td style={cell}>{prettyDate(s.date)}</td>
-                      <td style={cell}>{s.kind === "SENT" ? `Sent to ${s.to}` : s.kind === "SOLD" ? `Sold at ${p.place}` : s.kind === "RETURNED" ? "Returned to the supplier" : "Stock count change"}</td>
+                      <td style={cell}>{s.kind === "SENT" ? `Sent to ${s.to}` : s.kind === "SOLD" ? `Sold at ${p.place}` : s.kind === "RETURNED" ? "Returned to the supplier" : s.kind === "CORRECTED" ? "Quantity corrected on the bill" : "Stock count change"}</td>
                       <td style={cell}>{s.ref}</td>
                       <td style={right}>{pieces(s.qtyMilli)}</td>
                       <td style={right}>{rupees(s.costPaise)}</td>

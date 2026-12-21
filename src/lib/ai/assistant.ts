@@ -6,6 +6,7 @@ import "server-only";
  * model asks for (for the signed-in company only) and returns the answer. It can never change the books:
  * the only thing it can write is a draft on "Assistant drafts to approve", which a person approves.
  */
+import type { Feature } from "@/lib/access";
 import type { Pool } from "mysql2/promise";
 
 import { AI_API_KEY, AI_MODEL } from "@/lib/app-config";
@@ -48,7 +49,43 @@ export type AskInput = {
   staffName?: string | null;
   /** A photo of a bill or receipt to read. */
   image?: { mediaType: "image/jpeg" | "image/png" | "image/webp" | "image/gif"; base64: string } | null;
+  /**
+   * Review D25-F02 (21 Dec 2026): for a WhatsApp message, a failure is thrown (so the message is tried again) instead
+   * of being answered in words. Before: "could not answer just now" was sent and the message counted as done.
+   */
+  throwOnFailure?: boolean;
+  /**
+   * Review D25-F03 (21 Dec 2026): what the person may see, as on the screens (canAccess with VIEW). Each lookup tool,
+   * and each sensitive part of an answer, is given only when the matching screen would be. Missing = no lookups at all.
+   */
+  canSee?: (feature: Feature) => boolean;
 };
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D25-F03): the assistant follows the screens. Each tool is offered, and run, only for a
+ * person who may open the screen that shows the same figures; deny by default (a tool not listed here is not given).
+ * Before: anyone who could open the assistant (Reports) got every lookup, and only the buying cost was checked.
+ * Now:
+ *  - sales_and_products, profit, expenses_and_payments: Reports (Sales and purchases report, Profit, Cash flow).
+ *  - stock: Stock (stock in hand) or Reports; its cost value only with Reports (the Stock value screen shows it to
+ *    Reports), otherwise quantity and shop price only.
+ *  - dues: customers' dues with Customers (Who owes, and how long); suppliers owed with Purchases (Suppliers).
+ *  - find_items: drafting; its last buying cost only with Purchases (work-tools.ts).
+ *  - find_customers and dues_reminders: Customers; find_suppliers: Purchases; find_staff: Salary or drafting
+ *    attendance (names and job only, never pay); find_places, save_draft: Assistant work with EDIT (checked in ai-actions).
+ */
+export const TOOL_ACCESS: Record<string, Feature[]> = {
+  sales_and_products: ["reports"], profit: ["reports"], expenses_and_payments: ["reports"],
+  stock: ["stock", "reports"], dues: ["customers", "purchases"],
+  find_items: ["ai_work"], find_customers: ["customers"], find_suppliers: ["purchases"], find_staff: ["salary", "ai_work"],
+  find_places: ["ai_work"], dues_reminders: ["customers"], save_draft: ["ai_work"],
+};
+/** Whether this person may be given this tool: any one of its features, as on the screens. */
+export function toolAllowed(name: string, canSee: ((f: Feature) => boolean) | undefined): boolean {
+  const needs = TOOL_ACCESS[name];
+  return Boolean(canSee && needs && needs.some((f) => canSee(f)));
+}
 
 export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
   if (!assistantReady()) return "The assistant is not switched on yet (no API key on the server).";
@@ -56,7 +93,9 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
   const workCtx: WorkContext | null = input.work ? { ...input.work, businessId: input.businessId, today: input.today, shop: input.shop } : null;
   const staff = Boolean(input.staffName);
   const STAFF_TOOLS = new Set(["find_items", "find_suppliers", "find_staff", "find_places", "save_draft"]);
-  const tools = staff ? WORK_TOOL_DEFS.filter((t) => STAFF_TOOLS.has(t.name)) : canPrepare ? [...TOOL_DEFS, ...WORK_TOOL_DEFS] : TOOL_DEFS;
+  const tools = staff
+    ? WORK_TOOL_DEFS.filter((t) => STAFF_TOOLS.has(t.name))
+    : (canPrepare ? [...TOOL_DEFS, ...WORK_TOOL_DEFS] : TOOL_DEFS).filter((t) => toolAllowed(t.name, input.canSee)); // review D25-F03
   const allowed = new Set<string>(tools.map((t) => t.name));
   const question = input.question || (input.image ? "Read this photo. If it is a supplier bill or a receipt, prepare the matching draft." : "");
   const messages: ApiMessage[] = [
@@ -83,6 +122,7 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
       console.error("Assistant API error", res.status, detail.slice(0, 300));
+      if (input.throwOnFailure) throw new Error(`The assistant could not be reached (status ${res.status}).`);
       return res.status === 401 ? "The AI key on the server is not accepted. Please check ANTHROPIC_API_KEY." : "The assistant could not answer just now. Please try again in a minute.";
     }
     const data = (await res.json()) as { content: Block[]; stop_reason: string };
@@ -99,14 +139,17 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
           ? { error: "Not allowed." }
           : WORK_TOOL_NAMES.has(b.name)
           ? workCtx ? await runWorkTool(db, workCtx, b.name, b.input ?? {}) : { error: "Not allowed." }
-          : await runTool(db, input.businessId, b.name, b.input ?? {});
+          : await runTool(db, input.businessId, b.name, b.input ?? {}, input.canSee ?? (() => false));
       } catch (error) {
         console.error("Assistant tool failed", b.name, error);
+        // A draft that could not be saved is a failure of the whole message, never a reply (review D25-F02).
+        if (input.throwOnFailure && b.name === "save_draft") throw error;
         out = { error: "That lookup failed." };
       }
       results.push({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(out, (_k, v) => (typeof v === "bigint" ? Number(v) / 100 : v)).slice(0, 20000) });
     }
     messages.push({ role: "user", content: results });
   }
+  if (input.throwOnFailure) throw new Error("The assistant needed too many steps for this message.");
   return "That question needed too many lookups. Please ask something narrower.";
 }

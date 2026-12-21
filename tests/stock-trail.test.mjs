@@ -2,7 +2,7 @@
 // Created (20 Dec 2026, tracker 1.80): where a supplier bill's pieces went (stock-trail.ts, pure).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { billTrails } from "../src/lib/stock-trail.ts";
+import { billTrails, traceBills } from "../src/lib/stock-trail.ts";
 
 const Q = (n) => BigInt(n) * 1000n; // pieces to thousandths
 const P = (r) => BigInt(r) * 100n;   // rupees to paise
@@ -38,4 +38,31 @@ test("D25 STOCK-01 regression: on the same date, a piece sent before the bill wa
   assert.equal(t.steps.length, 0);
   const [later] = billTrails([inn("NEW", "2026-12-15", 1, 1, 100, 20)], [out("2026-12-15", 1, 1, "SENT", "Branch A", "T2", 30)], new Set(["NEW"]));
   assert.equal(later.leftQtyMilli, 0n, "recorded after the receipt: it does come from the bill");
+});
+
+// Added 21 Dec 2026 (review D25-F04), Ravi Shanker Vidapalapati.
+test("D25-F04 regression: +1 in the morning, 2 sent, +1 more on the same bill later: 1 sent from it, 1 still there, 1 flagged", () => {
+  // Each receipt is its own lot (stock-funding-data.ts no longer adds them together at the first one's time).
+  const { trails: [t], unmatched } = traceBills(
+    [inn("PUR-1", "2026-12-15", 1, 1, 100, 10), inn("PUR-1", "2026-12-15", 1, 1, 100, 30)],
+    [out("2026-12-15", 1, 2, "SENT", "Branch A", "T1", 20)],
+    new Set(["PUR-1"]));
+  assert.equal(t.receivedQtyMilli, Q(2));
+  assert.equal(t.steps.reduce((s, x) => s + x.qtyMilli, 0n), Q(1), "only the morning piece went with T1");
+  assert.equal(t.leftQtyMilli, Q(1), "the later receipt's piece is still there");
+  assert.deepEqual(unmatched.map((u) => [u.ref, u.qtyMilli]), [["T1", Q(1)]], "the second piece sent had no receipt before it: flagged");
+});
+
+test("D25-F04: a correction lowering a bill comes off that bill's own newest pieces, shown as a step; costs still add up", () => {
+  const { trails, unmatched } = traceBills(
+    [inn("OLD", "2026-12-01", 1, 3, 300, 1), inn("PUR-2", "2026-12-10", 1, 5, 500, 5)],
+    [out("2026-12-11", 1, 2, "SENT", "Branch A", "T1", 6), { ...out("2026-12-12", 1, 1, "CORRECTED", null, "PUR-2", 7), billRef: "PUR-2" }],
+    new Set(["OLD", "PUR-2"]));
+  const old = trails.find((x) => x.billRef === "OLD");
+  const bill = trails.find((x) => x.billRef === "PUR-2");
+  assert.equal(old.leftQtyMilli, Q(1), "T1 took the oldest pieces (the other bill)");
+  assert.equal(bill.leftQtyMilli, Q(4), "the correction came off PUR-2, not off the older bill");
+  assert.deepEqual(bill.steps.map((x) => x.kind), ["CORRECTED"]);
+  assert.equal(bill.steps[0].costPaise + bill.leftCostPaise, bill.receivedCostPaise);
+  assert.deepEqual(unmatched, []);
 });

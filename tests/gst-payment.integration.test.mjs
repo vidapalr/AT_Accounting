@@ -89,3 +89,40 @@ test("D25 GST-01 regression: a bank or drawer that is not this company's active 
   await try_(`CASH:${P + 1}`, "2026-06");       // another company's drawer
   assert.equal((await gst.recordGstPaymentCore(user, form("2026-06"))).ok, true, "this company's own active bank still pays");
 });
+
+// Added 21 Dec 2026 (review D25-F06), Ravi Shanker Vidapalapati: the GST period is read on the connection it is given,
+// and the payment re-reads the GST settings under the company lock.
+test("D25-F06 regression: the GST period read on a connection sees that connection's own unfinished work; the pool does not", { skip: !enabled }, async () => {
+  const { gstPeriod } = await import("../src/lib/gst/period.ts");
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query(`INSERT INTO acct_gst_payments (legal_business_id, payment_no, scheme, period_from, period_to, paid_on, settled_cgst, settled_sgst, settled_igst,
+         itc_cgst, itc_sgst, itc_igst, rcm_cash, composition_tax, interest_fee, cash_total, paid_from, bank_account_id, cash_account_id, challan_ref, note, created_by)
+       VALUES (?, ?, 'REGULAR', '2026-09-01', '2026-09-30', '2026-10-10', 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 'BANK', ?, NULL, NULL, NULL, 1)`, [P, `GSTP-T${P}`, BANK]);
+    assert.equal((await gstPeriod(P, "2026-09-01", "2026-09-30", conn)).alreadyPaid, true, "inside the save: seen");
+    assert.equal((await gstPeriod(P, "2026-09-01", "2026-09-30")).alreadyPaid, false, "another connection: not yet");
+  } finally {
+    await conn.rollback();
+    conn.release();
+  }
+});
+
+test("D25-F06: GST settings changed while a payment waits for the company lock: nothing is saved", { skip: !enabled }, async () => {
+  const holder = await pool.getConnection();
+  try {
+    await holder.beginTransaction();
+    await holder.query("SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE", [P]);
+    const saving = gst.recordGstPaymentCore(user, form("2026-08"));   // reads the settings, then waits for the lock
+    await new Promise((r) => setTimeout(r, 400));
+    await holder.query("UPDATE acct_business_settings SET setting_value = 'COMPOSITION' WHERE legal_business_id = ? AND setting_key = 'gst_status'", [P]);
+    await holder.commit();
+    const r = await saving;
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.match(r.message, /settings were changed/);
+    assert.equal(await active("2026-08-01"), 0, "nothing saved");
+  } finally {
+    await pool.query("UPDATE acct_business_settings SET setting_value = 'REGULAR' WHERE legal_business_id = ? AND setting_key = 'gst_status'", [P]);
+    holder.release();
+  }
+});

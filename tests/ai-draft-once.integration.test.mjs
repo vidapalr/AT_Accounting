@@ -11,6 +11,7 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 
+process.env.ANTHROPIC_API_KEY ??= "synthetic-test-key"; // read when the assistant code loads; the provider is faked below
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const B = 870000 + Math.floor(Math.random() * 4000) * 2;
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -37,6 +38,7 @@ after(async () => {
   await pool.query("DELETE FROM acct_sales_returns WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_sales_headers WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_customers WHERE legal_business_id = ?", [B]);
+  await pool.query("DELETE h FROM acct_whatsapp_inbox_history h JOIN acct_whatsapp_inbox i ON i.id = h.inbox_id WHERE i.provider_message_id LIKE ?", [`wamid.${runId}%`]);
   await pool.query("DELETE FROM acct_whatsapp_inbox WHERE provider_message_id LIKE ?", [`wamid.${runId}%`]);
   await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
@@ -80,15 +82,16 @@ test("D25 AI-02: an identical chat draft from the same person within 10 minutes 
 
 test("D25-04 / D25-09: a WhatsApp message is recorded once; an unknown company's message is held", { skip: !enabled }, async () => {
   const id = `wamid.${runId}-in`;
-  assert.equal(await claimMessage(pool, { businessId: B, providerId: id, phoneNumberId: "pn1", from: "+91 98765 43210" }), "new");
-  assert.equal(await claimMessage(pool, { businessId: B, providerId: id, phoneNumberId: "pn1", from: "+91 98765 43210" }), "repeat");
-  const twice = await Promise.all([1, 2].map(() => claimMessage(pool, { businessId: B, providerId: `${id}-x`, phoneNumberId: "pn1", from: "1" })));
+  // Changed 21 Dec 2026 (review D25-F02): claimMessage now answers the claim and the attempt number.
+  assert.equal((await claimMessage(pool, { businessId: B, providerId: id, phoneNumberId: "pn1", from: "+91 98765 43210" })).claim, "new");
+  assert.equal((await claimMessage(pool, { businessId: B, providerId: id, phoneNumberId: "pn1", from: "+91 98765 43210" })).claim, "repeat");
+  const twice = (await Promise.all([1, 2].map(() => claimMessage(pool, { businessId: B, providerId: `${id}-x`, phoneNumberId: "pn1", from: "1" })))).map((c) => c.claim);
   assert.deepEqual(twice.sort(), ["new", "repeat"], "two deliveries at once: one is handled");
-  await finishMessage(pool, id);
+  await finishMessage(pool, id, 1);
   const [[done]] = await pool.query("SELECT status, legal_business_id, from_phone FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]);
   assert.deepEqual({ ...done, legal_business_id: Number(done.legal_business_id) }, { status: "DONE", legal_business_id: B, from_phone: "919876543210" });
 
-  assert.equal(await claimMessage(pool, { businessId: null, providerId: `${id}-held`, phoneNumberId: "unknown", from: "1", note: "no company" }), "held");
+  assert.equal((await claimMessage(pool, { businessId: null, providerId: `${id}-held`, phoneNumberId: "unknown", from: "1", note: "no company" })).claim, "held");
   const [[held]] = await pool.query("SELECT status, legal_business_id FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [`${id}-held`]);
   assert.deepEqual({ ...held }, { status: "HELD", legal_business_id: null });
 
@@ -112,4 +115,62 @@ test("D25 AI-05 regression: the assistant's customer dues take off a return cred
   const row = told.customersOwe.find((r) => r.name === `Lakshmi ${B}`);
   assert.ok(row, "the customer is listed");
   assert.equal(row.due, 600, "the assistant says ₹600, not ₹1,000");
+});
+
+// Added 21 Dec 2026 (review D25-F05): failed on 568c55b (three identical chat requests at once made three drafts).
+test("D25-F05 regression: identical chat requests at the same moment make one draft; separate requests make their own", { skip: !enabled }, async () => {
+  const start = await draftsFor();
+  const chat = (requestId) => ctx({ source: "CHAT", fromPhone: null, userId: null, requestId });
+  const same = `req-${runId}-1`;
+  const at = await Promise.all([1, 2, 3].map(() => runWorkTool(pool, chat(same), "save_draft", note(`Bill Lakshmi 2 sarees ${runId}`))));
+  assert.equal(new Set(at.map((r) => r.draftId)).size, 1, "one draft for one request");
+  assert.equal(await draftsFor(), start + 1);
+  const second = await runWorkTool(pool, chat(`req-${runId}-2`), "save_draft", note(`Bill Lakshmi 2 sarees ${runId}`));
+  assert.notEqual(second.draftId, at[0].draftId, "a separate request with the same words is a genuine second order");
+  assert.equal(await draftsFor(), start + 2);
+  const [[saved]] = await pool.query("SELECT source_ref FROM acct_ai_drafts WHERE id = ?", [at[0].draftId]);
+  assert.equal(saved.source_ref, `chat:${same}`);
+});
+
+// Added 21 Dec 2026 (review D25-F03): the assistant follows the screens, tool by tool and field by field. Failed on
+// 568c55b (a Reports-only person was offered and answered the customers' and suppliers' dues).
+test("D25-F03 regression: a Reports-only person is not offered or answered dues; each list follows its screen", { skip: !enabled }, async () => {
+  const { askAssistant, toolAllowed } = await import("../src/lib/ai/assistant.ts");
+  const reportsOnly = (f) => f === "reports";
+  assert.equal(toolAllowed("profit", reportsOnly), true);
+  assert.equal(toolAllowed("stock", reportsOnly), true, "Stock value is a Reports screen");
+  assert.equal(toolAllowed("dues", reportsOnly), false);
+  assert.equal(toolAllowed("find_suppliers", reportsOnly), false);
+  assert.equal(toolAllowed("something_new", () => true), false, "a tool not in the table is never given");
+  assert.equal(toolAllowed("profit", undefined), false, "no access given: no lookups");
+
+  const offered = [];
+  const answers = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).includes("api.anthropic.com")) return realFetch(url, init);
+    const sent = JSON.parse(init.body);
+    offered.push(sent.tools.map((t) => t.name));
+    const last = sent.messages[sent.messages.length - 1];
+    if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") {
+      answers.push(JSON.parse(last.content[0].content));
+      return new Response(JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] }), { status: 200 });
+    }
+    // The model asks for dues even though it was not offered.
+    return new Response(JSON.stringify({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "dues", input: {} }] }), { status: 200 });
+  };
+  try {
+    await askAssistant(pool, { businessId: B, shop: "Test", today: "2026-12-21", history: [], question: "who owes us?", canSee: reportsOnly });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(!offered[0].includes("dues") && offered[0].includes("profit"), "dues not offered; reports tools are");
+  assert.deepEqual(answers[0], { error: "Not allowed." }, "asked anyway: refused");
+
+  const { runTool } = await import("../src/lib/ai/tools.ts");
+  const customersOnly = await runTool(pool, B, "dues", {}, (f) => f === "customers");
+  assert.ok(Array.isArray(customersOnly.customersOwe), "customers' dues with Customers access");
+  assert.equal(customersOnly.weOweSuppliers, "not allowed", "suppliers owed need Purchases");
+  const purchasesOnly = await runTool(pool, B, "dues", {}, (f) => f === "purchases");
+  assert.equal(purchasesOnly.customersOwe, "not allowed");
 });

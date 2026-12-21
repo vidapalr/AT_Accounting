@@ -20,7 +20,7 @@ type Row = RowDataPacket & Record<string, string | number | null>;
  * purchases screen) means no buying cost ever reaches the assistant. `messageId`: the WhatsApp message being answered
  * (review D25, AI-02), so one message can make one draft of each thing however often it arrives.
  */
-export type WorkContext = { businessId: number; userId: number | null; source: "CHAT" | "PHOTO" | "WHATSAPP"; fromPhone?: string | null; today: string; shop: string; seeCosts?: boolean; messageId?: string | null };
+export type WorkContext = { businessId: number; userId: number | null; source: "CHAT" | "PHOTO" | "WHATSAPP"; fromPhone?: string | null; today: string; shop: string; seeCosts?: boolean; messageId?: string | null; requestId?: string | null };
 
 const like = (s: unknown) => `%${String(s ?? "").trim().slice(0, 40).replace(/[%_]/g, "")}%`;
 
@@ -157,13 +157,19 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
        *  - From a WhatsApp message: the draft's key is made from the message id and the draft itself, and is unique per
        *    company (migration 143), so the same message delivered again, or the assistant saving the same thing twice
        *    for it, finds the first draft. Two different messages make two drafts.
-       *  - Without a message (the owner's chat): the same person's identical draft still waiting from the last 10
-       *    minutes is returned instead of a second one.
-       * Before: every call saved a new draft, so a repeat could become two approved records.
+       * Change (21 Dec 2026, review D25-F05): a chat request carries its own reference from the screen (requestId), used
+       *    the same way as a WhatsApp message id. Before: chat drafts were matched by reading for an identical waiting
+       *    draft, so two identical requests arriving at the same moment both saved one. Now: the unique key decides, so
+       *    two at once give one draft, and two separate requests (two references) with the same words give two.
+       *    Without a reference (a page opened before this release), the earlier 10-minute check is kept.
+       *  - Each draft records where it came from (source_ref, migration 144): wa:<message id> or chat:<request id>, so a
+       *    later attempt of the same WhatsApp message can see that its draft is already saved (staff-whatsapp.ts).
+       * Before 143/144 are run, the draft is saved with what the table has (no key, or no source).
        */
       const payloadJson = JSON.stringify(checked.payload);
-      const sender = ctx.messageId ? `msg:${ctx.messageId}` : `who:${ctx.userId ?? ""}:${ctx.fromPhone ?? ""}`;
-      const key = ctx.messageId ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, payloadJson])).digest("hex") : null;
+      const ref = ctx.messageId ? `wa:${ctx.messageId}` : ctx.requestId ? `chat:${ctx.requestId}` : null;
+      const sender = ref ?? `who:${ctx.userId ?? ""}:${ctx.fromPhone ?? ""}`;
+      const key = ref ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, payloadJson])).digest("hex") : null;
       const already = async (): Promise<number | null> => {
         const [rows] = key
           ? await db.execute<Row[]>(`SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND draft_key = ? LIMIT 1`, [b, key])
@@ -175,23 +181,26 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       };
       const same = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
       if (same !== null) return { saved: true, draftId: same, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+      const base = [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null];
+      const attempts: Array<[string, unknown[]]> = [
+        [`INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone, draft_key, source_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [...base, key, ref?.slice(0, 140) ?? null]],
+        [`INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone, draft_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [...base, key]],
+        [`INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone) VALUES (?, ?, ?, ?, ?, ?, ?)`, base],
+      ];
       let res: unknown;
-      try {
-        [res] = await db.execute(
-          `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone, draft_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null, key]
-        );
-      } catch (e) {
-        if (isMissingColumn(e)) {
-          // Migration 143 not run yet: saved as before, without the key.
-          [res] = await db.execute(
-            `INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null]);
-        } else if ((e as { code?: string }).code === "ER_DUP_ENTRY") {
-          // The same message's draft was saved at the same moment by another delivery: that one stands.
-          const first = await already();
-          return { saved: true, draftId: first, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
-        } else throw e;
+      for (const [sql, values] of attempts) {
+        try {
+          [res] = await db.execute(sql, values as never[]);
+          break;
+        } catch (e) {
+          if (isMissingColumn(e) && sql !== attempts[attempts.length - 1][0]) continue; // an older table: fewer columns
+          if ((e as { code?: string }).code === "ER_DUP_ENTRY") {
+            // The same request's draft was saved at the same moment by another attempt: that one stands.
+            const first = await already();
+            return { saved: true, draftId: first, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+          }
+          throw e;
+        }
       }
       return { saved: true, draftId: Number((res as { insertId: number }).insertId), summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
     }

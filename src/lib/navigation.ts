@@ -167,6 +167,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Music for reels", href: "/accounting/catalogue/reels/music", hint: "Songs to use in product reels" },
       { label: "WhatsApp chatbot", href: "/accounting/chatbot", hint: "Quick answers, chats that need a person" },
       { label: "WhatsApp message log", href: "/accounting/chatbot/log", hint: "Where each bill or photo message stopped" },
+      { label: "Incoming WhatsApp messages", href: "/accounting/whatsapp-inbox", hint: "Messages that could not be handled: try again or close" },
       { label: "Send reports on WhatsApp", href: "/accounting/whatsapp", hint: "Daily and monthly reports to your team" },
     ],
   },

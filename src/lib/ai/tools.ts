@@ -5,6 +5,7 @@ import "server-only";
  * checked inputs and small answers. Nothing here can change a record.
  */
 import { customerBalances } from "@/lib/customer-balance";
+import type { Feature } from "@/lib/access";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { getProfitReport } from "@/lib/reports/report-data";
@@ -45,7 +46,12 @@ export const TOOL_DEFS = [
   },
 ] as const;
 
-export async function runTool(db: Pool, businessId: number, name: string, input: Record<string, unknown>): Promise<unknown> {
+/**
+ * Change (21 Dec 2026, review D25-F03): `canSee` says what the person may see (as on the screens); parts of an answer
+ * they may not see are left out (see TOOL_ACCESS in assistant.ts). The assistant always passes it; a direct call
+ * without it (tests, tools) gets every part.
+ */
+export async function runTool(db: Pool, businessId: number, name: string, input: Record<string, unknown>, canSee: (f: Feature) => boolean = () => true): Promise<unknown> {
   if (name === "sales_and_products" || name === "profit" || name === "expenses_and_payments") {
     if (!isDate(input.from) || !isDate(input.to) || input.from > input.to) return { error: "from and to must be dates YYYY-MM-DD, from before to" };
   }
@@ -100,7 +106,9 @@ export async function runTool(db: Pool, businessId: number, name: string, input:
          HAVING qty > 0 ORDER BY value DESC LIMIT 20`,
         search ? [businessId, `%${search}%`, `%${search}%`] : [businessId]
       );
-      return rows.map((r) => ({ item: [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" "), code: r.sku, qty: Number(r.qty), costValue: Number(r.value), shopPrice: r.shop_price == null ? null : Number(r.shop_price) }));
+      // Cost value only for people who may open the Stock value screen (Reports); review D25-F03.
+      const cost = canSee("reports");
+      return rows.map((r) => ({ item: [r.product_name, r.size_label, r.color_name].filter(Boolean).join(" "), code: r.sku, qty: Number(r.qty), ...(cost ? { costValue: Number(r.value) } : {}), shopPrice: r.shop_price == null ? null : Number(r.shop_price) }));
     }
     case "dues": {
       /*
@@ -110,16 +118,24 @@ export async function runTool(db: Pool, businessId: number, name: string, input:
        * Before: the assistant had its own sum (bills less payments only), so a customer with ₹400 of return credit on
        * ₹1,000 due was told ₹1,000 instead of ₹600.
        */
-      const owed = await customerBalances(db, businessId, { includeSupplier: true });
-      const [people] = await db.query<Row[]>(`SELECT id, full_name FROM acct_customers WHERE legal_business_id = ?`, [businessId]);
-      const nameOfCustomer = new Map(people.map((p) => [Number(p.id), String(p.full_name)]));
-      const customers = [...owed.entries()].filter(([, b]) => b.net > 50n).sort((a, b) => (b[1].net > a[1].net ? 1 : b[1].net < a[1].net ? -1 : 0)).slice(0, 15)
-        .map(([id, b]) => ({ name: nameOfCustomer.get(id) ?? `Customer ${id}`, due: toNumber(b.net) }));
-      const balances = await loadSupplierBalances(db, businessId);
-      const [names] = await db.query<Row[]>(`SELECT id, supplier_name FROM acct_suppliers WHERE legal_business_id = ?`, [businessId]);
-      const nameOf = new Map(names.map((n) => [Number(n.id), String(n.supplier_name)]));
-      const suppliers = [...balances.values()].filter((b) => b.balance > 0n).sort((a, b) => (b.balance > a.balance ? 1 : -1)).slice(0, 15)
-        .map((b) => ({ name: nameOf.get(b.supplierId) ?? `Supplier ${b.supplierId}`, weOwe: toNumber(b.balance) }));
+      // Each list only for people who may open its screen (review D25-F03): customers' dues with Customers,
+      // suppliers owed with Purchases.
+      let customers: Array<{ name: string; due: number }> | "not allowed" = "not allowed";
+      if (canSee("customers")) {
+        const owed = await customerBalances(db, businessId, { includeSupplier: true });
+        const [people] = await db.query<Row[]>(`SELECT id, full_name FROM acct_customers WHERE legal_business_id = ?`, [businessId]);
+        const nameOfCustomer = new Map(people.map((p) => [Number(p.id), String(p.full_name)]));
+        customers = [...owed.entries()].filter(([, b]) => b.net > 50n).sort((a, b) => (b[1].net > a[1].net ? 1 : b[1].net < a[1].net ? -1 : 0)).slice(0, 15)
+          .map(([id, b]) => ({ name: nameOfCustomer.get(id) ?? `Customer ${id}`, due: toNumber(b.net) }));
+      }
+      let suppliers: Array<{ name: string; weOwe: number }> | "not allowed" = "not allowed";
+      if (canSee("purchases")) {
+        const balances = await loadSupplierBalances(db, businessId);
+        const [names] = await db.query<Row[]>(`SELECT id, supplier_name FROM acct_suppliers WHERE legal_business_id = ?`, [businessId]);
+        const nameOf = new Map(names.map((n) => [Number(n.id), String(n.supplier_name)]));
+        suppliers = [...balances.values()].filter((b) => b.balance > 0n).sort((a, b) => (b.balance > a.balance ? 1 : -1)).slice(0, 15)
+          .map((b) => ({ name: nameOf.get(b.supplierId) ?? `Supplier ${b.supplierId}`, weOwe: toNumber(b.balance) }));
+      }
       return { customersOwe: customers, weOweSuppliers: suppliers };
     }
     default:
