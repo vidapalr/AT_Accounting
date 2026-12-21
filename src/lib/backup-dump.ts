@@ -103,7 +103,14 @@ export async function* dumpSql(
   db: Pool,
   done: (summary: { tables: number; rows: number; triggers: number; complete: boolean; companyId?: number; leftOut?: string[] }) => Promise<void>,
   /** Review D25 (SAAS-01): the company whose rows are copied. Required: a copy of every company is never made here. */
-  companyId?: number
+  companyId?: number,
+  /**
+   * Review D28-01 (21 Dec 2026): the person taking the backup. Rows private to one person (a table with
+   * owner_user_id: My money accounts, entries, loans, investments, start balances, settings, Plans and ideas) are copied
+   * only for this person (and shared rows with no owner). Before: every owner of the company was copied, so one owner's
+   * backup held another owner's private notes and money. Not given: no person's private rows are copied.
+   */
+  personId?: number
 ): AsyncGenerator<string> {
   if (!Number.isSafeInteger(companyId) || (companyId as number) <= 0) throw new Error("A backup is made for one company: the company is missing.");
   const company = companyId as number;
@@ -116,13 +123,26 @@ export async function* dumpSql(
     const [cols] = await db.query<Row[]>(
       `SELECT table_name AS t FROM information_schema.columns WHERE table_schema = DATABASE() AND column_name = 'legal_business_id' AND table_name LIKE 'acct\\_%'`);
     const withCompany = new Set(cols.map((c) => String(c.t)));
-    const plan = tables.map((t) => ({ table: t, where: companyFilter(t, withCompany.has(t)) }));
+    const [ownerCols] = await conn.query<Row[]>(
+      `SELECT TABLE_NAME AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'owner_user_id'`);
+    const personal = new Set(ownerCols.map((r) => String(r.t)));
+    const person = Number.isSafeInteger(personId) && (personId as number) > 0 ? (personId as number) : null;
+    const plan = tables.map((t) => {
+      const where = companyFilter(t, withCompany.has(t));
+      if (where === null || !personal.has(t)) return { table: t, where, values: [company] as number[] };
+      // Private rows: only the person taking the backup (and rows with no owner); with no person, no private rows.
+      return person === null
+        ? { table: t, where: `(${where}) AND owner_user_id IS NULL`, values: [company] }
+        : { table: t, where: `(${where}) AND (owner_user_id IS NULL OR owner_user_id = ?)`, values: [company, person] };
+    });
+    const privateTables = [...personal].filter((t) => tables.includes(t)).sort();
     const leftOut = plan.filter((x) => x.where === null).map((x) => x.table);
     await conn.query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await conn.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
 
     yield `-- Accounting backup of company ${company} only\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length} (rows of ${tables.length - leftOut.length})\n`;
     yield `-- Structure only, no rows (not this company's own data, or sign-in secrets): ${leftOut.join(", ") || "none"}\n`;
+    yield `-- Private to one person (${privateTables.join(", ") || "none"}): ${person === null ? "no person's private rows are in this file" : `only the private rows of person ${person}, who took this backup`}. Each owner takes their own backup for their own private data.\n`;
     yield `-- Sign-in secrets are not in this file: after a restore, set the owner's password with scripts/reset-password.mjs, then give everyone else a new password (Users > Reset password); each person sets up the authenticator again. Tax-portal passwords are entered again.\n`;
     yield `-- To restore: into an EMPTY database (phpMyAdmin > new database > Import). It holds only this company's rows, so do not import it over a database that holds other companies.\n\n`;
     yield `SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET UNIQUE_CHECKS = 0;\nSET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';\n\n`;
@@ -134,7 +154,7 @@ export async function* dumpSql(
      * was left out whole, so a restore into an empty database had no session table and nobody could sign in. Now: such
      * a table is created empty ("structure only"), and the company's WhatsApp history comes through its messages.
      */
-    for (const { table, where } of plan) {
+    for (const { table, where, values: params } of plan) {
       const [create] = await conn.query<Row[]>(`SHOW CREATE TABLE ${escapeId(table)}`);
       const ddl = String(create[0]["Create Table"]);
       yield `-- ${table}${where === null ? " (structure only: no rows in a company copy)" : ""}\nDROP TABLE IF EXISTS ${escapeId(table)};\n${ddl};\n\n`;
@@ -144,7 +164,7 @@ export async function* dumpSql(
         // Only this company's rows (review D25, SAAS-01), in a fixed order so batches never skip or repeat a row.
         const [rows, fields] = (await conn.query({
           sql: `SELECT * FROM ${escapeId(table)} WHERE ${where} ORDER BY 1 LIMIT ${BATCH} OFFSET ${offset}`,
-          values: [company],
+          values: params,
           typeCast: typeCast as never,
         })) as unknown as [Row[], FieldPacket[]];
         if (rows.length === 0) break;

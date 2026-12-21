@@ -16,11 +16,11 @@ const ERRORS: Record<string, string> = {
   confirm: "Tick the box to confirm the number of messages and the cost.",
   keys: "WhatsApp keys are not set on the server.",
   template: "Type the approved template name on the Chatbot page first.",
-  arrival: "Choose the arrivals of one product.",
+  arrival: "These arrivals cannot be sent: open them again from the New stock page.",
   photo: "This product needs a JPEG or PNG photo (WhatsApp does not take other kinds). Add one first.",
   shop: "Switch the product on for the online shop first, so WhatsApp can fetch its photo.",
   nobody: "There is nobody to send to: everyone who agreed has already got this arrival.",
-  changed: "The list of customers changed while you were looking. Check the numbers and try again.",
+  changed: "Something changed while you were looking (the customers, or which products can go). Check the page again and press Send.",
 };
 
 async function Content({ searchParams }: Props) {
@@ -42,7 +42,10 @@ async function Content({ searchParams }: Props) {
   } catch { ready = false; }
 
   const arrival = ready && ids.length ? await loadArrival(businessId, ids) : null;
-  const key = eventKey(ids);
+  // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026, one-click new stock): the arrivals that can go (several
+  // products make one message); Before: the arrivals asked for, one product only.
+  const sendIds = arrival && !("error" in arrival) ? arrival.eventIds : ids;
+  const key = eventKey(sendIds);
   const aud = ready && arrival && !("error" in arrival) ? await audienceFor(businessId, key) : null;
   const max = Number(settings.wa_broadcast_daily_max ?? 0);
   const today = ready ? await sentToday(businessId) : 0;
@@ -80,6 +83,11 @@ async function Content({ searchParams }: Props) {
                 <li>Daily limit: {max > 0 ? `${max} messages, ${today} sent today, ${room} left` : "not set on the Chatbot page, so nothing can be sent"}</li>
                 <li>Template: {settings.wa_broadcast_template ? <code>{settings.wa_broadcast_template}</code> : "not set on the Chatbot page"}</li>
                 {!arrival.shopOn && <li style={{ color: "#b91c1c" }}>Product is not on the online shop: switch it on so WhatsApp can fetch the photo.</li>}
+                {arrival.many && <li>One message with this photo; the link opens your online shop, which shows all the new photos.</li>}
+                {arrival.leftOut.length > 0 && (
+                  <li style={{ color: "#92400e" }}>Not in this message (they stay on New stock):{" "}
+                    {arrival.leftOut.map((x) => `${x.name} (${x.why})`).join("; ")}</li>
+                )}
               </ul>
             </div>
           </section>
@@ -87,7 +95,7 @@ async function Content({ searchParams }: Props) {
           <section style={box}>
             <h2 style={{ marginTop: 0 }}>1. Send a test to your own number</h2>
             <form action={sendBroadcastTestAction} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <input type="hidden" name="events" value={ids.join(",")} />
+              <input type="hidden" name="events" value={sendIds.join(",")} />
               <input name="phone" inputMode="numeric" placeholder="Your 10 digit mobile" style={{ ...input, width: 220 }} />
               <button type="submit" className="btn-link" style={{ cursor: "pointer", fontSize: 16, padding: "12px 18px" }}>Send test</button>
             </form>
@@ -96,7 +104,7 @@ async function Content({ searchParams }: Props) {
           <section style={box}>
             <h2 style={{ marginTop: 0 }}>2. Send to everyone on the list</h2>
             <form action={startBroadcastAction} style={{ display: "grid", gap: 12 }}>
-              <input type="hidden" name="events" value={ids.join(",")} />
+              <input type="hidden" name="events" value={sendIds.join(",")} />
               <input type="hidden" name="count" value={aud.todo.length} />
               <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
                 <input type="checkbox" name="confirm" value="1" style={{ width: 22, height: 22, flexShrink: 0 }} />

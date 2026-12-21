@@ -19,3 +19,13 @@ export const requestTimeMs = (): number => Date.now();
 
 /** 2026-12-02 → 02-12-2026 (the way dates are shown on screens and slips). */
 export const dmy = (iso: string): string => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : iso);
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, all purchases list): exact paise as rupees with Indian grouping, "₹1,23,456.50"; minus
+ * sign kept. Before: pages wrote their own copy of this line. Now: shared, so every list shows money the same way.
+ */
+export const inrPaise = (p: bigint): string => {
+  const neg = p < 0n; const a = neg ? -p : p;
+  return `${neg ? "-" : ""}₹${(a / 100n).toLocaleString("en-IN")}.${String(a % 100n).padStart(2, "0")}`;
+};

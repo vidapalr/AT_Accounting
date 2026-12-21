@@ -6,11 +6,13 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 const PAGE = "/accounting/offers";
 const back = (kind: "saved" | "error", text: string): never =>
   redirect(`${PAGE}?${kind}=${encodeURIComponent(text.slice(0, 200))}`);
-const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (v: string) => isRealDate(v);
 
 export async function saveOfferAction(formData: FormData) {
   const user = await requireAccess("products");

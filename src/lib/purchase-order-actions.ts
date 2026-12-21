@@ -14,6 +14,7 @@ import { todayInIndia } from "@/lib/reports/money";
 import { nextCode } from "@/lib/codes";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { parseOrderLines } from "@/lib/po-math";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 const PAGE = "/accounting/purchase-orders";
 const isRedirect = (e: unknown) =>
@@ -21,7 +22,8 @@ const isRedirect = (e: unknown) =>
 class Stop extends Error {}
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
-const validDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const validDate = (v: string) => isRealDate(v);
 
 async function run(back: string, work: (conn: PoolConnection) => Promise<string>): Promise<never> {
   const conn = await db.getConnection();

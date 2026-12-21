@@ -245,6 +245,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/opening-stock", "purchases"],
   ["/accounting/purchase-management", "purchases"],
   ["/accounting/purchase-orders", "purchases"],
+  ["/accounting/purchase-bills", "purchases"], // All purchases list (21 Dec 2026)
   ["/accounting/stock-transfers", "purchases"],
   ["/accounting/suppliers", "purchases"],
   ["/accounting/pay-supplier", "purchases"],
@@ -313,7 +314,9 @@ export function canOpenPath(who: Who, path: string): boolean {
   if (featureForPath(path) === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;
   // The purchase entry and its detail page also serve a branch entering stock it bought itself.
-  if (/^\/accounting\/purchases(\/\d+)?$/.test(clean) && canAccess(who, "shop_buying")) return true;
+  // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026): "All purchases" too. Before: only the entry and detail
+  // pages. Now: also the list, which shows such a login only the bills of its own shops (requireBuyer + purchase-list).
+  if (/^\/accounting\/(purchases(\/\d+)?|purchase-bills)$/.test(clean) && canAccess(who, "shop_buying")) return true;
   const feature = featureForPath(path);
   return feature !== null && canAccess(who, feature);
 }

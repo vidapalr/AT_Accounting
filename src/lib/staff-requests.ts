@@ -5,6 +5,7 @@
  * Owner decision D3 (2 Dec 2026): the person's manager decides first; an advance above Rs 5,000 then also needs
  * the owner. When there is no manager with a login, or the manager has not answered in 2 days, the owner decides.
  */
+import { isDate as isRealDate } from "./reports/money.ts";
 
 export type RequestKind = "LEAVE" | "ATTENDANCE_FIX" | "SHIFT_MOVE" | "ADVANCE";
 export type Step = "MANAGER" | "OWNER";
@@ -37,7 +38,8 @@ export type RequestInput = {
   reason: string;
 };
 
-const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (s: string) => isRealDate(s);
 
 export function daysInclusive(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;

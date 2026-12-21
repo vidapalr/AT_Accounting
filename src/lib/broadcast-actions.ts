@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { botConfigured, sendWhatsAppTemplate } from "@/lib/bot/send";
 import { shopBaseUrl } from "@/lib/shop-url";
-import { audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
+import { ALL_ARRIVALS, audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
 import { eventKey, firstName, isBlockingCode, roomLeft, rupeesToPaise, whatsappDigits } from "@/lib/broadcast-math";
 
 type Row = RowDataPacket;
@@ -56,15 +56,19 @@ export async function startBroadcastAction(form: FormData) {
   if ("error" in arrival) redirect(`${back}&error=arrival`);
   if (!arrival.imageId) redirect(`${back}&error=photo`);
   if (!arrival.shopOn) redirect(`${back}&error=shop`);
-  const key = eventKey(ids);
+  // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026, one-click new stock): several products in one message.
+  // The page sends only the arrivals that can go; if one became unsendable since (photo removed, taken off the shop,
+  // announced by someone else), stop and show the page again rather than send a different set than was shown.
+  if (arrival.leftOut.length > 0 || eventKey(arrival.eventIds) !== eventKey(ids)) redirect(`${BACK}?events=${encodeURIComponent(arrival.eventIds.join(","))}&error=changed`);
+  const key = eventKey(arrival.eventIds);
   const aud = await audienceFor(businessId, key);
   if (aud.todo.length === 0) redirect(`${back}&error=nobody`);
   if (Number(form.get("count")) !== aud.todo.length) redirect(`${back}&error=changed`);
 
   const [res] = await db.execute<import("mysql2").ResultSetHeader>(
     `INSERT INTO acct_wa_broadcasts (legal_business_id, kind, product_id, event_ids, event_key, template_name, language_code, image_media_id, product_label, created_by)
-     VALUES (?, 'NEW_STOCK', ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [businessId, arrival.productId, ids.join(","), key, template, settings.wa_broadcast_language || "en", arrival.imageId, arrival.label.slice(0, 200), user.id]);
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [businessId, arrival.many ? ALL_ARRIVALS : "NEW_STOCK", arrival.productId, arrival.eventIds.join(","), key, template, settings.wa_broadcast_language || "en", arrival.imageId, arrival.label.slice(0, 200), user.id]);
   const broadcastId = res.insertId;
   for (const c of aud.todo) {
     await db.execute(
@@ -89,7 +93,7 @@ export async function sendBroadcastTestAction(form: FormData) {
   if (!settings.wa_broadcast_template || "error" in arrival || !arrival.imageId) redirect(`${back}&test=${encodeURIComponent("Set the template and make sure the product has a JPEG or PNG photo first.")}`);
   const r = await sendWhatsAppTemplate(
     digits, settings.wa_broadcast_template, settings.wa_broadcast_language || "en",
-    ["Test", arrival.label, `${shopBaseUrl()}/shop/${arrival.productId}`],
+    ["Test", arrival.label, arrival.many ? `${shopBaseUrl()}/shop` : `${shopBaseUrl()}/shop/${arrival.productId}`],
     `${shopBaseUrl()}/api/shop/media/${arrival.imageId}`);
   redirect(`${back}&test=${encodeURIComponent(r.ok ? "Test sent. Check that phone." : `Not sent: ${r.reason ?? "unknown reason"}`)}`);
 }
@@ -101,7 +105,7 @@ export async function sendNextBatchAction(broadcastId: number): Promise<BatchRes
   const user = await requireGroupOwner();
   const businessId = user.legal_business_id;
   const [bc] = await db.execute<Row[]>(
-    `SELECT id, product_id, event_ids, template_name, language_code, image_media_id, product_label FROM acct_wa_broadcasts WHERE legal_business_id = ? AND id = ?`,
+    `SELECT id, kind, product_id, event_ids, template_name, language_code, image_media_id, product_label FROM acct_wa_broadcasts WHERE legal_business_id = ? AND id = ?`,
     [businessId, broadcastId]);
   if (!bc[0]) return { state: "stopped", sent: 0, failed: 0, left: 0, message: "List not found." };
   const settings = await getSettings(businessId);
@@ -114,7 +118,8 @@ export async function sendNextBatchAction(broadcastId: number): Promise<BatchRes
       WHERE r.broadcast_id = ? AND r.status = 'QUEUED' ORDER BY r.id LIMIT 8`, [broadcastId]);
 
   let sent = 0, failed = 0;
-  const link = `${shopBaseUrl()}/shop/${Number(bc[0].product_id)}`;
+  // Several products in one message open the shop's front page (newest photos); one product opens its own page.
+  const link = String(bc[0].kind) === ALL_ARRIVALS ? `${shopBaseUrl()}/shop` : `${shopBaseUrl()}/shop/${Number(bc[0].product_id)}`;
   const image = `${shopBaseUrl()}/api/shop/media/${Number(bc[0].image_media_id)}`;
   for (const q of queued) {
     if (room <= 0) return { state: "limit", sent, failed, left: await countLeft(), message: `Today's limit of ${max} messages is reached. Continue tomorrow from this page.` };
@@ -124,7 +129,9 @@ export async function sendNextBatchAction(broadcastId: number): Promise<BatchRes
     // Someone may have replied STOP since the list was made.
     const [still] = await db.execute<Row[]>(`SELECT whatsapp_opt_in FROM acct_customers WHERE legal_business_id = ? AND phone = ? LIMIT 1`, [businessId, String(q.phone)]);
     const digits = whatsappDigits(String(q.phone));
-    if (!digits || (still[0] && Number(still[0].whatsapp_opt_in) !== 1)) {
+    // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026): Before: a customer no longer found (merged or the number
+    // changed) was still sent to. Now: only a customer still on file who still agrees is sent to.
+    if (!digits || !still[0] || Number(still[0].whatsapp_opt_in) !== 1) {
       await db.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'SKIPPED', error_reason = 'No longer agreed to messages' WHERE id = ?`, [Number(q.id)]);
       continue;
     }

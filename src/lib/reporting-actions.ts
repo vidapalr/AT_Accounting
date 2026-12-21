@@ -12,6 +12,7 @@ import {
   makesLoop, managersFromSeats, matchPerson, readRegisterSheet, seatPrefix, STAFFING_WORDS,
   type Seat, type Staffing,
 } from "@/lib/reporting-core";
+import { isDate as isRealDate } from "@/lib/reports/money";
 
 /**
  * Staff > Reporting structure (owner, 8 Dec 2026; ISO 9001:2015 clause 5.3). Who may change it: Staff records,
@@ -30,7 +31,8 @@ async function editor() {
 }
 
 const STAFFING = new Set<Staffing>(["CONFIRMED", "VACANT", "PLANNED", "TO_CONFIRM"]);
-const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+// Review D28-04 (21 Dec 2026): the shared strict check (a real calendar day; 2027-02-29 refused). Before: a local copy let it pass.
+const isDate = (s: string) => isRealDate(s);
 
 /** All active seats of the company, for loop checks and managers. A holder who has left counts as empty. */
 async function loadSeats(conn: PoolConnection, businessId: number): Promise<Array<Seat & Row>> {

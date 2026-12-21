@@ -248,14 +248,14 @@ async function Content({ searchParams }: Props) {
             {cyc ? (
               <>
                 <Section title={`Now: ${pretty(cyc.open.from)} to ${pretty(cyc.open.nextBillOn)}`}>
-                  <p style={{ ...muted, marginTop: 0 }}>Goes into the bill of {pretty(cyc.open.nextBillOn)}. Spent {inr(cyc.open.spent)} · Paid or refunded {inr(cyc.open.credits)}</p>
+                  <p style={{ ...muted, marginTop: 0 }}>Goes into the bill of {pretty(cyc.open.nextBillOn)}. Spent {inr(cyc.open.spent)} · Paid or refunded {inr(cyc.open.credits)}{cyc.open.startSet !== 0n ? ` · Balance set for the start ${inr(cyc.open.startSet < 0n ? -cyc.open.startSet : cyc.open.startSet)} (not spending or a payment)` : ""}</p>
                   {cyc.open.lines.length === 0 ? <p style={muted}>Nothing yet.</p> : <Lines lines={cyc.open.lines} accountId={open.id} />}
                 </Section>
                 {cyc.past.map((c) => (
-                  <Section key={c.billOn} title={`Bill of ${pretty(c.billOn)}: ${inr(c.billAmount)}`}
+                  <Section key={c.billOn} title={`Bill of ${pretty(c.billOn)}: ${inr(c.billAmount)}${c.startSet !== 0n ? " (from the balance set for the start; check the card's own bill)" : ""}`}
                     aside={c.billAmount === 0n ? <Badge>Nothing to pay</Badge> : c.stillDue === 0n ? <Badge tone="ok">Paid</Badge> : <Badge tone="wait">{`${inr(c.stillDue)} due ${pretty(c.dueOn)}`}</Badge>}>
                     <p style={{ ...muted, marginTop: 0 }}>
-                      {pretty(c.from)} to {pretty(c.billOn)} · Owed at start {inr(c.openingOwed)} · Spent {inr(c.spent)} · Paid or refunded {inr(c.credits)} · Paid after the bill {inr(c.paidSince)}
+                      {pretty(c.from)} to {pretty(c.billOn)} · Owed at start {inr(c.openingOwed)} · Spent {inr(c.spent)} · Paid or refunded {inr(c.credits)}{c.startSet !== 0n ? ` · Balance set for the start ${inr(c.startSet < 0n ? -c.startSet : c.startSet)}` : ""} · Paid after the bill {inr(c.paidSince)}
                     </p>
                     {c.lines.length === 0 ? <p style={muted}>Nothing in this cycle.</p> : <Lines lines={c.lines} accountId={open.id} />}
                   </Section>

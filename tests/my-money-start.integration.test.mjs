@@ -110,3 +110,88 @@ test("1.77 Plans and ideas: a note and every change are kept with their dates; o
   ]);
   assert.deepEqual(await notesData.loadNotes(pool, B, OTHER), [], "another owner sees nothing");
 });
+
+// Added 21 Dec 2026 (review D28), Ravi Shanker Vidapalapati. D28-01 and D28-02 failed on 215e01c.
+test("D28-01 regression: a company backup holds only the private My money rows of the person taking it", { skip: !enabled }, async () => {
+  const { dumpSql } = await import("../src/lib/backup-dump.ts");
+  await notesData.addNote(pool, B, OTHER, { notedOn: "2026-12-20", title: `Private of the other owner ${B}`, body: null, kind: "PERSONAL", stage: "IDEA", targetDate: null });
+  await notesData.addNote(pool, B, OWNER, { notedOn: "2026-12-20", title: `Mine ${B}`, body: null, kind: "PERSONAL", stage: "IDEA", targetDate: null });
+  const take = async (person) => { let sql = ""; for await (const c of dumpSql(pool, async () => {}, B, person)) sql += c; return sql; };
+  const mine = await take(OWNER);
+  assert.ok(mine.includes(`Mine ${B}`), "the person's own notes are in their backup");
+  assert.ok(!mine.includes(`Private of the other owner ${B}`), "another owner's notes are not");
+  assert.ok(!mine.includes("Someone else's"), "nor another owner's accounts");
+  assert.ok(mine.includes("SBI savings"), "the person's own accounts are");
+  const nobody = await take(undefined);
+  assert.ok(!nobody.includes(`Mine ${B}`) && !nobody.includes("SBI savings"), "with no person named, no private rows at all");
+  assert.match(mine, /Private to one person/);
+});
+
+test("D28-02 regression: when a figure cannot be read, the start is not saved (no guessing)", { skip: !enabled }, async () => {
+  const before = (await lines()).length;
+  // A connection that fails reading the business money linked to accounts (as a dropped connection would).
+  const failing = {
+    getConnection: async () => {
+      const c = await pool.getConnection();
+      const real = c.execute.bind(c);
+      c.execute = async (sql, params) => {
+        if (/acct_cash_closings|acct_expenses|owner_account/i.test(sql) && /SELECT/i.test(sql) && !/acct_owner_accounts\s+WHERE legal_business_id = \? AND status/i.test(sql)) throw Object.assign(new Error("Lost connection"), { code: "PROTOCOL_CONNECTION_LOST" });
+        return real(sql, params);
+      };
+      return c;
+    },
+  };
+  await assert.rejects(start.setStart(failing, B, OWNER, START, TODAY, new Map([[BANK, R(5)]])), /Lost connection/);
+  assert.equal((await lines()).length, before, "no correcting line saved");
+  const [[row]] = await pool.query("SELECT balance FROM acct_personal_start_balances WHERE legal_business_id = ? AND account_id = ?", [B, BANK]);
+  assert.equal(String(row.balance), "12000.00", "the earlier start balance is unchanged");
+});
+
+test("D28: the start date is checked under the same lock as a money save (a start changed at that moment is seen)", { skip: !enabled }, async () => {
+  const { startDateProblem } = await import("../src/lib/my-money-start.ts");
+  // One save changes the start to 20 Dec and is still open; another tries to add money dated 15 Dec at that moment.
+  let release;
+  const holding = start.withOwnerLock(pool, B, OWNER, async (conn) => {
+    await conn.execute("UPDATE acct_personal_settings SET start_date = '2026-12-20' WHERE legal_business_id = ? AND owner_user_id = ?", [B, OWNER]);
+    await new Promise((r) => { release = r; setTimeout(r, 400); });
+    return null;
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  const entry = await start.withOwnerLock(pool, B, OWNER, async (conn, s) => startDateProblem("2026-12-15", s));
+  await holding;
+  assert.match(entry ?? "", /starts on 20 Dec 2026/, "the entry waited and saw the new start");
+  await start.setStartDateOnly(pool, B, OWNER, START);
+  void release;
+});
+
+test("D28: a loan and its money line are one save: a failure after the first leaves neither", { skip: !enabled }, async () => {
+  const [[{ n: before }]] = await pool.query("SELECT COUNT(*) AS n FROM acct_personal_loans WHERE legal_business_id = ?", [B]);
+  await assert.rejects(start.withOwnerLock(pool, B, OWNER, async (conn) => {
+    await conn.execute("INSERT INTO acct_personal_loans (legal_business_id, owner_user_id, direction, party_name, start_date, opening_outstanding) VALUES (?, ?, 'GIVEN', 'Test friend', '2026-12-20', 0)", [B, OWNER]);
+    throw new Error("the money line failed");
+  }), /money line failed/);
+  const [[{ n: after }]] = await pool.query("SELECT COUNT(*) AS n FROM acct_personal_loans WHERE legal_business_id = ?", [B]);
+  assert.equal(Number(after), Number(before));
+});
+
+test("D28: an account opened after the start keeps its own opening figure; nothing is set for it", { skip: !enabled }, async () => {
+  const [ins] = await pool.query("INSERT INTO acct_owner_accounts (legal_business_id, owner_user_id, account_name, kind, opening_balance, opening_date, status) VALUES (?, ?, 'New wallet', 'WALLET', '700.00', '2026-12-15', 'ACTIVE')", [B, OWNER]);
+  const row = (await start.startCheck(pool, B, OWNER, START, TODAY)).find((r) => r.accountId === ins.insertId);
+  assert.equal(row.openedAfter, true);
+  const before = (await lines()).length;
+  const r = await start.setStart(pool, B, OWNER, START, TODAY, new Map([[ins.insertId, R(1)]]));
+  assert.equal(r.added, 0);
+  assert.equal((await lines()).length, before);
+});
+
+test("D28: the same idea sent twice at once is saved once; a changed target date keeps the old and the new", { skip: !enabled }, async () => {
+  const n = { notedOn: "2026-12-21", title: `Twice ${B}`, body: "same words", kind: "BUSINESS", stage: "IDEA", targetDate: null };
+  const ids = await Promise.all([notesData.addNote(pool, B, OWNER, n), notesData.addNote(pool, B, OWNER, n)]);
+  assert.equal(ids[0], ids[1]);
+  const other = await notesData.addNote(pool, B, OWNER, { ...n, title: `Another ${B}` });
+  assert.notEqual(other, ids[0], "a separate idea is its own");
+  await notesData.updateNote(pool, B, OWNER, ids[0], { notedOn: "2026-12-21", words: null, stage: null, targetDate: "2027-01-31" });
+  await notesData.updateNote(pool, B, OWNER, ids[0], { notedOn: "2026-12-22", words: null, stage: null, targetDate: "2027-02-28" });
+  const note = (await notesData.loadNotes(pool, B, OWNER)).find((x) => x.id === ids[0]);
+  assert.deepEqual(note.updates.map((u) => u.words).filter(Boolean), ["Target date set to 2027-01-31", "Target date changed from 2027-01-31 to 2027-02-28"]);
+});
