@@ -9,8 +9,8 @@ import { createHash } from "node:crypto";
 import { isMissingColumn } from "@/lib/db-errors";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
-import { actionFingerprint, checkDraft, DRAFT_WORDS } from "./draft-kinds";
-import { addToPlan, planOf, tickOff } from "./action-plan";
+import { actionFingerprint, checkDraft, DRAFT_WORDS, draftFacts, expectedOf, type Expected } from "./draft-kinds";
+import { addToPlan, matchAction, planOf, tickOff } from "./action-plan";
 import { LETTER_TYPES } from "@/lib/staff-letters";
 import { customerBalances } from "@/lib/customer-balance";
 import { duesReminderText, waLink } from "./dues";
@@ -62,11 +62,16 @@ export const WORK_TOOL_DEFS = [
     description: [
       "Call this FIRST, before any save_draft: list every separate action this message asks for (one item per draft to save), e.g. stock received AND money spent are two items.",
       "Items already on the list are kept; you may add missing ones but never remove any. Each item is finished only by a saved draft.",
+      "Give each item's expect: the amount exactly as the message says (required when money moves), and the person and date if given. A draft is accepted only if it matches.",
       "If the message asks for no work (only a question), do not call this.",
     ].join(" "),
     input_schema: {
       type: "object",
-      properties: { actions: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, summary: { type: "string" } }, required: ["kind", "summary"] } } },
+      properties: { actions: { type: "array", items: { type: "object", properties: {
+        kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, summary: { type: "string" },
+        // Review D29-02 (21 Dec 2026): the facts the message gives, checked against the saved draft.
+        expect: { type: "object", description: "What the message says: amount (total rupees; required for SALE, PURCHASE, PURCHASE_ORDER, SHOP_SPENDING, STAFF_ADVANCE), person (name, if given), date (YYYY-MM-DD, if given)", properties: { amount: { type: "number" }, person: { type: "string" }, date: { type: "string" } } },
+      }, required: ["kind", "summary"] } } },
       required: ["actions"],
     },
   },
@@ -166,10 +171,17 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       const ref = ctx.messageId ? `wa:${ctx.messageId}` : ctx.requestId ? `chat:${ctx.requestId}` : null;
       if (!ref) return { listed: false, note: "No list is kept for this request; save the drafts directly." };
       const raw = Array.isArray(input.actions) ? (input.actions as Array<Record<string, unknown>>) : [];
-      const actions = raw.map((a) => ({ kind: String(a.kind ?? ""), summary: String(a.summary ?? "").trim() })).filter((a) => Object.hasOwn(DRAFT_WORDS, a.kind) && a.summary.length > 0).slice(0, 20);
+      const listed = raw.map((a) => ({ kind: String(a.kind ?? ""), summary: String(a.summary ?? "").trim(), expect: a.expect })).filter((a) => Object.hasOwn(DRAFT_WORDS, a.kind) && a.summary.length > 0).slice(0, 20);
+      // Review D29-02: every action's facts are checked first; one wrong item and nothing is listed (ask again whole).
+      const actions: Array<{ kind: string; summary: string; expected: Expected }> = [];
+      for (const a of listed) {
+        const e = expectedOf(a.kind, a.expect);
+        if (!e.ok) return { listed: false, problem: `${a.summary}: ${e.error}` };
+        actions.push({ kind: a.kind, summary: a.summary, expected: e.expected });
+      }
       const plan = await addToPlan(db, b, ref, actions);
       if (plan === "unavailable") return { listed: false, note: "No list is kept yet; save the drafts directly." };
-      return { listed: true, list: plan.map((i) => ({ action: i.seq, kind: i.kind, summary: i.summary, done: i.draftId !== null })) };
+      return { listed: true, list: plan.map((i) => ({ action: i.seq, kind: i.kind, summary: i.summary, expect: i.expected, done: i.draftId !== null })) };
     }
     case "save_draft": {
       const kind = String(input.kind ?? "");
@@ -223,9 +235,10 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
         return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
       };
       const wanted = Number.isInteger(input.action) ? Number(input.action) : null;
+      const facts = draftFacts(kind, checked.payload); // review D29-02: compared with the listed action
       const same = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
       if (same !== null) {
-        if (ref) await tickOff(db, b, ref, kind, same, wanted);
+        if (ref) await tickOff(db, b, ref, kind, same, wanted, facts);
         return { saved: true, draftId: same, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
       }
       // Review D27-04: with a list (migration 147), a new draft must do an action on it that is still to do.
@@ -234,6 +247,9 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
         if (plan !== "unavailable") {
           if (plan.length === 0) return { saved: false, problem: "First call plan_actions with every separate action this message asks for, then save each one." };
           if (!plan.some((i) => i.draftId === null && i.kind === kind)) return { saved: false, problem: `There is no ${kind} action still to do on this message's list. Add it with plan_actions if the message asks for it.` };
+          // Review D29-02: the draft must match an open action's facts (amount, person, date), not only its kind.
+          const m = matchAction(plan, kind, facts, wanted);
+          if ("problems" in m) return { saved: false, problem: `This draft does not match the message: ${m.problems.join(" | ")}. Correct the draft to what the message says; nothing was saved.` };
         }
       }
       const base = [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null];
@@ -252,14 +268,14 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
           if ((e as { code?: string }).code === "ER_DUP_ENTRY") {
             // The same request's draft was saved at the same moment by another attempt: that one stands.
             const first = await already();
-            if (ref && first !== null) await tickOff(db, b, ref, kind, first, wanted);
+            if (ref && first !== null) await tickOff(db, b, ref, kind, first, wanted, facts);
             return { saved: true, draftId: first, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
           }
           throw e;
         }
       }
       const newId = Number((res as { insertId: number }).insertId);
-      if (ref) await tickOff(db, b, ref, kind, newId, wanted);
+      if (ref) await tickOff(db, b, ref, kind, newId, wanted, facts);
       return { saved: true, draftId: newId, summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
     }
     default:

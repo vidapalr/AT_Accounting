@@ -99,6 +99,12 @@ export type BillCycle<T extends CardLine> = {
   openingOwed: bigint; spent: bigint; credits: bigint;
   /** The start correction inside this cycle (0 if none): the bill of such a cycle is not known from the app alone. */
   startSet: bigint;
+  /**
+   * Review D28-03 follow-up (21 Dec 2026): false for a bill dated at or before the My money start (or whose cycle holds
+   * the start line). Its amount is not worked out by the app: the card's own bill is the only source. billAmount and
+   * stillDue of such a cycle are not to be shown as what is due.
+   */
+  known: boolean;
   /** What the bill asked for on the bill date (never below zero). */
   billAmount: bigint;
   /** Payments and refunds after the bill date, until the next bill. */
@@ -116,6 +122,8 @@ export type OpenCycle<T extends CardLine> = { from: string; nextBillOn: string; 
 export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint; openingDate: string | null; billDay: number; dueDay: number | null; today: string; keep?: number }): { past: BillCycle<T>[]; open: OpenCycle<T> } {
   const start = p.openingDate ?? p.lines[0]?.date ?? p.today;
   const lines = [...p.lines].sort((a, b) => a.date.localeCompare(b.date));
+  // The date of the start line (the day before the My money start), if the card has one.
+  const startLine = lines.filter((l) => l.startSet).reduce<string | null>((m, l) => (m === null || l.date > m ? l.date : m), null);
   const bills: string[] = [];
   for (let b = nextDayOfMonth(p.billDay, start); b <= p.today && bills.length < 240; b = dayOfMonthAfter(p.billDay, b)) bills.push(b);
 
@@ -144,6 +152,7 @@ export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint;
     past.push({
       from, billOn, dueOn: p.dueDay ? dayOfMonthAfter(p.dueDay, billOn) : billOn,
       openingOwed, spent: t.spent, credits: t.credits, startSet: t.startSet, billAmount: owed(bal), paidSince: 0n, stillDue: 0n, lines: t.got.reverse(),
+      known: startLine === null || from > startLine,
     });
     from = dayAfter(billOn);
   }
@@ -155,7 +164,8 @@ export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint;
   for (let k = 0; k < past.length; k++) {
     past[k].paidSince = k + 1 < past.length ? past[k + 1].credits : open.credits;
     const left = past[k].billAmount - past[k].paidSince;
-    past[k].stillDue = left > 0n ? left : 0n;
+    // A bill from before the start is not worked out: nothing is shown as still due from it.
+    past[k].stillDue = past[k].known && left > 0n ? left : 0n;
   }
   return { past: past.reverse().slice(0, p.keep ?? 12), open };
 }

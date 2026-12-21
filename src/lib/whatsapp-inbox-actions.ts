@@ -13,7 +13,7 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { closeByPerson, failMessage, finishMessage, linkServerNumber, retryByPerson } from "@/lib/whatsapp-inbox";
-import { handleWhatsAppMessage, type IncomingMessage } from "@/lib/whatsapp-message";
+import { handleWhatsAppMessage, SupersededAttempt, type IncomingMessage } from "@/lib/whatsapp-message";
 
 const BACK = "/accounting/whatsapp-inbox";
 
@@ -41,9 +41,13 @@ export async function tryMessageAgainAction(form: FormData) {
       await handleWhatsAppMessage(user.legal_business_id, { ...message, from: message.from }, taken.contactName, taken.attempt, { forceReply: form.get("force_reply") === "1" });
       await finishMessage(db, providerId, taken.attempt);
     } catch (error) {
+      // Review D29-03: the message was closed while this try ran: the close stands, nothing more is done.
+      if (error instanceof SupersededAttempt) { result = "gone"; }
+      else {
       console.error("WhatsApp message failed again:", error);
       await failMessage(db, providerId, taken.attempt, error);
       result = "failed";
+      }
     }
   }
   await audit(user.legal_business_id, user.id, "WHATSAPP_MESSAGE_RETRIED", { providerId, attempt: taken.attempt, result });

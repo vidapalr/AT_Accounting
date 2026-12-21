@@ -14,7 +14,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { isDate, parseRupees, todayInIndia } from "@/lib/reports/money";
 import { isNoteKind, isNoteStage } from "@/lib/plans-notebook";
 import { addNote, updateNote } from "@/lib/plans-notebook-data";
-import { setStart, setStartDateOnly } from "@/lib/my-money-start-data";
+import { setStart, StartChanged, setStartDateOnly } from "@/lib/my-money-start-data";
 import { shortDate } from "@/lib/my-money-start";
 
 const PAGE = "/accounting/my-money";
@@ -95,9 +95,11 @@ export async function setMyMoneyStartAction(form: FormData): Promise<void> {
   let added = 0;
   try {
     if (typed.size === 0) await setStartDateOnly(db, user.legal_business_id, user.id, start);
-    else ({ added } = await setStart(db, user.legal_business_id, user.id, start, today, typed));
+    // Review D28 follow-up: the balances belong to the start date the screen showed them for (hidden balances_for).
+    else ({ added } = await setStart(db, user.legal_business_id, user.id, start, today, typed, text(form, "balances_for", 10)));
   } catch (e) {
     unstable_rethrow(e);
+    if (e instanceof StartChanged) fail("overview", `${e.message} Nothing was saved. To use a new date: save the date first with the balance boxes empty, then type that morning's balances.`);
     fail("overview", missing(e) ? NEEDS : e instanceof Error && /not one of yours/.test(e.message) ? "One of those accounts was not found. Nothing was changed." : "It could not be saved. Nothing was changed.");
   }
   done("overview", typed.size === 0

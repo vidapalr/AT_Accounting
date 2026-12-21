@@ -37,3 +37,15 @@ test("blocking codes, event key, digits", () => {
   assert.equal(whatsappDigits("9876543210"), "919876543210");
   assert.equal(whatsappDigits("1234567890"), null);
 });
+
+// Review D30-01 (21 Dec 2026): two different large sets that start the same must not share a key; short keys unchanged.
+test("D30-01: arrival keys never clash for large sets; short keys stay as before", () => {
+  const start = Array.from({ length: 30 }, (_, i) => 100000 + i);
+  const a = eventKey([...start, 200001]);
+  const b = eventKey([...start, 200002]);
+  assert.notEqual(a, b);
+  assert.ok(a.length <= 120 && b.length <= 120);
+  assert.match(a, /^h[0-9a-f]{64}$/);
+  assert.equal(eventKey([5, 4]), "4-5");
+  assert.equal(eventKey([...start, 200001].reverse()), a, "same set in another order = same key");
+});

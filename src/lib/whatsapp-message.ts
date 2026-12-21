@@ -68,7 +68,7 @@ export async function handleWhatsAppMessage(BUSINESS_ID: number, message: Incomi
     reply = outcome.reply;
     if (message.id) await markWorkDone(BUSINESS_ID, message.id, reply);
   }
-  if (reply) await sendReply(BUSINESS_ID, message.from, reply, message.id ?? null, options.forceReply === true);
+  if (reply) await sendReply(BUSINESS_ID, message.from, reply, message.id ?? null, options.forceReply === true, attempt);
 }
 
 /** Does what the message asks and returns the reply to send (null: none), or "chatbot" when the chatbot answered it. */
@@ -144,7 +144,17 @@ async function markWorkDone(businessId: number, providerId: string, reply: strin
  *  - WhatsApp could not be reached or did not answer in time: uncertain, handled as the second case.
  * Before migration 147 there is no mark and the reply is sent as with 145.
  */
-async function sendReply(businessId: number, to: string, reply: string, providerId: string | null, force = false): Promise<void> {
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D29-03): only the attempt that still owns an open message may reply. Before: the
+ * "sending" mark was taken whatever the message's state, so an older, slow attempt could send its reply after the owner
+ * had closed the message (or after a newer attempt took it over). Now: the mark is taken only while the message is
+ * still being handled (RECEIVED) by this same attempt; a closed, finished or taken-over message is not replied to by
+ * this attempt (it ends quietly: the owner's close, or the newer attempt, stands). A message not in the inbox at all
+ * (older flows) is replied to as before.
+ */
+export class SupersededAttempt extends Error {}
+async function sendReply(businessId: number, to: string, reply: string, providerId: string | null, force = false, attempt: number | null = null): Promise<void> {
   // Sending not set up on this server: the reply cannot go, so the message is not called done (it says why on the screen).
   if (!botConfigured()) throw new Error("WhatsApp sending is not set up on this server, so the reply could not be sent. The work itself is saved.");
   const id = providerId?.slice(0, 128) ?? null;
@@ -152,13 +162,17 @@ async function sendReply(businessId: number, to: string, reply: string, provider
   if (id) {
     try {
       const [r] = await db.execute<import("mysql2").ResultSetHeader>(
-        `UPDATE acct_whatsapp_inbox SET reply_sending_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL AND ${force ? "1 = 1" : "reply_sending_at IS NULL"}`,
-        [id, businessId]);
+        `UPDATE acct_whatsapp_inbox SET reply_sending_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL AND ${force ? "1 = 1" : "reply_sending_at IS NULL"}
+            AND status = 'RECEIVED'${attempt !== null ? " AND attempts = ?" : ""}`,
+        attempt !== null ? [id, businessId, attempt] : [id, businessId]);
       if (r.affectedRows === 1) marked = true;
       else {
         const [rows] = await db.execute<import("mysql2").RowDataPacket[]>(
-          `SELECT replied_at, reply_sending_at FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [id, businessId]);
+          `SELECT replied_at, reply_sending_at, status, attempts FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [id, businessId]);
         if (Array.isArray(rows) && rows[0]?.replied_at) return; // already accepted by WhatsApp
+        if (Array.isArray(rows) && rows[0] && (String(rows[0].status) !== "RECEIVED" || (attempt !== null && Number(rows[0].attempts) !== attempt))) {
+          throw new SupersededAttempt("This message was closed or taken over by a newer attempt; this attempt sends nothing.");
+        }
         if (Array.isArray(rows) && rows[0]?.reply_sending_at) throw new Error(REPLY_UNKNOWN);
         // No row at all (a message not in the inbox): sent without a mark, as before 147.
       }
@@ -305,6 +319,8 @@ export async function processWebhook(body: Incoming): Promise<boolean> {
           await handleWhatsAppMessage(BUSINESS_ID, { ...message, from: message.from }, contactName, claimed.attempt);
           if (message.id) await finishMessage(db, message.id, claimed.attempt).catch((e) => console.error("Inbox finish failed:", e));
         } catch (error) {
+          // Review D29-03: an attempt that lost the message (closed by the owner, or a newer attempt) ends quietly.
+          if (error instanceof SupersededAttempt) continue;
           console.error("WhatsApp message failed:", error);
           if (message.id) {
             await failMessage(db, message.id, claimed.attempt, error).catch((e) => { console.error("Inbox fail not recorded:", e); askAgain = true; });

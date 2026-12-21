@@ -22,7 +22,7 @@ export type PersonalAccount = {
   openingBalance: bigint; openingDate: string | null;
   holder: string | null; ifsc: string | null; hasAccountNo: boolean;
   balance: bigint;
-  card: (ReturnType<typeof cardStatus> & { cycles: ReturnType<typeof billCycles<StatementLine>> | null; billDue: { amount: bigint; dueOn: string } | null }) | null;
+  card: (ReturnType<typeof cardStatus> & { cycles: ReturnType<typeof billCycles<StatementLine>> | null; billDue: { amount: bigint; dueOn: string } | null; billUnknown?: { billOn: string; dueOn: string } | null }) | null;
 };
 
 export type PersonalLoan = {
@@ -70,9 +70,11 @@ async function businessLinks(db: Q, businessId: number, ids: number[]): Promise<
         out.push({ accountId: Number(r.oid), date: String(r.d), label: d ? `${LINK_WORDS[link]}: ${d}` : LINK_WORDS[link], amount: linkEffect(link, p(r.amt)) });
       }
     } catch (e) {
-      // Review D28-02 (21 Dec 2026): only a business table or column not there yet counts as nothing; any other failure
-      // stops (before: a failed read counted as "no business money", and the start could add a wrong correction).
-      if (!isMissingTable(e) && !isMissingColumn(e)) throw e;
+      // Review D28-02 (21 Dec 2026): only a business table not there yet counts as nothing; any other failure stops
+      // (before: a failed read counted as "no business money", and the start could add a wrong correction).
+      // Change (21 Dec 2026, review D30 / D28-02 follow-up): Before: a missing column also counted as nothing. Now it
+      // stops too: a table that exists without the column the link needs is an incomplete database, not "no money".
+      if (!isMissingTable(e)) throw e;
     }
   };
   await pull(
@@ -226,7 +228,9 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
       holder: s(r.account_holder), ifsc: s(r.ifsc), hasAccountNo: Number(r.has_no ?? 0) === 1,
       card: kind === "CREDIT_CARD" ? {
         ...cardStatus(bal, limit, dueDay, todayIso), cycles,
-        billDue: lastBill && lastBill.stillDue > 0n ? { amount: lastBill.stillDue, dueOn: lastBill.dueOn } : null,
+        billDue: lastBill && lastBill.known && lastBill.stillDue > 0n ? { amount: lastBill.stillDue, dueOn: lastBill.dueOn } : null,
+        // Review D28-03 follow-up (21 Dec 2026): the last bill is from before the My money start: its amount is the card's own.
+        billUnknown: lastBill && !lastBill.known ? { billOn: lastBill.billOn, dueOn: lastBill.dueOn } : null,
       } : null,
     };
   });

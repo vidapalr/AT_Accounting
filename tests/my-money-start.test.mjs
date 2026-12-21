@@ -61,3 +61,27 @@ test("D28-04 regression: only real calendar dates", () => {
   assert.equal(isDate("2026-12-31"), true);
   assert.equal(isDate("2026-13-01"), false);
 });
+
+// Added 21 Dec 2026 (review D28-03 follow-up, D30 round). On d70aa87 a card set to ₹700 owed at the start still
+// showed a previous bill of ₹1,000 due, worked out from the entries before the start.
+test("D28-03 follow-up: a bill dated before the start is not worked out (no amount due shown); bills after the start are", () => {
+  const lines = [
+    { date: "2026-12-05", amount: R(-1000) },                 // spending before the start
+    { date: "2026-12-31", amount: R(300), startSet: true },   // start line: the card app says ₹700 owed on 1 Jan
+    { date: "2027-01-10", amount: R(-200) },                  // spending after the start
+  ];
+  const c = billCycles({ lines, opening: 0n, openingDate: "2026-12-01", billDay: 15, dueDay: 5, today: "2027-01-20" });
+  const [jan, dec] = c.past; // newest first
+  assert.equal(dec.billOn, "2026-12-15");
+  assert.equal(dec.known, false, "from before the start: the card's own bill is the source");
+  assert.equal(dec.stillDue, 0n, "no ₹1,000 shown as due");
+  assert.equal(jan.billOn, "2027-01-15");
+  assert.equal(jan.known, false, "its cycle holds the start line");
+  assert.equal(c.open.owedNow, R(900), "₹700 at the start + ₹200 spent");
+  const later = billCycles({ lines, opening: 0n, openingDate: "2026-12-01", billDay: 15, dueDay: 5, today: "2027-02-20" });
+  assert.equal(later.past[0].billOn, "2027-02-15");
+  assert.equal(later.past[0].known, true, "a whole cycle after the start is worked out");
+  const noStart = billCycles({ lines: [{ date: "2026-12-05", amount: R(-1000) }], opening: 0n, openingDate: "2026-12-01", billDay: 15, dueDay: 5, today: "2026-12-20" });
+  assert.equal(noStart.past[0].known, true);
+  assert.equal(noStart.past[0].stillDue, R(1000), "without a start nothing changes");
+});

@@ -50,6 +50,7 @@ globalThis.fetch = async (url, init) => {
 };
 // Changed 21 Dec 2026 (review D27-04): the assistant writes down the list of actions first (plan_actions), then saves.
 const planned = (items) => ({ type: "tool_use", id: `tp-${Math.random()}`, name: "plan_actions", input: { actions: items } });
+// Changed 21 Dec 2026 (review D29-02): money actions are listed with their amount (expect.amount).
 const saveNote = (text, items = [{ kind: "NOTE", summary: text }]) => ({ stop_reason: "tool_use", content: [planned(items), { type: "tool_use", id: `tu-${Math.random()}`, name: "save_draft", input: { kind: "NOTE", details: { text } } }] });
 const finished = { stop_reason: "end_turn", content: [{ type: "text", text: "Saved for the owner." }] };
 
@@ -116,7 +117,7 @@ test("D25-F02 regression: the AI fails before the draft; the same message delive
 test("D26-05 regression: two requests in one message, the first saved, then the AI failed: the retry does only the second", { skip: !enabled }, async () => {
   const id = `wamid.${run}-b`;
   const words = "received 3 kanchi sarees and spent 200 on transport";
-  ai = [saveNote("Received 3 Kanchi sarees", [{ kind: "NOTE", summary: "Received 3 Kanchi sarees" }, { kind: "SHOP_SPENDING", summary: "200 on transport" }]), "fail"];
+  ai = [saveNote("Received 3 Kanchi sarees", [{ kind: "NOTE", summary: "Received 3 Kanchi sarees" }, { kind: "SHOP_SPENDING", summary: "200 on transport", expect: { amount: 200 } }]), "fail"];
   assert.equal(await processWebhook(delivery(id, words), W), true);
   assert.equal((await row(id)).status, "FAILED");
   assert.equal((await drafts(id)).length, 1, "the first part was saved before the failure");
@@ -242,7 +243,7 @@ test("D25-09 + F02: a message to a number linked to no company is held with its 
 test("D27-04 regression: the assistant says everything is saved but one listed action has no draft: the message stays unfinished", { skip: !enabled }, async () => {
   const id = `wamid.${run}-p`;
   const words = "received 3 pieces and spent 200 on transport";
-  const both = [{ kind: "NOTE", summary: "Received 3 pieces" }, { kind: "SHOP_SPENDING", summary: "200 on transport" }];
+  const both = [{ kind: "NOTE", summary: "Received 3 pieces" }, { kind: "SHOP_SPENDING", summary: "200 on transport", expect: { amount: 200 } }];
   ai = [saveNote("Received 3 pieces", both), { stop_reason: "end_turn", content: [{ type: "text", text: "Everything is saved." }] }];
   sent = [];
   assert.equal(await processWebhook(delivery(id, words), W), true, "asked to deliver again");
@@ -310,4 +311,38 @@ test("D27-03 regression: no default company; linking is refused on a server with
   assert.equal(inbox.companyForMessage(W, false), W);
   const r = await inbox.linkServerNumber(pool, OTHER, "some-number", 1);
   assert.match(r.refused, /only the server operator/);
+});
+
+// Added 21 Dec 2026 (review D29-03). On d70aa87 a slow, older attempt replied after the owner closed the message.
+test("D29-03 regression: an older attempt never replies after the owner closed the message, or after a newer attempt took it", { skip: !enabled }, async () => {
+  const { handleWhatsAppMessage, SupersededAttempt } = await import("../src/lib/whatsapp-message.ts");
+  const message = (id, words) => ({ id, from: `91${STAFF}`, type: "text", timestamp: String(Math.floor(Date.now() / 1000)), text: { body: words } });
+  // 1. Attempt 1 is slow; after the stuck time the owner closes the message; then attempt 1 reaches its reply.
+  const id = `wamid.${run}-d29a`;
+  const m = message(id, "spent 70 on auto");
+  const claim = await inbox.claimMessage(pool, { businessId: W, providerId: id, phoneNumberId: PN, from: m.from, payload: m, contactName: null });
+  assert.equal(claim.attempt, 1);
+  await pool.query("UPDATE acct_whatsapp_inbox SET claimed_at = NOW() - INTERVAL 30 MINUTE WHERE provider_message_id = ?", [id]);
+  assert.equal(await inbox.closeByPerson(pool, W, id, 1, "Paid by hand"), true);
+  ai = [saveNote("Spent 70 on auto"), finished];
+  sent = [];
+  await assert.rejects(handleWhatsAppMessage(W, m, null, 1), SupersededAttempt);
+  assert.deepEqual(sent, [], "no reply after the close");
+  assert.equal((await row(id)).status, "CLOSED", "the close stands");
+
+  // 2. Attempt 1 is slow; the owner tries again (attempt 2) and that one replies; then attempt 1 finishes.
+  const id2 = `wamid.${run}-d29b`;
+  const m2 = message(id2, "spent 80 on tea");
+  await inbox.claimMessage(pool, { businessId: W, providerId: id2, phoneNumberId: PN, from: m2.from, payload: m2, contactName: null });
+  await pool.query("UPDATE acct_whatsapp_inbox SET claimed_at = NOW() - INTERVAL 30 MINUTE WHERE provider_message_id = ?", [id2]);
+  const newer = await inbox.retryByPerson(pool, W, id2, 1);
+  assert.equal(newer.attempt, 2);
+  ai = [saveNote("Spent 80 on tea"), finished];
+  sent = [];
+  await handleWhatsAppMessage(W, m2, null, 2);
+  assert.equal(sent.length, 1, "the newer attempt replies");
+  await pool.query("UPDATE acct_whatsapp_inbox SET replied_at = NULL, reply_sending_at = NULL WHERE provider_message_id = ?", [id2]); // as if the older attempt read before the reply was recorded
+  ai = [saveNote("Spent 80 on tea"), finished]; // the older attempt's own (slow) assistant answer
+  await assert.rejects(handleWhatsAppMessage(W, m2, null, 1), SupersededAttempt);
+  assert.equal(sent.length, 1, "the older attempt sends nothing");
 });

@@ -242,3 +242,68 @@ export function actionFingerprint(kind: string, p: DraftPayload): string {
     default: return JSON.stringify(p);
   }
 }
+
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D29-02): the facts of an action, so a saved draft is checked against what the message
+ * asked for, not only its kind. Before: any draft of the right kind ticked an action off (a ₹2,000 draft finished a
+ * ₹200 request). Now: an action that moves money must say its amount when it is listed (plan_actions), and only a draft
+ * with exactly that amount (to the paisa), and the same person and date when they were given, ticks it off.
+ */
+export type Expected = { amount?: string; person?: string; date?: string };
+export const MONEY_KINDS = new Set(["SALE", "PURCHASE", "PURCHASE_ORDER", "SHOP_SPENDING", "STAFF_ADVANCE"]);
+
+/** The facts the assistant listed for an action, checked; an action that moves money must have its amount. */
+export function expectedOf(kind: string, raw: unknown): { ok: true; expected: Expected } | { ok: false; error: string } {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const out: Expected = {};
+  if (r.amount !== undefined && r.amount !== null && String(r.amount).trim() !== "") {
+    const a = rupees(r.amount);
+    if (!a) return { ok: false, error: "The amount must be a number above zero." };
+    out.amount = a;
+  }
+  const person = str(r.person, 150);
+  if (person) out.person = person;
+  const date = str(r.date, 10);
+  if (date) { if (!DATE.test(date)) return { ok: false, error: "The date must be YYYY-MM-DD." }; out.date = date; }
+  if (MONEY_KINDS.has(kind) && !out.amount) return { ok: false, error: `A ${kind} action must say its amount (expect.amount: the total in rupees, as the message says).` };
+  return { ok: true, expected: out };
+}
+
+/** The same facts read from a checked draft. Amount: the total in rupees with paise ("200.00"). */
+export function draftFacts(kind: string, p: DraftPayload): Expected {
+  const total = (v: unknown) => (Array.isArray(v) ? (v as Line[]).reduce((s, l) => s + Math.round(l.quantity * l.price * 100), 0) : 0);
+  const paise = (n: number) => (n / 100).toFixed(2);
+  switch (kind) {
+    case "SALE": return { amount: paise(total(p.lines)), person: String(p.customerName ?? ""), date: String(p.date ?? "") };
+    case "PURCHASE": case "PURCHASE_ORDER": return { amount: paise(total(p.lines)), person: String(p.supplierName ?? ""), date: String(p.date ?? "") };
+    case "SHOP_SPENDING": return { amount: String(p.amount ?? ""), person: String(p.payee ?? "") };
+    case "STAFF_ADVANCE": return { amount: String(p.amount ?? ""), person: String(p.employeeName ?? ""), date: String(p.date ?? "") };
+    case "ATTENDANCE": return { person: String(p.employeeName ?? ""), date: String(p.date ?? "") };
+    case "LETTER": return { person: String(p.employeeName ?? "") };
+    default: return {};
+  }
+}
+
+const nameWords = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+
+/**
+ * What differs between the listed facts and the draft, in plain words; empty = they agree. An action that moves money
+ * with no listed amount (an older list) never agrees: it waits for the owner. A person agrees when every word of the
+ * shorter name is in the other ("Ravi" and "Ravi Kumar"); a date only when both are given and equal.
+ */
+export function factsProblems(kind: string, expected: Expected | null, facts: Expected): string[] {
+  const problems: string[] = [];
+  if (MONEY_KINDS.has(kind) && !expected?.amount) return ["the list does not say the amount"];
+  if (!expected) return [];
+  if (expected.amount && Number(expected.amount).toFixed(2) !== Number(facts.amount ?? NaN).toFixed(2)) {
+    problems.push(`amount ₹${facts.amount || "?"} but the message asked for ₹${expected.amount}`);
+  }
+  if (expected.person && facts.person) {
+    const a = nameWords(expected.person), b = nameWords(facts.person);
+    const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+    if (short.length === 0 || !short.every((w) => long.includes(w))) problems.push(`person ${facts.person} but the message named ${expected.person}`);
+  }
+  if (expected.date && facts.date && expected.date !== facts.date) problems.push(`date ${facts.date} but the message said ${expected.date}`);
+  return problems;
+}

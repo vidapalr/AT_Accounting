@@ -188,7 +188,7 @@ async function Content({ searchParams }: Props) {
                       <td style={cell}>{a.card ? (
                         <span style={muted}>
                           {a.card.available !== null ? <>Can still spend {inr(a.card.available)}<br /></> : null}
-                          {a.card.billDue ? <>Bill {inr(a.card.billDue.amount)} due {pretty(a.card.billDue.dueOn)}</> : a.card.cycles ? <>Last bill paid</> : a.card.nextDue ? <>Next due {pretty(a.card.nextDue)}</> : null}
+                          {a.card.billDue ? <>Bill {inr(a.card.billDue.amount)} due {pretty(a.card.billDue.dueOn)}</> : a.card.billUnknown ? <>Last bill: see the card&apos;s own bill (due {pretty(a.card.billUnknown.dueOn)})</> : a.card.cycles ? <>Last bill paid</> : a.card.nextDue ? <>Next due {pretty(a.card.nextDue)}</> : null}
                         </span>
                       ) : null}</td>
                       <td style={{ ...cell, whiteSpace: "nowrap" }}>
@@ -231,7 +231,9 @@ async function Content({ searchParams }: Props) {
             <div style={tiles}>
               <StatTile label={open.card ? "Owed on the card now" : "Balance now"} value={open.card ? inr(open.card.owed) : inr(open.balance)} />
               {open.card?.billDue && <StatTile label="Last bill still to pay" value={inr(open.card.billDue.amount)} note={`Due ${pretty(open.card.billDue.dueOn)}`} />}
-              {open.card && cyc && !open.card.billDue && cyc.past[0] && <StatTile label="Last bill" value="Paid" note={`Bill of ${pretty(cyc.past[0].billOn)}`} />}
+              {/* Review D28-03 follow-up (21 Dec 2026): a bill from before the start is not worked out by the app. */}
+              {open.card?.billUnknown && <StatTile label="Last bill" value="See the card's bill" note={`Bill of ${pretty(open.card.billUnknown.billOn)} is from before your start: take the amount due from the card's own bill`} />}
+              {open.card && cyc && !open.card.billDue && !open.card.billUnknown && cyc.past[0] && <StatTile label="Last bill" value="Paid" note={`Bill of ${pretty(cyc.past[0].billOn)}`} />}
               {open.card?.available != null && <StatTile label="Can still spend" value={inr(open.card.available)} note={open.creditLimit != null ? `Limit ${inr(open.creditLimit)}` : undefined} />}
               {cyc && <StatTile label="Next bill" value={pretty(cyc.open.nextBillOn)} note={`Spent so far ${inr(cyc.open.spent)}`} />}
             </div>
@@ -252,8 +254,8 @@ async function Content({ searchParams }: Props) {
                   {cyc.open.lines.length === 0 ? <p style={muted}>Nothing yet.</p> : <Lines lines={cyc.open.lines} accountId={open.id} />}
                 </Section>
                 {cyc.past.map((c) => (
-                  <Section key={c.billOn} title={`Bill of ${pretty(c.billOn)}: ${inr(c.billAmount)}${c.startSet !== 0n ? " (from the balance set for the start; check the card's own bill)" : ""}`}
-                    aside={c.billAmount === 0n ? <Badge>Nothing to pay</Badge> : c.stillDue === 0n ? <Badge tone="ok">Paid</Badge> : <Badge tone="wait">{`${inr(c.stillDue)} due ${pretty(c.dueOn)}`}</Badge>}>
+                  <Section key={c.billOn} title={c.known ? `Bill of ${pretty(c.billOn)}: ${inr(c.billAmount)}` : `Bill of ${pretty(c.billOn)}: see the card's own bill (from before your start)`}
+                    aside={!c.known ? <Badge>Not worked out</Badge> : c.billAmount === 0n ? <Badge>Nothing to pay</Badge> : c.stillDue === 0n ? <Badge tone="ok">Paid</Badge> : <Badge tone="wait">{`${inr(c.stillDue)} due ${pretty(c.dueOn)}`}</Badge>}>
                     <p style={{ ...muted, marginTop: 0 }}>
                       {pretty(c.from)} to {pretty(c.billOn)} · Owed at start {inr(c.openingOwed)} · Spent {inr(c.spent)} · Paid or refunded {inr(c.credits)}{c.startSet !== 0n ? ` · Balance set for the start ${inr(c.startSet < 0n ? -c.startSet : c.startSet)}` : ""} · Paid after the bill {inr(c.paidSince)}
                     </p>

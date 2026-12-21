@@ -67,3 +67,13 @@ test("a sheet with Name and Mobile columns works; a file without them, or of ano
   assert.match(readContactsFile("photo.jpg", "xx").problem, /\.vcf or \.csv/);
   assert.match(readContactsFile("empty.vcf", "BEGIN:VCARD\n").problem, /No contacts/);
 });
+
+// Added 21 Dec 2026 (review D30-05): on d70aa87 an "Order Number" column was read as a phone number.
+test("D30-05: an Order Number (or Invoice / Customer number) column is not taken for a phone; phone-named columns are", () => {
+  const r = readContactsFile("orders.csv", "Name,Order Number,Mobile\nPadma,9876543210,9989012345\nRavi,9123456780,\n");
+  assert.deepEqual(r.contacts, [{ name: "Padma", phone: "9989012345" }]);
+  assert.equal(r.noMobile, 1, "Ravi has only an order number");
+  assert.match(readContactsFile("o.csv", "Name,Order Number\nPadma,9876543210\n").problem, /Phone column/);
+  assert.deepEqual(readContactsFile("c.csv", "Name,Contact No\nSita,9000000009\n").contacts, [{ name: "Sita", phone: "9000000009" }]);
+  assert.deepEqual(readContactsFile("c.csv", "Name,Cell\nSita,9000000009\n").contacts, [{ name: "Sita", phone: "9000000009" }]);
+});

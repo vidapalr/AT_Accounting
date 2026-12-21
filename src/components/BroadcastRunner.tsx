@@ -20,11 +20,12 @@ export default function BroadcastRunner({ broadcastId, waiting, autostart }: { b
       for (let i = 0; i < 200; i++) {
         const r = await sendNextBatchAction(broadcastId);
         total += r.sent; setSent(total);
+        // Review D30 (21 Dec 2026): "Finished with problems" and the daily limit come back as a message.
         if (r.message) setNote(r.message);
         if (r.state !== "more") break;
       }
     } catch {
-      setNote("The connection was lost. Open this page again and press Continue sending: nobody gets the message twice.");
+      setNote("The connection was lost. Open this page again and press Continue sending. A message that may already have gone out is marked \u201cMay have been sent\u201d and is not sent again.");
     }
     setRunning(false);
     router.refresh();

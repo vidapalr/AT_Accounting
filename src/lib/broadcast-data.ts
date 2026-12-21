@@ -12,7 +12,8 @@ export async function getSettings(businessId: number): Promise<Record<string, st
 }
 
 /** Kind of a send that carries several new products in one message (link: the shop's front page). */
-export const ALL_ARRIVALS = "NEW_STOCK_ALL";
+export { ALL_ARRIVALS } from "./broadcast-send.ts";
+import { countedToday } from "./broadcast-send.ts";
 
 export type Arrival = {
   /** The product whose photo heads the message (the only product when many is false). */
@@ -97,10 +98,9 @@ export function arrivalsLabel(names: string[]): string {
   return `${head}${names.length} products`.slice(0, 200);
 }
 
+/** Messages that count against today's limit (the same count the send uses: sent, being sent, may have been sent). */
 export async function sentToday(businessId: number): Promise<number> {
-  const [r] = await db.execute<Row[]>(
-    `SELECT COUNT(*) AS n FROM acct_wa_broadcast_recipients WHERE legal_business_id = ? AND status = 'SENT' AND sent_at >= CURDATE()`, [businessId]);
-  return Number(r[0]?.n ?? 0);
+  return countedToday(db, businessId);
 }
 
 /**
@@ -112,12 +112,12 @@ export async function sentToday(businessId: number): Promise<number> {
  * the people most likely to want the message get it first. The two tables' numbers are compared byte for byte
  * (their text settings differ, and a plain = stops the query).
  */
-export async function audienceFor(businessId: number, key: string) {
-  const [rows] = await db.execute<Row[]>(
+export async function audienceFor(businessId: number, key: string, q: Pick<typeof db, "execute"> = db) {
+  const [rows] = await q.execute<Row[]>(
     `SELECT c.id, c.full_name, c.phone,
             EXISTS (SELECT 1 FROM acct_wa_broadcast_recipients r
                      WHERE r.legal_business_id = c.legal_business_id AND r.customer_id = c.id AND r.event_key = ?
-                       AND r.status IN ('QUEUED','SENDING','SENT')) AS got
+                       AND r.status IN ('QUEUED','SENDING','SENT','UNKNOWN')) AS got
        FROM acct_customers c
       WHERE c.legal_business_id = ? AND c.status = 'ACTIVE' AND c.whatsapp_opt_in = 1 AND c.phone REGEXP '^[6-9][0-9]{9}$'
       ORDER BY EXISTS (SELECT 1 FROM acct_sales_headers s WHERE s.legal_business_id = c.legal_business_id AND s.customer_id = c.id) DESC,

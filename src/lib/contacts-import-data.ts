@@ -44,7 +44,7 @@ export async function whoHas(db: Pool | PoolConnection, businessId: number, phon
 
 export type SaveResult =
   | { ok: true; added: number; alreadyCustomer: number; supplierOrStaff: number; repeats: number; firstId: number | null }
-  | { ok: false; problem: string };
+  | { ok: false; problem: string; unknown?: boolean };
 
 /** Rows the browser sent, checked again: a real Indian mobile, a name (or "Contact 98765 43210"), each number once. */
 export function checkRows(raw: unknown): { rows: Contact[]; repeats: number } | null {
@@ -67,6 +67,7 @@ export function checkRows(raw: unknown): { rows: Contact[]; repeats: number } | 
 export async function saveContacts(pool: Pool, o: { businessId: number; userId: number; rows: Contact[]; repeats: number; optIn: boolean; today: string }): Promise<SaveResult> {
   if (o.rows.length === 0) return { ok: false, problem: "No contacts were ticked." };
   const conn = await pool.getConnection();
+  let committing = false;
   try {
     await conn.beginTransaction();
     await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [o.businessId]);
@@ -100,11 +101,21 @@ export async function saveContacts(pool: Pool, o: { businessId: number; userId: 
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
        VALUES (?, ?, 'CUSTOMERS_IMPORTED', 'CUSTOMER', ?, ?)`,
       [o.businessId, o.userId, firstId ?? 0, JSON.stringify({ added: fresh.length, alreadyCustomer, supplierOrStaff, repeats: o.repeats, agreedToMessages: o.optIn })]);
+    committing = true;
     await conn.commit();
     return { ok: true, added: fresh.length, alreadyCustomer, supplierOrStaff, repeats: o.repeats, firstId };
   } catch (error) {
     await conn.rollback().catch(() => undefined);
     console.error("Contacts import failed:", error);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D30-06): Before: any failure said "nothing was saved", even when the database may
+     * have saved everything and only its answer was lost (a failure during the commit). Now: a failure during the
+     * commit says it is not known; adding the same file again is safe (numbers already added are skipped).
+     */
+    if (committing) {
+      return { ok: false, unknown: true, problem: "It is not known whether the contacts were saved (the database did not answer while saving). Open Customers and search for one of them. Adding the same file again is safe: numbers already added are skipped." };
+    }
     const dup = (error as { code?: string }).code === "ER_DUP_ENTRY";
     return { ok: false, problem: dup
       ? "Someone added a customer at the same moment, so nothing was saved. Press Add again."

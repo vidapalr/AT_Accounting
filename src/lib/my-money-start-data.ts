@@ -58,14 +58,25 @@ export async function startCheck(db: Pool, businessId: number, ownerId: number, 
  * card app; a card: what is owed). Adds one correcting line per account where needed, dated the day before the start.
  * Returns how many lines were added.
  */
-export async function setStart(db: Pool, businessId: number, ownerId: number, start: string, today: string, typed: Map<number, bigint>): Promise<{ added: number }> {
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D28 follow-up, D30 round): the typed balances are bound to the start date they were typed
+ * for. Before: the screen only warned that balances belong to one date; the server saved them for whatever date came
+ * with them (changed in the date box, or changed in another window). Now: balances are saved only when the date sent
+ * with them, the date the screen showed them for (balancesFor) and the saved start read under the lock are the same.
+ */
+export class StartChanged extends Error {}
+export async function setStart(db: Pool, businessId: number, ownerId: number, start: string, today: string, typed: Map<number, bigint>, balancesFor: string): Promise<{ added: number }> {
+  if (balancesFor !== start) throw new StartChanged(`The balances were typed for ${shortDate(balancesFor || start)}, not ${shortDate(start)}.`);
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
     // One start at a time for this owner: the settings row is the lock. The insert-or-touch takes it exclusively in one
     // step (review D28, 21 Dec 2026: a shared lock first, then FOR UPDATE, deadlocked two saves at the same moment).
     await conn.execute(`INSERT INTO acct_personal_settings (legal_business_id, owner_user_id, start_date) VALUES (?, ?, NULL) ON DUPLICATE KEY UPDATE owner_user_id = owner_user_id`, [businessId, ownerId]);
-    await conn.execute(`SELECT start_date FROM acct_personal_settings WHERE legal_business_id = ? AND owner_user_id = ? FOR UPDATE`, [businessId, ownerId]);
+    const [saved] = await conn.execute<Row[]>(`SELECT DATE_FORMAT(start_date, '%Y-%m-%d') AS d FROM acct_personal_settings WHERE legal_business_id = ? AND owner_user_id = ? FOR UPDATE`, [businessId, ownerId]);
+    const savedStart = saved[0]?.d ? String(saved[0].d) : null;
+    if (savedStart !== balancesFor) throw new StartChanged(`The start date is now ${savedStart ? shortDate(savedStart) : "not set"}; the balances were typed for ${shortDate(balancesFor)}.`);
     // Read under the lock: a start saved by another press is committed and seen here, so it is not added twice.
     const data = await loadPersonalMoney(conn, businessId, ownerId, today);
     const byId = new Map(data.accounts.map((a) => [a.id, a]));
