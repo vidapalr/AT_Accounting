@@ -11,6 +11,19 @@ import { rupeesText } from "@/lib/sale-payments";
 import type { EntryKind } from "@/lib/personal-money";
 import { bankFromIfsc, IFSC_PATTERN, normalIfsc } from "@/lib/ifsc";
 import { openSecret, sealSecret, secretsReady } from "@/lib/secret-box";
+import { startDateProblem } from "@/lib/my-money-start";
+import { startOf } from "@/lib/my-money-start-data";
+
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, tracker 1.77): once the owner sets a start date for My money, money dated before it is refused
+ * (entries, a loan or investment paid from an account, and removing an entry), so the start balances stay right.
+ * Before: any date up to today was taken. A loan or investment typed as an older one (no account) is still allowed.
+ */
+async function beforeStart(businessId: number, ownerId: number, date: string): Promise<string | null> {
+  const start = await startOf(db, businessId, ownerId);
+  return startDateProblem(date, start === "needs-146" ? null : start);
+}
 
 // Personal money is private to the owner who records it: every query is scoped to owner_user_id,
 // and nothing is written to the shared audit log (others with audit access would see it).
@@ -160,6 +173,7 @@ export async function addPersonalEntryAction(form: FormData): Promise<void> {
   if (!isDate(date) || date > todayInIndia()) fail(tab, "Choose a date (not in the future).", stay);
   if (amount === null || amount <= 0n) fail(tab, "Type the amount, for example 1500.", stay);
   if (interest === null || interest < 0n || interest > amount) fail(tab, "Interest must be a number no bigger than the amount.", stay);
+  { const p = await beforeStart(user.legal_business_id, user.id, date); if (p) fail(tab, p, stay); }
   try {
     if (!(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "Choose which account the money went from or came into.", stay);
     if (kind === "TRANSFER") {
@@ -189,6 +203,10 @@ export async function voidPersonalEntryAction(form: FormData): Promise<void> {
   const tab = text(form, "tab", 20) || "overview";
   const extra = num(form, "account") ? `&account=${num(form, "account")}` : "";
   if (!id) fail(tab, "That entry was not found.", extra);
+  const [found] = await db.execute<RowDataPacket[]>(
+    `SELECT DATE_FORMAT(entry_date, '%Y-%m-%d') AS d FROM acct_personal_entries WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, user.legal_business_id, user.id]);
+  if (found.length !== 1) fail(tab, "That entry was not found.", extra);
+  { const p = await beforeStart(user.legal_business_id, user.id, String(found[0].d)); if (p) fail(tab, p.replace("is not added", "cannot be removed"), extra); }
   await db.execute(`UPDATE acct_personal_entries SET status = 'VOID' WHERE id = ? AND legal_business_id = ? AND owner_user_id = ?`, [id, user.legal_business_id, user.id]);
   done(tab, "Entry removed. Balances are recalculated.", extra);
 }
@@ -212,6 +230,7 @@ export async function addPersonalLoanAction(form: FormData): Promise<void> {
   if (rate && !/^\d{1,2}(\.\d{1,2})?$/.test(rate)) fail(tab, "Interest rate is a number like 12 or 10.5 (% a year).");
   if (end && !isDate(end)) fail(tab, "Choose a proper end date, or leave it empty.");
   if (text(form, "emi_amount", 20) && (emi === null || emi <= 0n)) fail(tab, "EMI must be a number.");
+  if (accountId) { const p = await beforeStart(user.legal_business_id, user.id, start); if (p) fail(tab, p); }
   try {
     if (accountId && !(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "That account was not found.");
     const [res] = await db.execute(
@@ -257,6 +276,7 @@ export async function addPersonalInvestmentAction(form: FormData): Promise<void>
   if (amount === null || amount < 0n) fail(tab, "Type the amount put in, for example 100000.");
   if (text(form, "current_value", 20) && current === null) fail(tab, "Today's value must be a number, or leave it empty.");
   if (maturity && !isDate(maturity)) fail(tab, "Choose a proper maturity date, or leave it empty.");
+  if (accountId && amount !== null && amount > 0n) { const p = await beforeStart(user.legal_business_id, user.id, date); if (p) fail(tab, p); }
   try {
     if (accountId && !(await ownsAccount(user.legal_business_id, user.id, accountId))) fail(tab, "That account was not found.");
     const [res] = await db.execute(

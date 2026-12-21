@@ -272,6 +272,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "My accounts and cards", href: "/accounting/my-money?tab=accounts", hint: "Balances and statements, including money linked to the business" },
       { label: "My loans and EMIs", href: "/accounting/my-money?tab=loans" },
       { label: "My investments", href: "/accounting/my-money?tab=investments" },
+      { label: "Plans and ideas", href: "/accounting/my-money?tab=plans", hint: "Your dated notebook of ideas and plans, to look back on (only you see this)" },
     ],
   },
   {

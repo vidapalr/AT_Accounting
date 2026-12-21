@@ -6,7 +6,7 @@
  * paying the card bill is a transfer into it).
  */
 
-export type EntryKind = "INCOME" | "EXPENSE" | "TRANSFER" | "LOAN_GIVEN" | "LOAN_TAKEN" | "LOAN_RECEIVED" | "LOAN_PAID" | "INVEST" | "REDEEM";
+export type EntryKind = "INCOME" | "EXPENSE" | "TRANSFER" | "LOAN_GIVEN" | "LOAN_TAKEN" | "LOAN_RECEIVED" | "LOAN_PAID" | "INVEST" | "REDEEM" | "ADJUST_IN" | "ADJUST_OUT";
 
 /** Money that moved between your accounts and the business (recorded once, on the business side). */
 export type BusinessLink = "PUT_INTO_BUSINESS" | "TAKEN_FROM_BUSINESS" | "BUSINESS_EXPENSE_PAID" | "SUPPLIER_BILL_PAID" | "SHOP_CASH_TAKEN_HOME";
@@ -15,6 +15,7 @@ export const ENTRY_WORDS: Record<EntryKind, string> = {
   INCOME: "Money in", EXPENSE: "Spent", TRANSFER: "Moved between my accounts",
   LOAN_GIVEN: "Lent to someone", LOAN_TAKEN: "Borrowed", LOAN_RECEIVED: "Loan repaid to me", LOAN_PAID: "Loan / EMI paid",
   INVEST: "Invested", REDEEM: "Investment taken out",
+  ADJUST_IN: "Balance set for the start", ADJUST_OUT: "Balance set for the start",
 };
 
 export const LINK_WORDS: Record<BusinessLink, string> = {
@@ -44,6 +45,10 @@ export function entryEffect(kind: EntryKind, amount: bigint, interest = 0n): Eff
     case "LOAN_PAID": e.account = -amount; e.loan = -principal; e.expense = interest; break;
     case "INVEST": e.account = -amount; e.invested = amount; break;
     case "REDEEM": e.account = amount; e.invested = -amount; break;
+    // Tracker 1.77 (21 Dec 2026): the one line that sets an account to its real balance for the start date.
+    // It moves the balance only: never income, spending, a loan or an investment.
+    case "ADJUST_IN": e.account = amount; break;
+    case "ADJUST_OUT": e.account = -amount; break;
   }
   return e;
 }

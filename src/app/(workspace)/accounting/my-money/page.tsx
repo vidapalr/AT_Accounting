@@ -13,13 +13,17 @@ import { ENTRY_WORDS } from "@/lib/personal-money";
 import { inr, todayInIndia } from "@/lib/reports/money";
 import { cellTopCompact as cell, fieldFull as field, muted } from "@/lib/ui/styles";
 import { Badge, EmptyState, Notice, PageHeader, Section, StatTile, Tabs } from "@/components/ui";
+import MyMoneyStart from "@/components/MyMoneyStart";
+import PlansNotebook from "@/components/PlansNotebook";
+import { startCheck, startOf } from "@/lib/my-money-start-data";
+import { loadNotes, openCount } from "@/lib/plans-notebook-data";
 import ConfirmButton from "@/components/ConfirmButton";
 import SubmitButton from "@/components/SubmitButton";
 import {
   CardPayForm, EntryForm, InvestmentForm, InvestmentMoveForm, LoanForm, LoanPaymentForm, INVESTMENT_KIND_WORDS,
 } from "@/components/PersonalMoneyForms";
 
-type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string }> };
+type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string }> };
 
 const PAGE = "/accounting/my-money";
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
@@ -80,7 +84,7 @@ async function Content({ searchParams }: Props) {
   const q = await searchParams;
   const today = todayInIndia();
   const data = await loadPersonalMoney(db, user.legal_business_id, user.id, today);
-  const tab = ["overview", "accounts", "spending", "loans", "investments"].includes(q.tab ?? "") ? q.tab! : "overview";
+  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans"].includes(q.tab ?? "") ? q.tab! : "overview";
   const opts = data.accounts.map((a) => ({ id: a.id, name: a.name }));
   const accountNames = new Map(data.accounts.map((a) => [a.id, a.name]));
 
@@ -99,6 +103,10 @@ async function Content({ searchParams }: Props) {
     .sort((x, y) => x.due.dueOn.localeCompare(y.due.dueOn));
   const payFrom = opts.filter((o) => data.accounts.find((a) => a.id === o.id)?.kind !== "CREDIT_CARD");
   const emisDue = data.loans.filter((l) => l.status === "OPEN" && l.direction === "TAKEN" && l.emi && l.emiDay);
+  // Tracker 1.77 (21 Dec 2026): the clean start and the Plans and ideas notebook (migration 146).
+  const start = await startOf(db, user.legal_business_id, user.id);
+  const startRows = start !== "needs-146" && start !== null && today >= start ? await startCheck(db, user.legal_business_id, user.id, start, today) : [];
+  const notes = await loadNotes(db, user.legal_business_id, user.id);
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>
@@ -112,6 +120,7 @@ async function Content({ searchParams }: Props) {
         { key: "spending", label: "Money in and spent" },
         { key: "loans", label: "Loans and EMIs", count: data.loans.filter((l) => l.status === "OPEN").length },
         { key: "investments", label: "Investments", count: data.investments.filter((i) => i.status === "ACTIVE").length },
+        { key: "plans", label: "Plans and ideas", count: notes === "needs-146" ? undefined : openCount(notes) },
       ]} />
 
       {tab === "overview" && (
@@ -127,6 +136,10 @@ async function Content({ searchParams }: Props) {
             <StatTile label="Money in this month" value={inr(data.month.income)} />
             <StatTile label="Spent this month" value={inr(data.month.expense)} note={data.month.byCategory.slice(0, 3).map((c) => `${c.category} ${inr(c.amount)}`).join(" · ") || undefined} />
           </div>
+
+          {start === "needs-146"
+            ? <Notice tone="warn">To set the start date of My money, run the new database step <strong>146_my_money_start_and_plans</strong> in phpMyAdmin.</Notice>
+            : data.accounts.length > 0 && <MyMoneyStart start={start} today={today} rows={startRows} suggested={today < "2027-01-01" ? "2027-01-01" : today} />}
 
           {(cardsDue.length > 0 || emisDue.length > 0) && (
             <Section title="Coming up">
@@ -355,6 +368,10 @@ async function Content({ searchParams }: Props) {
           <Section title="Add an investment"><InvestmentForm accounts={opts} today={today} /></Section>
         </>
       )}
+
+      {tab === "plans" && (notes === "needs-146"
+        ? <Notice tone="warn">Plans and ideas needs the new database step <strong>146_my_money_start_and_plans</strong>. Paste it in the phpMyAdmin SQL tab, then reload.</Notice>
+        : <PlansNotebook notes={notes} today={today} words={(q.q ?? "").slice(0, 100)} kind={q.kind ?? ""} stage={q.stage ?? ""} />)}
     </main>
   );
 }
