@@ -2,7 +2,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
-import { currentBusinessId } from "@/lib/tenant";
 import { processWebhook, type Incoming } from "@/lib/whatsapp-message";
 
 /**
@@ -49,7 +48,8 @@ export async function POST(request: NextRequest) {
     return new NextResponse("Bad request", { status: 400 });
   }
 
-  const askAgain = await processWebhook(body, await currentBusinessId());
+  // Review D27-03 (21 Dec 2026): the company comes only from the linked WhatsApp number (no default company).
+  const askAgain = await processWebhook(body);
   // 200 when every message was recorded and handled (or is waiting for a person); otherwise an error, so WhatsApp
   // delivers the batch again: messages already done are then skipped as repeats (review D25-F02).
   return askAgain ? new NextResponse("retry", { status: 500 }) : new NextResponse("ok", { status: 200 });

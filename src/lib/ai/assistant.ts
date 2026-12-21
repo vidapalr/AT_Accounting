@@ -33,6 +33,7 @@ function systemPrompt(shop: string, today: string, canPrepare: boolean): string 
           "You can also PREPARE work as drafts with save_draft: a bill, a supplier bill (for example read from a photo), a purchase order, money spent from a drawer, a staff advance, an attendance correction, pay slips for a month, a staff letter, or a note.",
           "Look up every id with the find_ tools first and never invent one. If something needed is missing or unclear (which shop, which supplier, the quantity), ask one short question instead of guessing.",
           "A draft changes nothing: it waits on 'Assistant drafts to approve' until a person approves it. After saving, say in one line what was drafted and that it is waiting for approval.",
+          "Before the first save_draft, call plan_actions with every separate action the message asks for (one item per draft); then save each, giving its action number. Never say work is saved unless save_draft said so.",
           "To chase dues, use dues_reminders and give the send links; the person taps a link to send it on WhatsApp.",
           "Never claim that anything was posted, paid, sent or changed. You cannot delete or cancel anything.",
         ].join("\n")
@@ -54,6 +55,8 @@ export type AskInput = {
    * of being answered in words. Before: "could not answer just now" was sent and the message counted as done.
    */
   throwOnFailure?: boolean;
+  /** Review D27 (21 Dec 2026): told the name of each lookup the answer used, so a stored answer can be checked later. */
+  onTool?: (name: string) => void;
   /**
    * Review D25-F03 (21 Dec 2026): what the person may see, as on the screens (canAccess with VIEW). Each lookup tool,
    * and each sensitive part of an answer, is given only when the matching screen would be. Missing = no lookups at all.
@@ -79,7 +82,7 @@ export const TOOL_ACCESS: Record<string, Feature[]> = {
   sales_and_products: ["reports"], profit: ["reports"], expenses_and_payments: ["reports"],
   stock: ["stock", "reports"], dues: ["customers", "purchases"],
   find_items: ["ai_work"], find_customers: ["customers"], find_suppliers: ["purchases"], find_staff: ["salary", "ai_work"],
-  find_places: ["ai_work"], dues_reminders: ["customers"], save_draft: ["ai_work"],
+  find_places: ["ai_work"], dues_reminders: ["customers"], save_draft: ["ai_work"], plan_actions: ["ai_work"],
 };
 /** Whether this person may be given this tool: any one of its features, as on the screens. */
 export function toolAllowed(name: string, canSee: ((f: Feature) => boolean) | undefined): boolean {
@@ -92,7 +95,7 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
   const canPrepare = Boolean(input.work);
   const workCtx: WorkContext | null = input.work ? { ...input.work, businessId: input.businessId, today: input.today, shop: input.shop } : null;
   const staff = Boolean(input.staffName);
-  const STAFF_TOOLS = new Set(["find_items", "find_suppliers", "find_staff", "find_places", "save_draft"]);
+  const STAFF_TOOLS = new Set(["find_items", "find_suppliers", "find_staff", "find_places", "plan_actions", "save_draft"]);
   const tools = staff
     ? WORK_TOOL_DEFS.filter((t) => STAFF_TOOLS.has(t.name))
     : (canPrepare ? [...TOOL_DEFS, ...WORK_TOOL_DEFS] : TOOL_DEFS).filter((t) => toolAllowed(t.name, input.canSee)); // review D25-F03
@@ -133,6 +136,7 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
     const results: Array<Record<string, unknown>> = [];
     for (const b of data.content) {
       if (b.type !== "tool_use") continue;
+      if (allowed.has(b.name)) input.onTool?.(b.name);
       let out: unknown;
       try {
         out = !allowed.has(b.name)

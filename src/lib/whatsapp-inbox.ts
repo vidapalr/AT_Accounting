@@ -180,14 +180,16 @@ export async function failMessage(db: Queryable, providerId: string, attempt: nu
 }
 
 /**
- * The company a message belongs to: the one linked to the WhatsApp number it came to. When that link is missing or
- * could not be read, the default company is used only on a server with exactly one company; with more than one,
- * nobody's (null), so the message is held, never handled for the wrong company.
+ * The company a message belongs to: only the one whose linked WhatsApp number it came to (setting wa_phone_number_id).
+ * Change (21 Dec 2026, review D27-03): before, a message to a number linked to no company went to the default company
+ * when the server held one company. Now: no link, no company: it is held (a passing lookup failure is delivered again;
+ * an unlinked number waits for the owner to link it on a one-company server, or for the server operator).
+ * The last two arguments are kept so older callers still compile; they no longer change the answer.
  */
-export function companyForMessage(linked: number | null, lookupFailed: boolean, companies: number, fallback: number): number | null {
-  if (linked !== null) return linked;
+export function companyForMessage(linked: number | null, lookupFailed: boolean, _companies?: number, _fallback?: number): number | null {
+  void _companies; void _fallback;
   if (lookupFailed) return null;
-  return companies === 1 ? fallback : null;
+  return linked;
 }
 
 export type InboxProblem = {
@@ -274,4 +276,66 @@ export async function closeByPerson(db: Queryable, businessId: number, providerI
     if (u.affectedRows === 1) await history(c, id, await currentAttempt(c, id), "CLOSED", note, userId);
     return u.affectedRows === 1;
   });
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D27-03): whether this company's WhatsApp number is linked, for the screen.
+ * serverNumber is the WhatsApp number this server sends from (its setting WHATSAPP_PHONE_NUMBER_ID).
+ */
+export async function numberLink(db: Queryable, businessId: number, serverNumber: string | null, companies: number): Promise<{
+  linked: string | null; serverNumber: string | null; takenByOther: boolean; canLink: boolean; held: number;
+}> {
+  const [mine] = await db.execute<Row[]>(`SELECT setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key = 'wa_phone_number_id'`, [businessId]);
+  const linked = mine[0]?.setting_value ? String(mine[0].setting_value) : null;
+  let takenByOther = false;
+  let held = 0;
+  if (serverNumber) {
+    const [other] = await db.execute<Row[]>(`SELECT COUNT(*) AS n FROM acct_business_settings WHERE setting_key = 'wa_phone_number_id' AND setting_value = ? AND legal_business_id <> ?`, [serverNumber, businessId]);
+    takenByOther = Number(other[0]?.n ?? 0) > 0;
+    if (companies === 1) {
+      const [h] = await db.execute<Row[]>(`SELECT COUNT(*) AS n FROM acct_whatsapp_inbox WHERE status = 'HELD' AND legal_business_id IS NULL AND phone_number_id = ?`, [serverNumber])
+        .catch((e) => { if (isMissingTable(e)) return [[{ n: 0 }]] as unknown as [Row[]]; throw e; });
+      held = Number(h[0]?.n ?? 0);
+    }
+  }
+  return { linked, serverNumber, takenByOther, canLink: Boolean(serverNumber) && !linked && !takenByOther && companies === 1, held };
+}
+
+/**
+ * Links this server's WhatsApp number to the company, on a server holding only that company (with several companies
+ * only the server operator links numbers). Messages held because that number was not linked are given to the company as
+ * FAILED (with their history line), so the owner can press Try again: none is lost. All in one transaction, under the
+ * company lock. Returns how many held messages were given, or a reason it was not done.
+ */
+export async function linkServerNumber(db: Pool, businessId: number, serverNumber: string, userId: number): Promise<{ released: number } | { refused: string }> {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [businessId]);
+    const [count] = await conn.execute<Row[]>(`SELECT COUNT(*) AS n FROM acct_legal_businesses`);
+    if (Number(count[0].n) !== 1) { await conn.rollback(); return { refused: "This server holds more than one company, so only the server operator can link WhatsApp numbers." }; }
+    const [taken] = await conn.execute<Row[]>(`SELECT legal_business_id FROM acct_business_settings WHERE setting_key = 'wa_phone_number_id' AND setting_value = ? FOR UPDATE`, [serverNumber]);
+    if (taken.some((r) => Number(r.legal_business_id) !== businessId)) { await conn.rollback(); return { refused: "That WhatsApp number is already linked to another company." }; }
+    await conn.execute(
+      `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by) VALUES (?, 'wa_phone_number_id', ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`, [businessId, serverNumber, userId]);
+    const [ids] = await conn.execute<Row[]>(
+      `SELECT id, attempts FROM acct_whatsapp_inbox WHERE status = 'HELD' AND legal_business_id IS NULL AND phone_number_id = ? FOR UPDATE`, [serverNumber])
+      .catch((e) => { if (isMissingTable(e)) return [[]] as unknown as [Row[]]; throw e; });
+    for (const r of ids) {
+      await conn.execute(`UPDATE acct_whatsapp_inbox SET legal_business_id = ?, status = 'FAILED', last_error = 'Held until this WhatsApp number was linked to the company. Press Try again.' WHERE id = ?`, [businessId, r.id]);
+      await conn.execute(`INSERT INTO acct_whatsapp_inbox_history (inbox_id, attempt, status, note, changed_by) VALUES (?, ?, 'FAILED', 'given to the company when its owner linked the number', ?)`, [r.id, r.attempts, userId]);
+    }
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'WHATSAPP_NUMBER_LINKED', 'BUSINESS', ?, ?)`,
+      [businessId, userId, businessId, JSON.stringify({ phoneNumberId: serverNumber, heldMessagesGiven: ids.length })]);
+    await conn.commit();
+    return { released: ids.length };
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
 }

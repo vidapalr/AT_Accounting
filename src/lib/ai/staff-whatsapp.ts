@@ -7,6 +7,7 @@ import { todayInIndia } from "@/lib/reports/money";
 import { findStaffByPhone } from "@/lib/attendance-data";
 import { askAssistant, assistantReady } from "./assistant";
 import { alreadySavedNote, savedFor } from "./request-claim";
+import { planOf } from "./action-plan";
 
 /**
  * A staff member's WhatsApp message in plain words becomes a draft for the owner to approve (stock received,
@@ -41,5 +42,23 @@ export async function staffMessageToDraft(businessId: number, from: string, text
     staffName: staff.name,
     throwOnFailure: true,
   });
+  if (!messageId) return answer.slice(0, 900);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (21 Dec 2026, review D27-04): the app, not the assistant, decides whether the message is finished, and the
+   * reply is built from the drafts actually saved. Before: the assistant's words ("Everything is saved") were sent and
+   * the message counted as done even when its second action had no draft. Now: an action on the message's list with no
+   * draft keeps the message unfinished (the attempt fails, so it is tried again or waits for the owner); drafts saved
+   * with no list (an older attempt) cannot be confirmed complete and wait for the owner; the reply lists what was saved.
+   * Before migration 147 (no list), the assistant's reply is sent as with 145.
+   */
+  const ref = `wa:${messageId}`;
+  const plan = await planOf(db, businessId, ref);
+  if (plan === "unavailable") return answer.slice(0, 900);
+  const pending = plan.filter((i) => i.draftId === null);
+  if (pending.length > 0) throw new Error(`Not finished: ${pending.map((i) => i.summary).join("; ")}`.slice(0, 290));
+  const saved = await savedFor(db, businessId, ref);
+  if (plan.length === 0 && saved.length > 0) throw new Error("Drafts were saved for this message without its list of actions, so it cannot be confirmed complete. Check them on Assistant drafts to approve, then close this message.");
+  if (saved.length > 0) return `Saved for the owner to approve: ${saved.map((d) => d.summary).join("; ")}.`.slice(0, 900);
   return answer.slice(0, 900);
 }

@@ -12,7 +12,7 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { closeByPerson, failMessage, finishMessage, retryByPerson } from "@/lib/whatsapp-inbox";
+import { closeByPerson, failMessage, finishMessage, linkServerNumber, retryByPerson } from "@/lib/whatsapp-inbox";
 import { handleWhatsAppMessage, type IncomingMessage } from "@/lib/whatsapp-message";
 
 const BACK = "/accounting/whatsapp-inbox";
@@ -36,7 +36,9 @@ export async function tryMessageAgainAction(form: FormData) {
     result = "no-copy";
   } else {
     try {
-      await handleWhatsAppMessage(user.legal_business_id, { ...message, from: message.from }, taken.contactName, taken.attempt);
+      // Review D27-02: "Send the reply again" is the owner's decision after checking with the person, so it sends even
+      // when it is not known whether an earlier reply went.
+      await handleWhatsAppMessage(user.legal_business_id, { ...message, from: message.from }, taken.contactName, taken.attempt, { forceReply: form.get("force_reply") === "1" });
       await finishMessage(db, providerId, taken.attempt);
     } catch (error) {
       console.error("WhatsApp message failed again:", error);
@@ -59,4 +61,15 @@ export async function closeMessageAction(form: FormData) {
   await audit(user.legal_business_id, user.id, "WHATSAPP_MESSAGE_CLOSED", { providerId, note });
   revalidatePath(BACK);
   redirect(`${BACK}?result=closed`);
+}
+
+/** Review D27-03 (21 Dec 2026): the owner links this server's WhatsApp number to the company (one-company server only). */
+export async function linkWhatsAppNumberAction() {
+  const user = await requireGroupOwner();
+  const number = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  if (!number) redirect(`${BACK}?result=no-number`);
+  const r = await linkServerNumber(db, user.legal_business_id, number, user.id);
+  revalidatePath(BACK);
+  if ("refused" in r) redirect(`${BACK}?result=link-refused&why=${encodeURIComponent(r.refused)}`);
+  redirect(`${BACK}?result=linked&held=${r.released}`);
 }

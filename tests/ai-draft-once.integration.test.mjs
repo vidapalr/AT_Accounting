@@ -19,6 +19,8 @@ let pool, runTool, customerBalances, runWorkTool, claimMessage, finishMessage, c
 
 const ctx = (extra) => ({ businessId: B, userId: null, source: "WHATSAPP", fromPhone: "9876543210", today: "2026-12-20", shop: "Test", ...extra });
 const note = (text) => ({ kind: "NOTE", details: { text } });
+// Changed 21 Dec 2026 (review D27-04): a request's drafts need its list of actions first (plan_actions, migration 147).
+const plan = (c, actions) => runWorkTool(pool, c, "plan_actions", { actions });
 const draftsFor = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acct_ai_drafts WHERE legal_business_id = ?", [B]))[0][0].n);
 
 before(async () => {
@@ -36,6 +38,7 @@ after(async () => {
   if (!enabled) return;
   await pool.query("DELETE FROM acct_ai_drafts WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_ai_requests WHERE legal_business_id = ?", [B]);
+  await pool.query("DELETE FROM acct_ai_request_actions WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_sales_returns WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_sales_headers WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE FROM acct_customers WHERE legal_business_id = ?", [B]);
@@ -47,6 +50,7 @@ after(async () => {
 
 test("D25 AI-02 regression: one WhatsApp message makes one draft, even when saved twice or twice at once", { skip: !enabled }, async () => {
   const start = await draftsFor();
+  for (const n of [1, 2, 3]) await plan(ctx({ messageId: `wamid.${runId}-${n}` }), [{ kind: "NOTE", summary: "note for the owner" }]);
   const first = await runWorkTool(pool, ctx({ messageId: `wamid.${runId}-1` }), "save_draft", note("Customer wants 2 red sarees"));
   const again = await runWorkTool(pool, ctx({ messageId: `wamid.${runId}-1` }), "save_draft", note("Customer wants 2 red sarees"));
   assert.equal(first.saved, true);
@@ -97,7 +101,8 @@ test("D25-04 / D25-09: a WhatsApp message is recorded once; an unknown company's
   assert.deepEqual({ ...held }, { status: "HELD", legal_business_id: null });
 
   assert.equal(companyForMessage(7, false, 3, 1), 7, "a linked number goes to its company");
-  assert.equal(companyForMessage(null, false, 1, 1), 1, "one company on the server: the default is safe");
+  // Changed 21 Dec 2026 (review D27-03): no default company any more, even on a one-company server.
+  assert.equal(companyForMessage(null, false, 1, 1), null, "one company on the server and no link: held");
   assert.equal(companyForMessage(null, false, 2, 1), null, "several companies and no link: held");
   assert.equal(companyForMessage(null, true, 1, 1), null, "a failed look-up is never taken as no link");
 });
@@ -123,6 +128,8 @@ test("D25-F05 regression: identical chat requests at the same moment make one dr
   const start = await draftsFor();
   const chat = (requestId) => ctx({ source: "CHAT", fromPhone: null, userId: null, requestId });
   const same = `req-${runId}-1`;
+  await plan(chat(same), [{ kind: "NOTE", summary: "bill note" }]);
+  await plan(chat(`req-${runId}-2`), [{ kind: "NOTE", summary: "bill note" }]);
   const at = await Promise.all([1, 2, 3].map(() => runWorkTool(pool, chat(same), "save_draft", note(`Bill Lakshmi 2 sarees ${runId}`))));
   assert.equal(new Set(at.map((r) => r.draftId)).size, 1, "one draft for one request");
   assert.equal(await draftsFor(), start + 1);
@@ -181,6 +188,8 @@ test("D26-02 regression: one chat request worded two ways by the assistant gives
   const start = await draftsFor();
   const chat = { source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-26` };
   const spend = (note) => ({ kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note } });
+  await plan(ctx(chat), [{ kind: "SHOP_SPENDING", summary: "auto fare 200" }, { kind: "SHOP_SPENDING", summary: "tea 50" }]);
+  await plan(ctx({ ...chat, requestId: `req-${runId}-27` }), [{ kind: "SHOP_SPENDING", summary: "auto fare 200" }]);
   const both = await Promise.all([runWorkTool(pool, ctx(chat), "save_draft", spend("Auto fare")), runWorkTool(pool, ctx(chat), "save_draft", spend("Auto transport fare"))]);
   assert.equal(both[0].draftId, both[1].draftId, "the same expense, worded two ways: one draft");
   assert.equal(await draftsFor(), start + 1);
@@ -198,7 +207,61 @@ test("D26-02 regression: one chat request worded two ways by the assistant gives
   assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "start", attempt: 2 }, "after a failure: the next attempt");
   await claims.finishChatRequest(pool, B, ref, 1, "late answer of attempt 1");
   await claims.finishChatRequest(pool, B, ref, 2, "Saved 2 drafts.");
-  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "done", answer: "Saved 2 drafts." }, "finished: the same answer, no second run");
+  // Changed 21 Dec 2026 (review D27): a stored answer comes back with the lookups it used (none here).
+  assert.deepEqual(await claims.claimChatRequest(pool, B, ref, 7), { claim: "done", answer: "Saved 2 drafts.", tools: [] }, "finished: the same answer, no second run");
   const both2 = await Promise.all([1, 2, 3].map(() => claims.claimChatRequest(pool, B, `${ref}-x`, 7)));
   assert.equal(both2.filter((c) => c.claim === "start").length, 1, "three arrivals at once: one run");
+});
+
+// Added 21 Dec 2026 (review D27-01, D27-04, cached answers), Ravi Shanker Vidapalapati. D27-01 failed on 22e4c56
+// (a draft saved with migration 144's key was not found, so the retry saved a second one).
+test("D27-01 regression: a draft saved by the earlier version is found on retry, by its old key or by what it does", { skip: !enabled }, async () => {
+  const { createHash } = await import("node:crypto");
+  const req = `req-${runId}-legacy`;
+  const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: req });
+  const details = { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note: "Auto fare" };
+  const { checkDraft } = await import("../src/lib/ai/draft-kinds.ts");
+  const checked = checkDraft("SHOP_SPENDING", details, "2026-12-20");
+  const payload = JSON.stringify(checked.payload);
+  const oldKey = createHash("sha256").update(JSON.stringify([B, "CHAT", `chat:${req}`, "SHOP_SPENDING", payload])).digest("hex");
+  const [old] = await pool.query("INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, draft_key, source_ref) VALUES (?, 'SHOP_SPENDING', ?, ?, 'CHAT', ?, ?)",
+    [B, checked.summary, payload, oldKey, `chat:${req}`]);
+  const start = await draftsFor();
+  const again = await runWorkTool(pool, c, "save_draft", { kind: "SHOP_SPENDING", details });
+  assert.equal(again.draftId, old.insertId, "found by migration 144's key");
+  const worded = await runWorkTool(pool, c, "save_draft", { kind: "SHOP_SPENDING", details: { ...details, note: "Auto transport fare" } });
+  assert.equal(worded.draftId, old.insertId, "found by what it does, in other words");
+  assert.equal(await draftsFor(), start, "nothing saved twice, nothing deleted");
+  const other = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-legacy-2` });
+  await plan(other, [{ kind: "SHOP_SPENDING", summary: "auto fare" }]);
+  assert.notEqual((await runWorkTool(pool, other, "save_draft", { kind: "SHOP_SPENDING", details })).draftId, old.insertId, "a separate request is still its own");
+});
+
+test("D27-04: a draft needs the request's list first; the list can grow but not shrink; what is still to do is known", { skip: !enabled }, async () => {
+  const { pendingActions } = await import("../src/lib/ai/action-plan.ts");
+  const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-plan` });
+  const refused = await runWorkTool(pool, c, "save_draft", note("first"));
+  assert.equal(refused.saved, false);
+  assert.match(refused.problem, /plan_actions/);
+  const listed = await plan(c, [{ kind: "NOTE", summary: "first" }, { kind: "NOTE", summary: "second" }]);
+  assert.deepEqual(listed.list.map((i) => [i.action, i.done]), [[1, false], [2, false]]);
+  await runWorkTool(pool, c, "save_draft", { ...note("first"), action: 1 });
+  assert.deepEqual((await pendingActions(pool, B, `chat:req-${runId}-plan`)).map((i) => i.summary), ["second"]);
+  const again = await plan(c, [{ kind: "NOTE", summary: "First" }, { kind: "SHOP_SPENDING", summary: "tea" }]);
+  assert.deepEqual(again.list.map((i) => i.summary), ["first", "second", "tea"], "kept, and one added; nothing removed");
+  const wrongKind = await runWorkTool(pool, c, "save_draft", { kind: "ATTENDANCE", details: { employeeId: 1, employeeName: "x", date: "2026-12-20", status: "PRESENT" } });
+  assert.equal(wrongKind.saved, false, "not on the list: refused");
+  assert.equal((await pendingActions(pool, B, `chat:req-${runId}-plan`)).length, 2);
+});
+
+test("D27: a stored chat answer carries the lookups it used, so it is shown again only to someone still allowed", { skip: !enabled }, async () => {
+  const claims = await import("../src/lib/ai/request-claim.ts");
+  const { toolAllowed } = await import("../src/lib/ai/assistant.ts");
+  const ref = `req-${runId}-cached`;
+  await claims.claimChatRequest(pool, B, ref, 7);
+  await claims.finishChatRequest(pool, B, ref, 1, "Lakshmi owes 600", ["dues", "dues", "profit"]);
+  const done = await claims.claimChatRequest(pool, B, ref, 7);
+  assert.deepEqual(done.tools, ["dues", "profit"]);
+  assert.equal(done.tools.every((t) => toolAllowed(t, (f) => f === "reports" || f === "customers" || f === "purchases")), true, "still allowed: shown");
+  assert.equal(done.tools.every((t) => toolAllowed(t, (f) => f === "reports")), false, "lost Customers and Purchases: not shown again");
 });

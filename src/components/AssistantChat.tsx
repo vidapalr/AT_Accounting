@@ -40,6 +40,13 @@ async function shrinkPhoto(file: File): Promise<File> {
 export default function AssistantChat({ canPrepare = false }: { canPrepare?: boolean }) {
   const [state, action, pending] = useActionState<ChatState, FormData>(askAssistantAction, { turns: [] });
   const [photo, setPhoto] = useState<File | null>(null);
+  // Review D27 (21 Dec 2026): the photo is cleared once an answer comes back (not on a failure), adjusted while
+  // rendering when the result changes, as React recommends instead of an effect.
+  const [seenState, setSeenState] = useState(state);
+  if (seenState !== state) {
+    setSeenState(state);
+    if (!state.error) setPhoto(null);
+  }
   const formRef = useRef<HTMLFormElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   // Review D25-F05 (21 Dec 2026): one reference per request; a new one only after an answer came back, so sending the
@@ -100,7 +107,8 @@ export default function AssistantChat({ canPrepare = false }: { canPrepare?: boo
           if (!requestRef.current || requestWords.current !== words) { requestRef.current = crypto.randomUUID(); requestWords.current = words; }
           fd.set("requestId", requestRef.current);
           if (photo) fd.set("photo", photo); else fd.delete("photo");
-          setPhoto(null);
+          // Review D27 (21 Dec 2026): the photo stays until an answer comes back, so "Ask" again after a failure sends
+          // the same photo with the same reference (before: it was cleared at once, and the retry became a new request).
           action(fd);
         }}
         style={{ display: "grid", gap: 8 }}

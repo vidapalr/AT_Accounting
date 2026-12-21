@@ -5,7 +5,11 @@ export function botConfigured(): boolean {
   return Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);
 }
 
-export type SendResult = { ok: boolean; code?: number; reason?: string; id?: string };
+/**
+ * `uncertain` (review D27-02, 21 Dec 2026): WhatsApp could not be reached or did not answer in time, so it is not known
+ * whether the message went. A refusal (WhatsApp answered with an error) is certain: it did not go.
+ */
+export type SendResult = { ok: boolean; code?: number; reason?: string; id?: string; uncertain?: boolean };
 
 async function post(payload: Record<string, unknown>): Promise<SendResult> {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -34,12 +38,17 @@ async function post(payload: Record<string, unknown>): Promise<SendResult> {
     return { ok: false, code, reason };
   } catch (error) {
     console.error("WhatsApp send error:", error);
-    return { ok: false, reason: "Could not reach WhatsApp." };
+    return { ok: false, reason: "Could not reach WhatsApp.", uncertain: true };
   }
 }
 
 export async function sendWhatsAppText(toDigits: string, body: string): Promise<boolean> {
   return (await post({ to: toDigits, type: "text", text: { body: body.slice(0, 3800), preview_url: false } })).ok;
+}
+
+/** A reply as sendWhatsAppText, telling apart refused (certainly not sent) from uncertain (may have gone). */
+export function sendWhatsAppReply(toDigits: string, body: string): Promise<SendResult> {
+  return post({ to: toDigits, type: "text", text: { body: body.slice(0, 3800), preview_url: false } });
 }
 
 /** Free text. Meta only allows it within 24 hours of the customer's last message. */

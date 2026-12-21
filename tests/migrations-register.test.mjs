@@ -11,7 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { buildRows, changeKinds, defaultStatus, droppedHandLines, isShallow, keptFromText, liveRecordText, lostFromLive, markerText, notesAfterTable, STATUSES, undoNote } from "../scripts/migration-register.mjs";
+import { buildRows, changeKinds, defaultStatus, droppedHandLines, withoutRowBlocks, markers, isShallow, keptFromText, liveRecordText, lostFromLive, markerText, notesAfterTable, STATUSES, undoNote } from "../scripts/migration-register.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const table = (doc) => {
@@ -184,4 +184,17 @@ test("app list and live check script: a hand-written line would be lost, so the 
   assert.deepEqual(droppedHandLines(reg, reg, row), []);
   assert.deepEqual(droppedHandLines(`${reg}\nMy own note`, reg, row), ["My own note"]);
   assert.deepEqual(droppedHandLines(reg, reg.replace(/^\| 041 .*$/m, "| 041 | changed row |"), row), [], "file rows are rebuilt, not hand lines");
+});
+
+// Added 21 Dec 2026 (review D27, migration verification), Ravi Shanker Vidapalapati.
+test("a comment after ';' on the same line no longer hides the next statement (145 now checks every column)", () => {
+  const sql = "CREATE TABLE IF NOT EXISTS t1 (id INT);\nALTER TABLE t2 ADD COLUMN IF NOT EXISTS a INT NULL;   -- note one\nALTER TABLE t2 ADD COLUMN IF NOT EXISTS b TEXT NULL;  -- note two\n";
+  assert.deepEqual(markers(sql).map((m) => `${m.type}:${m.name ?? m.table}`), ["table:t1", "column:a", "column:b"]);
+});
+
+test("a check row over several lines is rebuilt whole; a hand-written line around it is still kept", () => {
+  const old = "-- header\nSELECT '145_x.sql' AS file, (SELECT 1\n      FROM k\n    WHERE k.nu = 0) AS found\nUNION ALL\nSELECT '146_y.sql' AS file\nORDER BY file;\nMy own note";
+  const fresh = "-- header\nSELECT '145_x.sql' AS file, (SELECT 2\n      FROM k2\n    WHERE k2.nu = 0) AS found\nUNION ALL\nSELECT '146_y.sql' AS file\nORDER BY file;";
+  const row = (l) => /^(SELECT '\d{3}_|UNION ALL$|ORDER BY file;$)/.test(l.trim());
+  assert.deepEqual(droppedHandLines(withoutRowBlocks(old), fresh, row), ["My own note"]);
 });

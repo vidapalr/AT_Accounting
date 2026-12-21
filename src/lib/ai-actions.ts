@@ -5,8 +5,10 @@ import { canAccess } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { todayInIndia } from "@/lib/reports/money";
-import { askAssistant, type ChatTurn } from "@/lib/ai/assistant";
+import { askAssistant, toolAllowed, type ChatTurn } from "@/lib/ai/assistant";
 import { alreadySavedNote, claimChatRequest, failChatRequest, finishChatRequest, savedFor } from "@/lib/ai/request-claim";
+import { pendingActions } from "@/lib/ai/action-plan";
+import type { Feature } from "@/lib/access";
 
 export type ChatState = { turns: ChatTurn[]; error?: string };
 
@@ -48,26 +50,45 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
    * request already saved, so it does only the rest. A failure keeps the screen's reference, so "Ask" again continues
    * the same request.
    */
+  const canSee = (feature: Feature) => (feature === "ai_work" ? canPrepare : canAccess(user, feature)); // review D25-F03: as on the screens
   let claim: Awaited<ReturnType<typeof claimChatRequest>> = { claim: "no-claims" };
   if (canPrepare && requestId) {
     claim = await claimChatRequest(db, user.legal_business_id, requestId, user.id);
     if (claim.claim === "running") return { ...prev, error: "This request is still being worked on. Wait a moment, then look at Assistant drafts to approve." };
-    if (claim.claim === "done") return reply(claim.answer);
+    if (claim.claim === "done") {
+      // Review D27 (21 Dec 2026): a stored answer is shown again only if the person may still see every lookup it used.
+      const still = claim.tools !== null && claim.tools.every((t) => toolAllowed(t, canSee));
+      return reply(still ? claim.answer : "This request was answered earlier, but your access has changed since (or the answer is from before this check), so it is not shown again. Ask it as a new question.");
+    }
   }
   const attempt = claim.claim === "start" ? claim.attempt : 1;
+  const used: string[] = [];
   const earlier = canPrepare && requestId && attempt > 1 ? alreadySavedNote(await savedFor(db, user.legal_business_id, `chat:${requestId}`)) : "";
   try {
     const answer = await askAssistant(db, {
       businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question: question + earlier, image,
       work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT", seeCosts, requestId } : null,
-      canSee: (feature) => (feature === "ai_work" ? canPrepare : canAccess(user, feature)), // review D25-F03: as on the screens
+      canSee,
       throwOnFailure: claim.claim === "start",
+      onTool: (name) => { used.push(name); },
     });
-    if (claim.claim === "start") await finishChatRequest(db, user.legal_business_id, requestId as string, attempt, answer);
-    return reply(answer);
+    if (claim.claim !== "start") return reply(answer);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D27-04): the app checks the request's list of actions against the drafts saved before
+     * calling it finished, and the answer ends with the drafts actually saved. Before: the assistant's words decided.
+     */
+    const ref = `chat:${requestId as string}`;
+    const pending = await pendingActions(db, user.legal_business_id, ref);
+    if (pending.length > 0) throw new Error(`Not finished: ${pending.map((i) => i.summary).join("; ")}`);
+    const saved = await savedFor(db, user.legal_business_id, ref);
+    const checked = saved.length > 0 ? `${answer}\n\nSaved for approval (checked): ${saved.map((d) => `draft ${d.id}, ${d.summary}`).join("; ")}.` : answer;
+    await finishChatRequest(db, user.legal_business_id, requestId as string, attempt, checked, used);
+    return reply(checked);
   } catch (error) {
     console.error("Assistant request failed:", error);
     if (claim.claim === "start") await failChatRequest(db, user.legal_business_id, requestId as string, attempt, error);
-    return { ...prev, error: "The assistant could not finish this. Press Ask again: anything it already saved is kept and is not saved twice." };
+    const unfinished = error instanceof Error && error.message.startsWith("Not finished: ") ? ` ${error.message.replace("Not finished: ", "Still to do: ")}.` : "";
+    return { ...prev, error: `The assistant could not finish this.${unfinished} Press Ask again: anything it already saved is kept and is not saved twice.` };
   }
 }
