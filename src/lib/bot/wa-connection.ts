@@ -123,3 +123,37 @@ export async function subscribeWaba(wabaId: string): Promise<{ ok: boolean; reas
   const r = await graph(`${wabaId}/subscribed_apps`, { method: "POST" });
   return r.ok ? { ok: true } : { ok: false, reason: r.reason };
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, owner 18:40, error #132012): reads an approved template's parts from WhatsApp, so it can be
+ * filled the way it was approved (template-shape.ts). The WhatsApp Business Account is WHATSAPP_WABA_ID when set,
+ * else the ones the access token reaches. A template that cannot be read gives the reason; nothing is guessed.
+ */
+export async function loadTemplate(name: string, language: string): Promise<{ ok: true; template: import("./template-shape").TemplateInfo } | { ok: false; problem: string }> {
+  if (!process.env.WHATSAPP_ACCESS_TOKEN) return { ok: false, problem: "WHATSAPP_ACCESS_TOKEN is not set on the server." };
+  let ids: string[] = process.env.WHATSAPP_WABA_ID ? [process.env.WHATSAPP_WABA_ID.trim()] : [];
+  if (ids.length === 0) {
+    const d = await graph("debug_token", { query: { input_token: process.env.WHATSAPP_ACCESS_TOKEN } });
+    const data = (d.body.data ?? {}) as { granular_scopes?: Array<{ scope?: string; target_ids?: string[] }> };
+    for (const g of data.granular_scopes ?? []) if (g.scope?.startsWith("whatsapp_business")) ids.push(...(g.target_ids ?? []).map(String));
+  }
+  ids = [...new Set(ids.filter((x) => /^\d+$/.test(x)))];
+  if (ids.length === 0) return { ok: false, problem: "Could not find the WhatsApp Business Account. Add WHATSAPP_WABA_ID in Hostinger (WhatsApp Manager → Account tools → the account ID)." };
+  let lastProblem = `No template named "${name}" was found in WhatsApp Manager.`;
+  for (const id of ids) {
+    const r = await graph(`${id}/message_templates`, { query: { name, fields: "name,language,status,components,parameter_format", limit: "50" } });
+    if (!r.ok) { lastProblem = `Could not read the template from WhatsApp: ${r.reason}`; continue; }
+    const list = ((r.body.data ?? []) as Array<Record<string, unknown>>).filter((t) => String(t.name) === name);
+    const same = list.find((t) => String(t.language) === language);
+    if (!same) {
+      if (list.length) lastProblem = `The template "${name}" exists in ${list.map((t) => String(t.language)).join(", ")}, not "${language}". Set the language code on the Chatbot page to match.`;
+      continue;
+    }
+    return { ok: true, template: {
+      name, language, status: String(same.status ?? ""), parameterFormat: same.parameter_format ? String(same.parameter_format) : undefined,
+      components: (same.components ?? []) as import("./template-shape").TemplateComponent[],
+    } };
+  }
+  return { ok: false, problem: lastProblem };
+}

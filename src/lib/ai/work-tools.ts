@@ -70,7 +70,7 @@ export const WORK_TOOL_DEFS = [
       properties: { actions: { type: "array", items: { type: "object", properties: {
         kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, summary: { type: "string" },
         // Review D29-02 (21 Dec 2026): the facts the message gives, checked against the saved draft.
-        expect: { type: "object", description: "What the message says: amount (total rupees; required for SALE, PURCHASE, PURCHASE_ORDER, SHOP_SPENDING, STAFF_ADVANCE), person (name, if given), date (YYYY-MM-DD, if given)", properties: { amount: { type: "number" }, person: { type: "string" }, date: { type: "string" } } },
+        expect: { type: "object", description: "What the message says: amount (total rupees; required for SALE, PURCHASE, PURCHASE_ORDER, SHOP_SPENDING, STAFF_ADVANCE), person (name, if given), date (YYYY-MM-DD, only if the message names a day), account (drawer or bank, if named)", properties: { amount: { type: "number" }, person: { type: "string" }, date: { type: "string" }, account: { type: "string", description: "the drawer or bank account named in the message, if any" } } },
       }, required: ["kind", "summary"] } } },
       required: ["actions"],
     },
@@ -84,7 +84,7 @@ export const WORK_TOOL_DEFS = [
       "PURCHASE (a supplier bill, e.g. read from a photo) {supplierId, supplierName, locationId (warehouse), invoiceNo?, date?, lines:[{variantId, name, quantity, cost}], note?}",
       "PURCHASE_ORDER {supplierId, supplierName, locationId, date?, expectedDate?, lines:[{variantId, name, quantity, cost}], note?}",
       "SHOP_SPENDING {amount, drawerId, drawerName, kind: DAILYWAGES|TRANSPORT|PACKING|REPAIR|SUPPLIES|PHONE|ADVERT|OTHER, payee?, note?}",
-      "STAFF_ADVANCE {employeeId, employeeName, amount, account (CASH:n or BANK:n), how? (UPI|BANK_TRANSFER|CHEQUE for a bank), instalment?, date?, note?}",
+      "STAFF_ADVANCE {employeeId, employeeName, amount, account (CASH:n or BANK:n), accountName (the drawer or bank's name), how? (UPI|BANK_TRANSFER|CHEQUE for a bank), instalment?, date?, note?}",
       "ATTENDANCE {employeeId, employeeName, date, status: PRESENT|HALF_DAY|ABSENT|LEAVE|WEEKLY_OFF|HOLIDAY, inTime? HH:MM, outTime? HH:MM, note?}",
       "PAYROLL {month: YYYY-MM} (works out the pay slips from attendance; nothing is paid)",
       "LETTER {employeeId, employeeName, letterType (a key from find_places letters)}",
@@ -235,7 +235,7 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
         return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
       };
       const wanted = Number.isInteger(input.action) ? Number(input.action) : null;
-      const facts = draftFacts(kind, checked.payload); // review D29-02: compared with the listed action
+      const facts = draftFacts(kind, checked.payload, ctx.today); // review D29-02: compared with the listed action
       const same = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
       if (same !== null) {
         if (ref) await tickOff(db, b, ref, kind, same, wanted, facts);

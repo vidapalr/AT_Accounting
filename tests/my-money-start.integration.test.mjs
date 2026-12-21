@@ -231,3 +231,31 @@ test("D28-02 follow-up: a missing column in a linked read stops the start too (o
   await assert.rejects(start.setStart(missingColumn, B, OWNER, START, TODAY, new Map([[BANK, R(7)]]), START), /Unknown column/);
   assert.equal((await lines()).length, before, "no correcting line saved");
 });
+
+// Added 21 Dec 2026 (review D31 / D28-02 retest): on 159c7ed a missing business table still counted as "no money".
+test("D28-02 retest: a missing business table in a linked read stops the start too", { skip: !enabled }, async () => {
+  const before = (await lines()).length;
+  const missingTable = {
+    getConnection: async () => {
+      const c = await pool.getConnection();
+      const real = c.execute.bind(c);
+      c.execute = async (sql, params) => {
+        if (/acct_cash_closings/i.test(sql) && /SELECT/i.test(sql)) throw Object.assign(new Error("Table 'acct_cash_closings' doesn't exist"), { code: "ER_NO_SUCH_TABLE", errno: 1146 });
+        return real(sql, params);
+      };
+      return c;
+    },
+  };
+  await assert.rejects(start.setStart(missingTable, B, OWNER, START, TODAY, new Map([[BANK, R(7)]]), START), /doesn't exist/);
+  assert.equal((await lines()).length, before, "no correcting line saved");
+});
+
+// Added 21 Dec 2026 (review D31 / D28-03 retest): read through the real My money loading, with the saved start date.
+test("D28-03 retest: a card bill from before the saved start is shown as 'see the card's bill', even with no correcting line", { skip: !enabled }, async () => {
+  const { loadPersonalMoney } = await import("../src/lib/personal-money-data.ts");
+  const [ins] = await pool.query("INSERT INTO acct_owner_accounts (legal_business_id, owner_user_id, account_name, kind, opening_balance, opening_date, bill_day, due_day, status) VALUES (?, ?, 'Axis card', 'CREDIT_CARD', '-1000.00', '2026-11-20', 1, 15, 'ACTIVE')", [B, OWNER]);
+  const data = await loadPersonalMoney(pool, B, OWNER, TODAY); // start is START (10 Dec); the 1 Dec bill is before it
+  const card = data.accounts.find((a) => a.id === ins.insertId).card;
+  assert.equal(card.billDue, null, "no amount due worked out");
+  assert.deepEqual(card.billUnknown, { billOn: "2026-12-01", dueOn: "2026-12-15" });
+});

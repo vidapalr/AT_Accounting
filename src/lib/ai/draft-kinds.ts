@@ -110,7 +110,7 @@ export function checkDraft(kind: string, p: DraftPayload, today: string): { ok: 
       if (!/^(CASH|BANK):[1-9]\d*$/.test(account)) return bad("Choose where it is paid from (account like CASH:1 from find_places).");
       const how = account.startsWith("CASH") ? "CASH" : ["UPI", "BANK_TRANSFER", "CHEQUE"].includes(String(p.how)) ? String(p.how) : "UPI";
       const date = DATE.test(String(p.date ?? "")) && String(p.date) <= today ? String(p.date) : today;
-      const payload = { employeeId, employeeName: str(p.employeeName, 150), amount, account, how, date, instalment: rupees(p.instalment) ?? "", note: str(p.note, 300) };
+      const payload = { employeeId, employeeName: str(p.employeeName, 150), amount, account, accountName: str(p.accountName, 100), how, date, instalment: rupees(p.instalment) ?? "", note: str(p.note, 300) };
       return { ok: true, payload, summary: `Advance ₹${amount} to ${payload.employeeName || "staff"}` };
     }
     case "ATTENDANCE": {
@@ -250,7 +250,7 @@ export function actionFingerprint(kind: string, p: DraftPayload): string {
  * ₹200 request). Now: an action that moves money must say its amount when it is listed (plan_actions), and only a draft
  * with exactly that amount (to the paisa), and the same person and date when they were given, ticks it off.
  */
-export type Expected = { amount?: string; person?: string; date?: string };
+export type Expected = { amount?: string; person?: string; date?: string; account?: string };
 export const MONEY_KINDS = new Set(["SALE", "PURCHASE", "PURCHASE_ORDER", "SHOP_SPENDING", "STAFF_ADVANCE"]);
 
 /** The facts the assistant listed for an action, checked; an action that moves money must have its amount. */
@@ -266,19 +266,26 @@ export function expectedOf(kind: string, raw: unknown): { ok: true; expected: Ex
   if (person) out.person = person;
   const date = str(r.date, 10);
   if (date) { if (!DATE.test(date)) return { ok: false, error: "The date must be YYYY-MM-DD." }; out.date = date; }
+  const account = str(r.account, 100);
+  if (account) out.account = account;
   if (MONEY_KINDS.has(kind) && !out.amount) return { ok: false, error: `A ${kind} action must say its amount (expect.amount: the total in rupees, as the message says).` };
   return { ok: true, expected: out };
 }
 
-/** The same facts read from a checked draft. Amount: the total in rupees with paise ("200.00"). */
-export function draftFacts(kind: string, p: DraftPayload): Expected {
+/**
+ * The same facts read from a checked draft. Amount: the total in rupees with paise ("200.00").
+ * Change (21 Dec 2026, review D29-02 retest): also the money account (a drawer's name and number, or an advance's
+ * account), and the date a shop spending draft really gets: the day it is saved (today), as the Shop spending screen
+ * records it. Before: a spending draft had no date, so a date in the message was never checked.
+ */
+export function draftFacts(kind: string, p: DraftPayload, today = ""): Expected {
   const total = (v: unknown) => (Array.isArray(v) ? (v as Line[]).reduce((s, l) => s + Math.round(l.quantity * l.price * 100), 0) : 0);
   const paise = (n: number) => (n / 100).toFixed(2);
   switch (kind) {
     case "SALE": return { amount: paise(total(p.lines)), person: String(p.customerName ?? ""), date: String(p.date ?? "") };
     case "PURCHASE": case "PURCHASE_ORDER": return { amount: paise(total(p.lines)), person: String(p.supplierName ?? ""), date: String(p.date ?? "") };
-    case "SHOP_SPENDING": return { amount: String(p.amount ?? ""), person: String(p.payee ?? "") };
-    case "STAFF_ADVANCE": return { amount: String(p.amount ?? ""), person: String(p.employeeName ?? ""), date: String(p.date ?? "") };
+    case "SHOP_SPENDING": return { amount: String(p.amount ?? ""), person: String(p.payee ?? ""), date: today, account: `${String(p.drawerName ?? "")} ${p.drawerId ?? ""}`.trim() };
+    case "STAFF_ADVANCE": return { amount: String(p.amount ?? ""), person: String(p.employeeName ?? ""), date: String(p.date ?? ""), account: `${String(p.accountName ?? "")} ${String(p.account ?? "")}`.trim() };
     case "ATTENDANCE": return { person: String(p.employeeName ?? ""), date: String(p.date ?? "") };
     case "LETTER": return { person: String(p.employeeName ?? "") };
     default: return {};
@@ -286,6 +293,8 @@ export function draftFacts(kind: string, p: DraftPayload): Expected {
 }
 
 const nameWords = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w.length > 1);
+// Accounts keep single digits ("Drawer 1" is not "Drawer 2").
+const accountWords = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w.length > 0);
 
 /**
  * What differs between the listed facts and the draft, in plain words; empty = they agree. An action that moves money
@@ -299,11 +308,21 @@ export function factsProblems(kind: string, expected: Expected | null, facts: Ex
   if (expected.amount && Number(expected.amount).toFixed(2) !== Number(facts.amount ?? NaN).toFixed(2)) {
     problems.push(`amount ₹${facts.amount || "?"} but the message asked for ₹${expected.amount}`);
   }
-  if (expected.person && facts.person) {
-    const a = nameWords(expected.person), b = nameWords(facts.person);
+  // Review D29-02 retest (21 Dec 2026): a fact the message gave must be in the draft too; a blank one does not agree.
+  if (expected.person) {
+    const a = nameWords(expected.person), b = nameWords(facts.person ?? "");
     const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-    if (short.length === 0 || !short.every((w) => long.includes(w))) problems.push(`person ${facts.person} but the message named ${expected.person}`);
+    if (!facts.person?.trim()) problems.push(`no person in the draft but the message named ${expected.person}`);
+    else if (short.length === 0 || !short.every((w) => long.includes(w))) problems.push(`person ${facts.person} but the message named ${expected.person}`);
   }
-  if (expected.date && facts.date && expected.date !== facts.date) problems.push(`date ${facts.date} but the message said ${expected.date}`);
+  if (expected.date) {
+    if (!facts.date) problems.push(`this draft keeps no date but the message said ${expected.date}`);
+    else if (expected.date !== facts.date) problems.push(`date ${facts.date} but the message said ${expected.date}${kind === "SHOP_SPENDING" ? " (shop spending is dated the day it is saved; enter an older spending on Expenses)" : ""}`);
+  }
+  if (expected.account) {
+    const want = accountWords(expected.account), have = accountWords(facts.account ?? "");
+    if (have.length === 0) problems.push(`no account or drawer in the draft but the message said ${expected.account}`);
+    else if (!want.every((w) => have.includes(w))) problems.push(`account ${facts.account} but the message said ${expected.account}`);
+  }
   return problems;
 }

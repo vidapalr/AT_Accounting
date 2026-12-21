@@ -41,6 +41,7 @@ globalThis.fetch = async (url, init) => {
   }
   if (u.includes("graph.facebook.com")) {
     const status = graph.shift() ?? 200;
+    if (typeof status === "function") return status(init); // a test-made answer (added 21 Dec 2026, D29-03 retest)
     if (status === "unreachable") throw new TypeError("fetch failed (synthetic: WhatsApp did not answer)");
     if (status !== 200) return new Response(JSON.stringify({ error: { message: "synthetic refusal" } }), { status });
     sent.push(JSON.parse(init.body).text?.body);
@@ -137,7 +138,7 @@ test("D26-05 regression: two requests in one message, the first saved, then the 
 test("D26-04 regression: WhatsApp refuses the reply: the work stays saved once, only the reply is sent again", { skip: !enabled }, async () => {
   const id = `wamid.${run}-r`;
   ai = [saveNote("Spent 80 on tea"), finished];
-  graph = [503];
+  graph = [400]; // changed 21 Dec 2026 (review D31): a 503 is now "may have been sent"; a 400 is a clear refusal
   sent = [];
   assert.equal(await processWebhook(delivery(id, "spent 80 on tea"), W), true, "asks WhatsApp to deliver again");
   let r = (await pool.query("SELECT status, work_done, reply_text, replied_at, last_error FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]))[0][0];
@@ -345,4 +346,23 @@ test("D29-03 regression: an older attempt never replies after the owner closed t
   ai = [saveNote("Spent 80 on tea"), finished]; // the older attempt's own (slow) assistant answer
   await assert.rejects(handleWhatsAppMessage(W, m2, null, 1), SupersededAttempt);
   assert.equal(sent.length, 1, "the older attempt sends nothing");
+});
+
+// Added 21 Dec 2026 (review D29-03 retest). On 159c7ed an older attempt whose reply WhatsApp refused cleared the
+// "sending" mark that a newer attempt had set while it was sending.
+test("D29-03 retest: an older attempt's refusal never clears a newer attempt's 'sending' mark", { skip: !enabled }, async () => {
+  const { handleWhatsAppMessage } = await import("../src/lib/whatsapp-message.ts");
+  const id = `wamid.${run}-d29c`;
+  const m = { id, from: `91${STAFF}`, type: "text", timestamp: String(Math.floor(Date.now() / 1000)), text: { body: "spent 90 on tea" } };
+  await inbox.claimMessage(pool, { businessId: W, providerId: id, phoneNumberId: PN, from: m.from, payload: m, contactName: null });
+  ai = [saveNote("Spent 90 on tea"), finished];
+  // While attempt 1 is sending, the message is taken over by attempt 2, which marks its own send; then WhatsApp
+  // refuses attempt 1's reply.
+  graph = [async () => {
+    await pool.query("UPDATE acct_whatsapp_inbox SET attempts = 2, reply_sending_at = NOW() + INTERVAL 1 SECOND WHERE provider_message_id = ?", [id]);
+    return new Response(JSON.stringify({ error: { message: "synthetic refusal" } }), { status: 400 });
+  }];
+  await assert.rejects(handleWhatsAppMessage(W, m, null, 1), /did not accept/);
+  const [[r]] = await pool.query("SELECT reply_sending_at, attempts FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]);
+  assert.notEqual(r.reply_sending_at, null, "attempt 2's mark is kept");
 });

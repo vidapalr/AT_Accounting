@@ -147,7 +147,7 @@ test("one click: customers who bought come first, then those who wrote on WhatsA
   await pool.query("INSERT INTO acct_sales_headers (legal_business_id, division_id, branch_id, location_id, invoice_no, invoice_date, customer_id, created_by) VALUES (?, 1, 1, 1, ?, '2026-12-01', ?, 1)", [B, `INV-${B}`, buyer]);
   await pool.query("INSERT INTO acct_whatsapp_inbox (provider_message_id, legal_business_id, from_phone) VALUES (?, ?, '919400000003')", [`wamid-${B}`, B]);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
-  const aud = await bc.audienceFor(B, "k-test");
+  const aud = await bc.audienceFor(B, [990000001]); // changed 21 Dec 2026 (D31-01): by arrival numbers
   assert.deepEqual(aud.todo.map((c) => c.name), ["Bought", "Wrote to us", "Imported never bought", "Imported too"]);
 });
 

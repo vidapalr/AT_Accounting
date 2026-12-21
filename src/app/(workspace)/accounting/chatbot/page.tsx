@@ -76,6 +76,7 @@ async function Chatbot({ searchParams }: Props) {
           <p style={{ color: "#475569", marginTop: 0 }}>
             Used by &ldquo;Send automatically on WhatsApp&rdquo; on the New stock page. You need a Marketing template with a photo at the top and three fill-ins in the body:
             {" "}{"{{1}}"} customer first name, {"{{2}}"} product, {"{{3}}"} shop link. Put &ldquo;Reply STOP to stop offers&rdquo; in its footer.
+            {" "}Other shapes also work: no photo, 1 or 2 fill-ins, named fill-ins such as {"{{customer_name}}"}, {"{{products}}"} and {"{{link}}"}, or a link button. The send page reads your template from WhatsApp and shows a &ldquo;Template check&rdquo; before sending.
           </p>
           <form action={saveBroadcastSettingsAction} style={{ display: "grid", gap: 12, maxWidth: 460 }}>
             <label>Approved template name<br /><input name="template" defaultValue={s.get("wa_broadcast_template") ?? ""} style={input} placeholder="new_stock" /></label>

@@ -5,10 +5,12 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
-import { botConfigured, sendWhatsAppTemplate } from "@/lib/bot/send";
+import { botConfigured, sendWhatsAppTemplateParts } from "@/lib/bot/send";
+import { loadTemplate } from "@/lib/bot/wa-connection";
+import { templateComponents, templateShape, type Shape } from "@/lib/bot/template-shape";
 import { shopBaseUrl } from "@/lib/shop-url";
 import { audienceFor, getSettings, loadArrival } from "@/lib/broadcast-data";
-import { createBroadcast, sendNext, type BatchResult } from "@/lib/broadcast-send";
+import { createBroadcast, sendNext, type BatchResult, type Sender } from "@/lib/broadcast-send";
 export type { BatchResult } from "@/lib/broadcast-send";
 import { eventKey, rupeesToPaise, whatsappDigits } from "@/lib/broadcast-math";
 
@@ -52,6 +54,9 @@ export async function startBroadcastAction(form: FormData) {
   const settings = await getSettings(businessId);
   const template = settings.wa_broadcast_template ?? "";
   if (!template) redirect(`${back}&error=template`);
+  // Owner 18:40 (#132012): the template must be readable and fillable before a paid list is made.
+  const tplRead = await loadTemplate(template, settings.wa_broadcast_language || "en");
+  if (!tplRead.ok || !templateShape(tplRead.template).ok) redirect(`${back}&error=template-shape`);
   const arrival = await loadArrival(businessId, ids);
   if ("error" in arrival) redirect(`${back}&error=arrival`);
   if (!arrival.imageId) redirect(`${back}&error=photo`);
@@ -65,12 +70,29 @@ export async function startBroadcastAction(form: FormData) {
   // a second press is taken to the send already open for the same arrivals.
   const made = await createBroadcast(db, {
     businessId, userId: user.id, arrival, template, language: settings.wa_broadcast_language || "en",
-    expectedCount: Number(form.get("count")), audience: (conn, biz, key) => audienceFor(biz, key, conn),
+    expectedCount: Number(form.get("count")), audience: (conn, biz, ids) => audienceFor(biz, ids, conn),
   });
   if (!made.ok && made.why === "open") redirect(`${BACK}/${made.id}?go=1`);
   if (!made.ok) redirect(`${back}&error=${made.why}`);
   const broadcastId = made.id;
   redirect(`${BACK}/${broadcastId}?go=1`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, owner 18:40: "(#132012) Parameter format does not match format in the created template"):
+ * a sender that reads the approved template from WhatsApp once and fills it as approved (template-shape.ts). A
+ * template that cannot be read or filled stops the list before anything is sent (the person stays waiting).
+ */
+function templateSender(): Sender {
+  const shapes = new Map<string, Promise<Shape | { ok: false; problem: string }>>();
+  return async (digits, template, language, values, image) => {
+    const key = `${template}|${language}`;
+    if (!shapes.has(key)) shapes.set(key, loadTemplate(template, language).then((t) => (t.ok ? templateShape(t.template) : t)));
+    const shape = await shapes.get(key)!;
+    if (!shape.ok) return { ok: false, stop: true, reason: shape.problem };
+    return sendWhatsAppTemplateParts(digits, template, language, templateComponents(shape, values, image));
+  };
 }
 
 /** Owner only: one test message to a number you type, to see how it looks. Not part of any list. */
@@ -83,9 +105,10 @@ export async function sendBroadcastTestAction(form: FormData) {
   const settings = await getSettings(user.legal_business_id);
   const arrival = await loadArrival(user.legal_business_id, parseEvents(events));
   if (!settings.wa_broadcast_template || "error" in arrival || !arrival.imageId) redirect(`${back}&test=${encodeURIComponent("Set the template and make sure the product has a JPEG or PNG photo first.")}`);
-  const r = await sendWhatsAppTemplate(
-    digits, settings.wa_broadcast_template, settings.wa_broadcast_language || "en",
-    ["Test", arrival.label, arrival.many ? `${shopBaseUrl()}/shop` : `${shopBaseUrl()}/shop/${arrival.productId}`],
+  // Owner 18:40 (#132012): the template is filled the way it was approved, read from WhatsApp first.
+  const send = templateSender();
+  const r = await send(digits, settings.wa_broadcast_template, settings.wa_broadcast_language || "en",
+    { firstName: "Test", products: arrival.label, link: arrival.many ? `${shopBaseUrl()}/shop` : `${shopBaseUrl()}/shop/${arrival.productId}` },
     `${shopBaseUrl()}/api/shop/media/${arrival.imageId}`);
   redirect(`${back}&test=${encodeURIComponent(r.ok ? "Test sent. Check that phone." : `Not sent: ${r.reason ?? "unknown reason"}`)}`);
 }
@@ -103,7 +126,7 @@ export async function sendNextBatchAction(broadcastId: number): Promise<BatchRes
   const settings = await getSettings(businessId);
   const result = await sendNext(db, {
     businessId, broadcastId: Number(broadcastId), dailyMax: Number(settings.wa_broadcast_daily_max ?? 0), shopBase: shopBaseUrl(),
-    send: (digits, template, language, params, image) => sendWhatsAppTemplate(digits, template, language, params, image), pauseMs: 250,
+    send: templateSender(), pauseMs: 250,
   });
   if (result.state === "done") revalidatePath("/accounting/catalogue/new-stock");
   return result;

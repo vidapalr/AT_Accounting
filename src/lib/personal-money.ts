@@ -119,11 +119,18 @@ export type OpenCycle<T extends CardLine> = { from: string; nextBillOn: string; 
  * A cycle runs from the day after one bill date to the next bill date. Payments made after a bill date
  * count against that bill first.
  */
-export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint; openingDate: string | null; billDay: number; dueDay: number | null; today: string; keep?: number }): { past: BillCycle<T>[]; open: OpenCycle<T> } {
+export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint; openingDate: string | null; billDay: number; dueDay: number | null; today: string; keep?: number; startDate?: string | null }): { past: BillCycle<T>[]; open: OpenCycle<T> } {
   const start = p.openingDate ?? p.lines[0]?.date ?? p.today;
   const lines = [...p.lines].sort((a, b) => a.date.localeCompare(b.date));
-  // The date of the start line (the day before the My money start), if the card has one.
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (21 Dec 2026, review D31 / D28-03 retest): Before: a bill counted as "from before the start" only when the
+   * card had a correcting start line, so a card whose balance already matched (no line) had its earlier bill worked out
+   * as if known. Now: the confirmed My money start date decides (startDate): every cycle that began before it is not
+   * worked out. Without a start date, a start line (if any) still marks it, as before.
+   */
   const startLine = lines.filter((l) => l.startSet).reduce<string | null>((m, l) => (m === null || l.date > m ? l.date : m), null);
+  const boundary = p.startDate ?? (startLine ? dayAfter(startLine) : null);
   const bills: string[] = [];
   for (let b = nextDayOfMonth(p.billDay, start); b <= p.today && bills.length < 240; b = dayOfMonthAfter(p.billDay, b)) bills.push(b);
 
@@ -152,7 +159,7 @@ export function billCycles<T extends CardLine>(p: { lines: T[]; opening: bigint;
     past.push({
       from, billOn, dueOn: p.dueDay ? dayOfMonthAfter(p.dueDay, billOn) : billOn,
       openingOwed, spent: t.spent, credits: t.credits, startSet: t.startSet, billAmount: owed(bal), paidSince: 0n, stillDue: 0n, lines: t.got.reverse(),
-      known: startLine === null || from > startLine,
+      known: boundary === null || from >= boundary,
     });
     from = dayAfter(billOn);
   }

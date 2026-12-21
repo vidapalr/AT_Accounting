@@ -85,3 +85,15 @@ test("D28-03 follow-up: a bill dated before the start is not worked out (no amou
   assert.equal(noStart.past[0].known, true);
   assert.equal(noStart.past[0].stillDue, R(1000), "without a start nothing changes");
 });
+
+// Added 21 Dec 2026 (review D31 / D28-03 retest). On 159c7ed a card whose balance already matched at the start (no
+// correcting line) still had its earlier bill worked out as known.
+test("D28-03 retest: the confirmed start date decides, even when no correcting line was needed", () => {
+  const lines = [{ date: "2026-12-05", amount: R(-1000) }, { date: "2027-01-10", amount: R(-200) }];
+  const c = billCycles({ lines, opening: 0n, openingDate: "2026-12-01", billDay: 15, dueDay: 5, today: "2027-02-20", startDate: "2027-01-01" });
+  const [feb, jan, dec] = c.past;
+  assert.equal(dec.known, false, "15 Dec bill: before the start");
+  assert.equal(dec.stillDue, 0n);
+  assert.equal(jan.known, false, "15 Jan bill: its cycle began before the start");
+  assert.equal(feb.known, true, "15 Feb bill: wholly after the start");
+});

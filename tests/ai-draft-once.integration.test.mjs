@@ -302,16 +302,58 @@ test("D29-02 regression: a draft that does not match the action's amount, person
 // Added 21 Dec 2026 (review D29-01). On d70aa87 an answer with buying costs was shown again after Purchases was removed
 // (the lookup itself stayed allowed through Reports or Stock).
 test("D29-01 regression: a stored answer made with buying costs is not shown again once Purchases access is gone; older answers are never reused", { skip: !enabled }, async () => {
+  // Changed 21 Dec 2026 (D29-01 retest): the stored list is made by answerDependsOn (version v3, access as f:...).
   const claims = await import("../src/lib/ai/request-claim.ts");
-  const { storedAnswerAllowed, STORED_ANSWER_VERSION } = await import("../src/lib/ai/assistant.ts");
+  const { storedAnswerAllowed, answerDependsOn } = await import("../src/lib/ai/assistant.ts");
   const ref = `req-${runId}-costs`;
-  await claims.claimChatRequest(pool, B, ref, 7);
-  await claims.finishChatRequest(pool, B, ref, 1, "Kanchi saree costs ₹4,500 to buy", [STORED_ANSWER_VERSION, "costs", "stock", "find_items"]);
-  const done = await claims.claimChatRequest(pool, B, ref, 7);
   const withPurchases = (f) => ["stock", "reports", "purchases", "ai_work"].includes(f);
   const withoutPurchases = (f) => ["stock", "reports", "ai_work"].includes(f);
+  await claims.claimChatRequest(pool, B, ref, 7);
+  await claims.finishChatRequest(pool, B, ref, 1, "Kanchi saree costs ₹4,500 to buy", answerDependsOn(["stock", "find_items"], withPurchases, true));
+  const done = await claims.claimChatRequest(pool, B, ref, 7);
   assert.equal(storedAnswerAllowed(done.tools, withPurchases), true, "still allowed: shown");
   assert.equal(storedAnswerAllowed(done.tools, withoutPurchases), false, "Purchases taken away: the costs are not shown again");
   assert.equal(storedAnswerAllowed(["stock", "find_items"], withPurchases), false, "an answer stored before this check is not reused");
-  assert.equal(storedAnswerAllowed([STORED_ANSWER_VERSION, "stock"], withoutPurchases), true, "an answer made without costs stays available");
+  assert.equal(storedAnswerAllowed(["v2", "costs", "stock"], withPurchases), false, "nor one from the first D29 fix");
+  assert.equal(storedAnswerAllowed(answerDependsOn(["stock"], withoutPurchases, false), withoutPurchases), true, "an answer made without costs stays available");
+});
+
+// Added 21 Dec 2026 (review D29-01 retest). On 159c7ed customer dues in a stored answer were shown again after
+// Customers access was removed, because the dues lookup stays allowed through Purchases.
+test("D29-01 retest: a stored answer with customer dues is not shown again once Customers access is gone", { skip: !enabled }, async () => {
+  const claims = await import("../src/lib/ai/request-claim.ts");
+  const { storedAnswerAllowed, answerDependsOn } = await import("../src/lib/ai/assistant.ts");
+  const ref = `req-${runId}-dues`;
+  const both = (f) => ["customers", "purchases"].includes(f);
+  const purchasesOnly = (f) => f === "purchases";
+  await claims.claimChatRequest(pool, B, ref, 7);
+  await claims.finishChatRequest(pool, B, ref, 1, "Lakshmi owes ₹600", answerDependsOn(["dues"], both, false));
+  const done = await claims.claimChatRequest(pool, B, ref, 7);
+  assert.deepEqual(done.tools, ["v3", "dues", "f:customers", "f:purchases"]);
+  assert.equal(storedAnswerAllowed(done.tools, both), true);
+  assert.equal(storedAnswerAllowed(done.tools, purchasesOnly), false, "Customers taken away: not shown again");
+});
+
+// Added 21 Dec 2026 (review D29-02 retest). On 159c7ed a ₹200 spending for Ravi on 19 Dec from Drawer 1 was done by a
+// draft with no person, no date and Drawer 2.
+test("D29-02 retest: a missing person, a date the draft cannot keep, or another drawer refuses the draft", { skip: !enabled }, async () => {
+  const { pendingActions } = await import("../src/lib/ai/action-plan.ts");
+  const ref = `req-${runId}-d29r`;
+  const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref });
+  await plan(c, [{ kind: "SHOP_SPENDING", summary: "200 to Ravi from drawer 1 on 19 Dec", expect: { amount: 200, person: "Ravi", date: "2026-12-19", account: "Drawer 1" } }]);
+  const spend = (d) => ({ kind: "SHOP_SPENDING", details: { amount: "200", kind: "OTHER", note: "x", ...d } });
+  const bad = await runWorkTool(pool, c, "save_draft", spend({ drawerId: 2, drawerName: "Drawer 2" }));
+  assert.equal(bad.saved, false);
+  assert.match(bad.problem, /no person in the draft but the message named Ravi/);
+  assert.match(bad.problem, /date 2026-12-20 but the message said 2026-12-19/, "a spending draft is dated the day it is saved");
+  assert.match(bad.problem, /account Drawer 2 2 but the message said Drawer 1/);
+  assert.equal((await pendingActions(pool, B, `chat:${ref}`)).length, 1, "still to do");
+
+  const ref2 = `req-${runId}-d29r2`;
+  const c2 = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref2 });
+  await plan(c2, [{ kind: "SHOP_SPENDING", summary: "200 to Ravi from drawer 1 today", expect: { amount: 200, person: "Ravi", date: "2026-12-20", account: "Drawer 1" } }]);
+  assert.match((await runWorkTool(pool, c2, "save_draft", spend({ drawerId: 1, drawerName: "Drawer 1" }))).problem, /no person/);
+  const ok = await runWorkTool(pool, c2, "save_draft", spend({ drawerId: 1, drawerName: "Drawer 1", payee: "Ravi" }));
+  assert.equal(ok.saved, true, JSON.stringify(ok));
+  assert.equal((await pendingActions(pool, B, `chat:${ref2}`)).length, 0);
 });

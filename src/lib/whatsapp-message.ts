@@ -127,7 +127,8 @@ async function workAlreadyDone(businessId: number, providerId: string): Promise<
 
 async function markWorkDone(businessId: number, providerId: string, reply: string | null): Promise<void> {
   await db.execute(
-    `UPDATE acct_whatsapp_inbox SET work_done = 1, reply_text = ? WHERE provider_message_id = ? AND legal_business_id = ?`,
+    // Review D29-03 retest (21 Dec 2026): the first saved work's reply stands; a later (older) attempt does not overwrite it.
+    `UPDATE acct_whatsapp_inbox SET work_done = 1, reply_text = ? WHERE provider_message_id = ? AND legal_business_id = ? AND COALESCE(work_done, 0) = 0`,
     [reply, providerId.slice(0, 128), businessId]).catch((e) => { if (!isMissingColumn(e) && !isMissingTable(e)) throw e; });
 }
 
@@ -183,7 +184,13 @@ async function sendReply(businessId: number, to: string, reply: string, provider
   const sent = await sendWhatsAppReply(to, reply);
   if (!sent.ok) {
     if (sent.uncertain) throw new Error(REPLY_UNKNOWN);
-    if (id && marked) await db.execute(`UPDATE acct_whatsapp_inbox SET reply_sending_at = NULL WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL`, [id, businessId]).catch(() => {});
+    // Review D29-03 retest (21 Dec 2026): only this attempt's own mark is cleared, and only while it still owns the
+    // message. Before: an older attempt's refusal cleared the "sending" mark of a newer attempt that was sending.
+    if (id && marked) {
+      await db.execute(
+        `UPDATE acct_whatsapp_inbox SET reply_sending_at = NULL WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL AND status = 'RECEIVED'${attempt !== null ? " AND attempts = ?" : ""}`,
+        attempt !== null ? [id, businessId, attempt] : [id, businessId]).catch(() => {});
+    }
     throw new Error("WhatsApp did not accept the reply. The work itself is saved; only the reply will be sent again.");
   }
   if (id) {
