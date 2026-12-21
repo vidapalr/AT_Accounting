@@ -6,6 +6,7 @@
 //    because the runner does not pass them on the command line; it runs with the database suites (it needs the "@/"
 //    paths), and is skipped under plain `npm test`;
 //  - the fake inbox answers the two statements added for D26-03 (hold reason, taking a held message) as MySQL would;
+//  - the fake drafts table also answers the D27 look-ups (same request's drafts, list of actions), see "Changed (21 Dec";
 //  - D26-05: the fake answers the "already saved" query with the saved draft, and the acceptance is that the retry
 //    asks the assistant for the unfinished part (the provider is called; here it fails, so the attempt fails and stays
 //    to be tried again) instead of answering "Already received".
@@ -49,7 +50,12 @@ function draftDb() {
   if(sql.includes("INSERT INTO acct_ai_drafts")) {
    const key=p[7]; if(saved.has(key))throw Object.assign(Error("duplicate"),{code:"ER_DUP_ENTRY"});
    const id=++n;saved.set(key,{id,ref:p[8],payload:p[3]});return [{insertId:id},[]];
-  } throw Error("unexpected SQL");
+  }
+  // Changed (21 Dec 2026, review D27): the draft tool also looks up the same request's drafts by what they do (answered
+  // from the drafts kept here, as MySQL would) and the request's list of actions (answered as before migration 147).
+  if(sql.includes("SELECT id, payload_json FROM acct_ai_drafts"))return [[...saved.values()].filter(d=>d.ref===p[1]).map(d=>({id:d.id,payload_json:d.payload})),[]];
+  if(sql.includes("acct_ai_request_actions"))throw Object.assign(Error("Table doesn't exist"),{code:"ER_NO_SUCH_TABLE"});
+  throw Error("unexpected SQL");
  }};
 }
 function inboxDb() {

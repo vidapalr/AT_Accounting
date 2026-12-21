@@ -41,13 +41,16 @@ globalThis.fetch = async (url, init) => {
   }
   if (u.includes("graph.facebook.com")) {
     const status = graph.shift() ?? 200;
+    if (status === "unreachable") throw new TypeError("fetch failed (synthetic: WhatsApp did not answer)");
     if (status !== 200) return new Response(JSON.stringify({ error: { message: "synthetic refusal" } }), { status });
     sent.push(JSON.parse(init.body).text?.body);
     return new Response(JSON.stringify({ messages: [{ id: "wamid.sent" }] }), { status: 200 });
   }
   return realFetch(url, init);
 };
-const saveNote = (text) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: `tu-${Math.random()}`, name: "save_draft", input: { kind: "NOTE", details: { text } } }] });
+// Changed 21 Dec 2026 (review D27-04): the assistant writes down the list of actions first (plan_actions), then saves.
+const planned = (items) => ({ type: "tool_use", id: `tp-${Math.random()}`, name: "plan_actions", input: { actions: items } });
+const saveNote = (text, items = [{ kind: "NOTE", summary: text }]) => ({ stop_reason: "tool_use", content: [planned(items), { type: "tool_use", id: `tu-${Math.random()}`, name: "save_draft", input: { kind: "NOTE", details: { text } } }] });
 const finished = { stop_reason: "end_turn", content: [{ type: "text", text: "Saved for the owner." }] };
 
 const delivery = (id, words) => ({ entry: [{ changes: [{ value: {
@@ -76,7 +79,7 @@ after(async () => {
   await pool.query("DELETE h FROM acct_whatsapp_inbox_history h JOIN acct_whatsapp_inbox i ON i.id = h.inbox_id WHERE i.provider_message_id LIKE ?", [`wamid.${run}%`]);
   await pool.query("DELETE FROM acct_whatsapp_inbox WHERE provider_message_id LIKE ?", [`wamid.${run}%`]);
   for (const id of [W, OTHER]) {
-    for (const t of ["acct_ai_drafts", "acct_employees", "acct_business_settings", "acct_audit_events"]) await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [id]);
+    for (const t of ["acct_ai_drafts", "acct_ai_request_actions", "acct_employees", "acct_business_settings", "acct_audit_events"]) await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [id]);
     await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [id]);
   }
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
@@ -113,7 +116,7 @@ test("D25-F02 regression: the AI fails before the draft; the same message delive
 test("D26-05 regression: two requests in one message, the first saved, then the AI failed: the retry does only the second", { skip: !enabled }, async () => {
   const id = `wamid.${run}-b`;
   const words = "received 3 kanchi sarees and spent 200 on transport";
-  ai = [saveNote("Received 3 Kanchi sarees"), "fail"];
+  ai = [saveNote("Received 3 Kanchi sarees", [{ kind: "NOTE", summary: "Received 3 Kanchi sarees" }, { kind: "SHOP_SPENDING", summary: "200 on transport" }]), "fail"];
   assert.equal(await processWebhook(delivery(id, words), W), true);
   assert.equal((await row(id)).status, "FAILED");
   assert.equal((await drafts(id)).length, 1, "the first part was saved before the failure");
@@ -139,14 +142,16 @@ test("D26-04 regression: WhatsApp refuses the reply: the work stays saved once, 
   let r = (await pool.query("SELECT status, work_done, reply_text, replied_at, last_error FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]))[0][0];
   assert.equal(r.status, "FAILED");
   assert.equal(Number(r.work_done), 1, "the work is saved");
-  assert.equal(r.reply_text, "Saved for the owner.");
+  // Changed 21 Dec 2026 (review D27-04): the reply is built by the app from the drafts saved, not the assistant's words.
+  assert.match(String(r.reply_text), /^Saved for the owner to approve: /);
   assert.equal(r.replied_at, null);
   assert.match(String(r.last_error), /did not accept the reply/);
   assert.equal((await drafts(id)).length, 1);
   const callsBefore = aiCalls;
   assert.equal(await processWebhook(delivery(id, "spent 80 on tea"), W), false);
   assert.equal(aiCalls, callsBefore, "the assistant is not asked again: the work was done");
-  assert.deepEqual(sent, ["Saved for the owner."], "the kept reply is sent");
+  assert.equal(sent.length, 1, "the kept reply is sent once");
+  assert.match(sent[0], /^Saved for the owner to approve: /);
   r = (await pool.query("SELECT status, replied_at FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id]))[0][0];
   assert.equal(r.status, "DONE");
   assert.notEqual(r.replied_at, null);
@@ -171,7 +176,8 @@ test("D26-03 regression: held while the company could not be looked up, handled 
   assert.equal((await row(un)).legal_business_id, null);
   // Only the server operator assigns it, with the script.
   const { spawnSync } = await import("node:child_process");
-  const out = spawnSync(process.execPath, ["scripts/assign-held-message.mjs", un, String(W)], { encoding: "utf8", env: process.env });
+  // Changed 21 Dec 2026 (review D27): the operator's name and reason are required and recorded.
+  const out = spawnSync(process.execPath, ["scripts/assign-held-message.mjs", un, String(W), "--by", "Test operator", "--why", "Checked with the owner"], { encoding: "utf8", env: process.env });
   assert.equal(out.status, 0, out.stderr);
   const a = await row(un);
   assert.deepEqual([Number(a.legal_business_id), a.status], [W, "FAILED"], "assigned: its owner can now Try again");
@@ -230,4 +236,78 @@ test("D25-09 + F02: a message to a number linked to no company is held with its 
   assert.equal(r.status, "HELD");
   assert.equal(r.legal_business_id, null);
   assert.match(String(r.payload_json), /"IN"/);
+});
+
+// Added 21 Dec 2026 (review D27-04). On 22e4c56 the assistant's "Everything is saved" was sent and the message was DONE.
+test("D27-04 regression: the assistant says everything is saved but one listed action has no draft: the message stays unfinished", { skip: !enabled }, async () => {
+  const id = `wamid.${run}-p`;
+  const words = "received 3 pieces and spent 200 on transport";
+  const both = [{ kind: "NOTE", summary: "Received 3 pieces" }, { kind: "SHOP_SPENDING", summary: "200 on transport" }];
+  ai = [saveNote("Received 3 pieces", both), { stop_reason: "end_turn", content: [{ type: "text", text: "Everything is saved." }] }];
+  sent = [];
+  assert.equal(await processWebhook(delivery(id, words), W), true, "asked to deliver again");
+  let r = await row(id);
+  assert.equal(r.status, "FAILED");
+  assert.match(String(r.last_error), /^Not finished: 200 on transport/);
+  assert.deepEqual(sent, [], "no 'everything is saved' reply went to the staff member");
+  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s2", name: "save_draft", input: { kind: "SHOP_SPENDING", action: 2, details: { amount: "200", drawerId: 1, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
+  ai = [spend, { stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] }];
+  assert.equal(await processWebhook(delivery(id, words), W), false);
+  r = await row(id);
+  assert.equal(r.status, "DONE");
+  assert.deepEqual((await drafts(id)).map((d) => d.kind).sort(), ["NOTE", "SHOP_SPENDING"]);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^Saved for the owner to approve: .*Received 3 pieces.*; /, "the reply lists what was really saved");
+});
+
+test("D27-04: drafts saved for a message with no list of actions (an older attempt) cannot be confirmed complete", { skip: !enabled }, async () => {
+  const id = `wamid.${run}-o`;
+  await pool.query("INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, from_phone, source_ref) VALUES (?, 'NOTE', 'Old draft', '{\"text\":\"x\"}', 'WHATSAPP', ?, ?)", [W, STAFF, `wa:${id}`]);
+  ai = [{ stop_reason: "end_turn", content: [{ type: "text", text: "Everything is saved." }] }];
+  assert.equal(await processWebhook(delivery(id, "old message"), W), true);
+  assert.match(String((await row(id)).last_error), /cannot be confirmed complete/);
+});
+
+// Added 21 Dec 2026 (review D27-02). On 22e4c56 an accepted reply was sent again after an interruption.
+test("D27-02 regression: a reply WhatsApp accepted is never sent again; a reply that may have gone waits for the owner", { skip: !enabled }, async () => {
+  const id = `wamid.${run}-s`;
+  ai = [saveNote("Spent 40 on tea"), finished];
+  sent = [];
+  assert.equal(await processWebhook(delivery(id, "spent 40 on tea"), W), false);
+  assert.equal(sent.length, 1);
+  // The app stopped after WhatsApp accepted the reply but before the message was marked done.
+  await pool.query("UPDATE acct_whatsapp_inbox SET status = 'FAILED' WHERE provider_message_id = ?", [id]);
+  assert.equal(await processWebhook(delivery(id, "spent 40 on tea"), W), false);
+  assert.equal(sent.length, 1, "not sent again");
+  assert.equal((await row(id)).status, "DONE");
+
+  // The app stopped while sending: it is not known whether the reply went.
+  const id2 = `wamid.${run}-u2`;
+  ai = [saveNote("Spent 60 on snacks"), finished];
+  graph = ["unreachable"];
+  sent = [];
+  assert.equal(await processWebhook(delivery(id2, "spent 60 on snacks"), W), true);
+  let r = (await pool.query("SELECT status, last_error, reply_sending_at, replied_at FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id2]))[0][0];
+  assert.equal(r.status, "FAILED");
+  assert.match(String(r.last_error), /may already have been sent/);
+  assert.notEqual(r.reply_sending_at, null);
+  assert.equal(await processWebhook(delivery(id2, "spent 60 on snacks"), W), true, "delivered again: still not sent by itself");
+  assert.deepEqual(sent, []);
+  // The owner checked with the person and presses "Send the reply again".
+  await pool.query(`UPDATE acct_whatsapp_inbox SET claimed_at = NOW() - INTERVAL 10 MINUTE WHERE provider_message_id = ?`, [id2]);
+  const taken = await inbox.retryByPerson(pool, W, id2, 1);
+  const { handleWhatsAppMessage } = await import("../src/lib/whatsapp-message.ts");
+  await handleWhatsAppMessage(W, { ...taken.payload, from: taken.payload.from }, null, taken.attempt, { forceReply: true });
+  assert.equal(sent.length, 1, "sent once, on the owner's decision");
+  r = (await pool.query("SELECT replied_at FROM acct_whatsapp_inbox WHERE provider_message_id = ?", [id2]))[0][0];
+  assert.notEqual(r.replied_at, null);
+  assert.equal((await drafts(id2)).length, 1, "the work was not done twice");
+});
+
+// Added 21 Dec 2026 (review D27-03). On 22e4c56 an unlinked number went to the only company.
+test("D27-03 regression: no default company; linking is refused on a server with several companies", { skip: !enabled }, async () => {
+  assert.equal(inbox.companyForMessage(null, false, 1, 7), null, "one company, unlinked number: held");
+  assert.equal(inbox.companyForMessage(W, false), W);
+  const r = await inbox.linkServerNumber(pool, OTHER, "some-number", 1);
+  assert.match(r.refused, /only the server operator/);
 });

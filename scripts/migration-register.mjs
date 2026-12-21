@@ -106,7 +106,10 @@ function splitCols(list) {
 }
 
 export function markers(sql) {
-  const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  // Change (21 Dec 2026, review D27, migration verification): a comment after a statement's ";" or a column's "," on
+  // the same line is removed too. Before: it kept the ";" from ending the statement, so in 145 the three ALTERs were
+  // read as one and only work_done was checked (reply_text, replied_at and hold_reason were missed).
+  const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).map((l) => l.replace(/([;,])\s+--\s.*$/, "$1")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
   const found = [];
   for (const stmt of code.split(/;\s*(?:\n|$)/)) {
     const t = stmt.replace(/`/g, "");

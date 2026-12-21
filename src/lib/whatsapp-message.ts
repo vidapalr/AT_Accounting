@@ -12,7 +12,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { findReporterByPhone, saveStockDrafts } from "@/lib/stock-drafts";
 import { handleIncoming } from "@/lib/bot/handle";
-import { botConfigured, sendWhatsAppText } from "@/lib/bot/send";
+import { botConfigured, sendWhatsAppReply } from "@/lib/bot/send";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { optWord } from "@/lib/broadcast-math";
 import { loadBrand } from "@/lib/brand";
@@ -22,7 +22,6 @@ import { acceptLetterOnWhatsApp } from "@/lib/letter-send";
 import { handleEcho } from "@/lib/bot/handle";
 import { businessIdForWhatsAppNumber } from "@/lib/tenant";
 import { claimMessage, companyForMessage, failMessage, finishMessage, MAX_ATTEMPTS, type ClaimResult } from "@/lib/whatsapp-inbox";
-import { companyCount } from "@/lib/backup-dump";
 
 export type IncomingMessage = {
   id?: string;
@@ -43,7 +42,8 @@ export type IncomingMessage = {
  * the kept reply again: the expense, attendance or acceptance is not done twice. The customer chatbot keeps its own
  * conversation and replies (not covered here).
  */
-export async function handleWhatsAppMessage(BUSINESS_ID: number, message: IncomingMessage & { from: string }, contactName: string | null, attempt = 1): Promise<void> {
+export async function handleWhatsAppMessage(BUSINESS_ID: number, message: IncomingMessage & { from: string }, contactName: string | null, attempt = 1,
+  options: { forceReply?: boolean } = {}): Promise<void> {
   // Read the words whether the person typed them or tapped a quick-reply/list option, so IN and
   // OUT are recognised in every case. A photo or voice note still has no text.
   const text =
@@ -59,14 +59,16 @@ export async function handleWhatsAppMessage(BUSINESS_ID: number, message: Incomi
   const earlier = message.id && attempt > 1 ? await workAlreadyDone(BUSINESS_ID, message.id) : null;
   let reply: string | null;
   if (earlier) {
-    reply = earlier.reply; // the work was saved on an earlier attempt: only its reply is still to send
+    // The work was saved on an earlier attempt: only its reply may still be to send (never twice: see sendReply).
+    if (earlier.repliedAt) return;
+    reply = earlier.reply;
   } else {
     const outcome = await doWork(BUSINESS_ID, message, text, contactName, attempt);
     if (outcome === "chatbot") return;
     reply = outcome.reply;
     if (message.id) await markWorkDone(BUSINESS_ID, message.id, reply);
   }
-  if (reply) await sendReply(BUSINESS_ID, message.from, reply, message.id ?? null);
+  if (reply) await sendReply(BUSINESS_ID, message.from, reply, message.id ?? null, options.forceReply === true);
 }
 
 /** Does what the message asks and returns the reply to send (null: none), or "chatbot" when the chatbot answered it. */
@@ -107,11 +109,16 @@ async function doWork(BUSINESS_ID: number, message: IncomingMessage & { from: st
 }
 
 /** The work of this message saved on an earlier attempt, with the reply kept for it (null: not done yet, or before 145). */
-async function workAlreadyDone(businessId: number, providerId: string): Promise<{ reply: string | null } | null> {
+async function workAlreadyDone(businessId: number, providerId: string): Promise<{ reply: string | null; repliedAt: unknown; sendingAt: unknown } | null> {
+  const read = (cols: string) => db.execute<import("mysql2").RowDataPacket[]>(
+    `SELECT work_done, reply_text, ${cols} FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [providerId.slice(0, 128), businessId]);
   try {
-    const [rows] = await db.execute<import("mysql2").RowDataPacket[]>(
-      `SELECT work_done, reply_text FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [providerId.slice(0, 128), businessId]);
-    return rows[0] && Number(rows[0].work_done) === 1 ? { reply: rows[0].reply_text == null ? null : String(rows[0].reply_text) } : null;
+    let rows: import("mysql2").RowDataPacket[];
+    try { [rows] = await read("replied_at, reply_sending_at"); }
+    catch (e) { if (!isMissingColumn(e)) throw e; [rows] = await read("replied_at, NULL AS reply_sending_at"); } // before 147
+    return rows[0] && Number(rows[0].work_done) === 1
+      ? { reply: rows[0].reply_text == null ? null : String(rows[0].reply_text), repliedAt: rows[0].replied_at ?? null, sendingAt: rows[0].reply_sending_at ?? null }
+      : null;
   } catch (e) {
     if (isMissingColumn(e) || isMissingTable(e)) return null;
     throw e;
@@ -124,17 +131,55 @@ async function markWorkDone(businessId: number, providerId: string, reply: strin
     [reply, providerId.slice(0, 128), businessId]).catch((e) => { if (!isMissingColumn(e) && !isMissingTable(e)) throw e; });
 }
 
-/** Sends the reply; a refusal by WhatsApp throws (the work stays saved; the next attempt sends only the reply). */
-async function sendReply(businessId: number, to: string, reply: string, providerId: string | null): Promise<void> {
+/**
+ * Sends the reply, once.
+ * Change (21 Dec 2026, review D27-02): before sending, the message is marked "sending" (reply_sending_at, migration
+ * 147), only if it was neither sent nor being sent. Before: a reply WhatsApp had accepted was sent again when the app
+ * stopped before the message was marked done. Now:
+ *  - already accepted (replied_at): nothing is sent again;
+ *  - marked "sending" by an earlier attempt that never learnt the outcome: it is not known whether it went, so it is
+ *    not sent again by itself: the attempt fails with that reason, and the owner decides with "Send the reply again"
+ *    (force), after checking with the person;
+ *  - WhatsApp refused it (certainly not sent): the mark is taken off and the next attempt sends it;
+ *  - WhatsApp could not be reached or did not answer in time: uncertain, handled as the second case.
+ * Before migration 147 there is no mark and the reply is sent as with 145.
+ */
+async function sendReply(businessId: number, to: string, reply: string, providerId: string | null, force = false): Promise<void> {
   // Sending not set up on this server: the reply cannot go, so the message is not called done (it says why on the screen).
   if (!botConfigured()) throw new Error("WhatsApp sending is not set up on this server, so the reply could not be sent. The work itself is saved.");
-  const ok = await sendWhatsAppText(to, reply);
-  if (!ok) throw new Error("WhatsApp did not accept the reply. The work itself is saved; only the reply will be sent again.");
-  if (providerId) {
-    await db.execute(`UPDATE acct_whatsapp_inbox SET replied_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ?`, [providerId.slice(0, 128), businessId])
+  const id = providerId?.slice(0, 128) ?? null;
+  let marked = false;
+  if (id) {
+    try {
+      const [r] = await db.execute<import("mysql2").ResultSetHeader>(
+        `UPDATE acct_whatsapp_inbox SET reply_sending_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL AND ${force ? "1 = 1" : "reply_sending_at IS NULL"}`,
+        [id, businessId]);
+      if (r.affectedRows === 1) marked = true;
+      else {
+        const [rows] = await db.execute<import("mysql2").RowDataPacket[]>(
+          `SELECT replied_at, reply_sending_at FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [id, businessId]);
+        if (Array.isArray(rows) && rows[0]?.replied_at) return; // already accepted by WhatsApp
+        if (Array.isArray(rows) && rows[0]?.reply_sending_at) throw new Error(REPLY_UNKNOWN);
+        // No row at all (a message not in the inbox): sent without a mark, as before 147.
+      }
+    } catch (e) {
+      if (!isMissingColumn(e) && !isMissingTable(e)) throw e; // before 147: no mark
+    }
+  }
+  const sent = await sendWhatsAppReply(to, reply);
+  if (!sent.ok) {
+    if (sent.uncertain) throw new Error(REPLY_UNKNOWN);
+    if (id && marked) await db.execute(`UPDATE acct_whatsapp_inbox SET reply_sending_at = NULL WHERE provider_message_id = ? AND legal_business_id = ? AND replied_at IS NULL`, [id, businessId]).catch(() => {});
+    throw new Error("WhatsApp did not accept the reply. The work itself is saved; only the reply will be sent again.");
+  }
+  if (id) {
+    await db.execute(`UPDATE acct_whatsapp_inbox SET replied_at = NOW() WHERE provider_message_id = ? AND legal_business_id = ?`, [id, businessId])
       .catch((e) => { if (!isMissingColumn(e) && !isMissingTable(e)) throw e; });
   }
 }
+
+/** Shown on "Incoming WhatsApp messages" when it is not known whether the reply went. */
+export const REPLY_UNKNOWN = "The reply may already have been sent (the app stopped, or WhatsApp did not answer, while sending). Check with the person; press Send the reply again only if they did not get it.";
 
 /**
  * Remember the last message a company received: who from, what kind, and the words in it. Shown on the
@@ -198,9 +243,7 @@ export type Incoming = {
  * unchanged in its steps so it can be tested through the real database routines. Returns true when WhatsApp should be
  * asked to deliver again (a message could not be recorded, or failed below the attempt limit).
  */
-export async function processWebhook(body: Incoming, fallbackBusiness: number): Promise<boolean> {
-  let countFailed = false;
-  const companies = await companyCount(db).catch(() => { countFailed = true; return 2; }); // unknown count: treated as several (fail closed)
+export async function processWebhook(body: Incoming): Promise<boolean> {
   let askAgain = false;
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
@@ -209,16 +252,18 @@ export async function processWebhook(body: Incoming, fallbackBusiness: number): 
        * Change (20 Dec 2026, review D25-09): the company comes from the WhatsApp number the message came to. Before: when
        * that link was missing or could not be read, the message went to the default company. Now: the default is used
        * only when the server holds one company; otherwise the messages are recorded as held and not handled.
+       * Change (21 Dec 2026, review D27-03): no default at all: only a linked number decides (companyForMessage). An
+       * unlinked number's messages are held until the owner links it (one-company server) or the operator assigns them.
        */
       const phoneNumberId = change.value?.metadata?.phone_number_id ?? null;
       let lookupFailed = false;
       const linked = await businessIdForWhatsAppNumber(phoneNumberId).catch((e) => { console.error("WhatsApp company lookup failed:", e); lookupFailed = true; return null; });
-      const company = companyForMessage(linked, lookupFailed, companies, fallbackBusiness);
+      const company = companyForMessage(linked, lookupFailed);
       if (company === null) {
         for (const message of change.value?.messages ?? []) {
           // Review D26-03 (21 Dec 2026): held for a passing failure, WhatsApp is asked to deliver it again (it is then
           // handled once the company is known); held because the number is linked to no company, it waits for the operator.
-          const passing = lookupFailed || (countFailed && linked === null);
+          const passing = lookupFailed;
           if (message.id) await claimMessage(db, { businessId: null, providerId: message.id, phoneNumberId, from: message.from ?? null, payload: message,
             note: passing ? "company lookup failed" : "no company linked to this WhatsApp number", holdReason: passing ? "LOOKUP_FAILED" : "UNLINKED" })
             .catch((e) => { console.error("Held message not recorded:", e); askAgain = true; });

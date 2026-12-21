@@ -23,7 +23,7 @@ export const STUCK_MINUTES = 5;
 export type ChatClaim =
   | { claim: "start"; attempt: number }
   | { claim: "running" }
-  | { claim: "done"; answer: string }
+  | { claim: "done"; answer: string; tools: string[] | null }
   | { claim: "no-claims" };
 
 export async function claimChatRequest(db: Pool, businessId: number, ref: string, userId: number): Promise<ChatClaim> {
@@ -37,11 +37,18 @@ export async function claimChatRequest(db: Pool, businessId: number, ref: string
         WHERE legal_business_id = ? AND request_ref = ? AND user_id <=> ?
           AND (status = 'FAILED' OR (status = 'WORKING' AND started_at < NOW() - INTERVAL ${STUCK_MINUTES} MINUTE))`,
       [businessId, ref, userId]);
-    const [rows] = await db.execute<Row[]>(`SELECT status, attempts, answer_text, user_id FROM acct_ai_requests WHERE legal_business_id = ? AND request_ref = ?`, [businessId, ref]);
+    let rows: Row[];
+    try {
+      [rows] = await db.execute<Row[]>(`SELECT status, attempts, answer_text, user_id, tools_used FROM acct_ai_requests WHERE legal_business_id = ? AND request_ref = ?`, [businessId, ref]);
+    } catch (e) {
+      if (!isMissingColumn(e)) throw e;
+      [rows] = await db.execute<Row[]>(`SELECT status, attempts, answer_text, user_id, NULL AS tools_used FROM acct_ai_requests WHERE legal_business_id = ? AND request_ref = ?`, [businessId, ref]); // before 147
+    }
     const r = rows[0];
     if (!r || Number(r.user_id) !== userId) return { claim: "running" }; // another person's reference: never theirs to see
     if (again.affectedRows === 1) return { claim: "start", attempt: Number(r.attempts) };
-    if (String(r.status) === "DONE") return { claim: "done", answer: String(r.answer_text ?? "") };
+    // Review D27 (21 Dec 2026): with the lookups it used (NULL before 147: unknown, so the caller does not show it again).
+    if (String(r.status) === "DONE") return { claim: "done", answer: String(r.answer_text ?? ""), tools: r.tools_used == null ? null : String(r.tools_used).split(",").filter(Boolean) };
     return { claim: "running" };
   } catch (e) {
     if (isMissingTable(e)) return { claim: "no-claims" };
@@ -49,10 +56,17 @@ export async function claimChatRequest(db: Pool, businessId: number, ref: string
   }
 }
 
-export async function finishChatRequest(db: Pool, businessId: number, ref: string, attempt: number, answer: string): Promise<void> {
+export async function finishChatRequest(db: Pool, businessId: number, ref: string, attempt: number, answer: string, tools: string[] = []): Promise<void> {
+  const used = [...new Set(tools)].join(",").slice(0, 500);
   await db.execute(
-    `UPDATE acct_ai_requests SET status = 'DONE', answer_text = ?, finished_at = NOW() WHERE legal_business_id = ? AND request_ref = ? AND status = 'WORKING' AND attempts = ?`,
-    [answer.slice(0, 8000), businessId, ref, attempt]).catch((e) => { if (!isMissingTable(e)) throw e; });
+    `UPDATE acct_ai_requests SET status = 'DONE', answer_text = ?, tools_used = ?, finished_at = NOW() WHERE legal_business_id = ? AND request_ref = ? AND status = 'WORKING' AND attempts = ?`,
+    [answer.slice(0, 8000), used, businessId, ref, attempt]).catch(async (e) => {
+    if (isMissingTable(e)) return;
+    if (!isMissingColumn(e)) throw e;
+    await db.execute( // before 147
+      `UPDATE acct_ai_requests SET status = 'DONE', answer_text = ?, finished_at = NOW() WHERE legal_business_id = ? AND request_ref = ? AND status = 'WORKING' AND attempts = ?`,
+      [answer.slice(0, 8000), businessId, ref, attempt]);
+  });
 }
 
 export async function failChatRequest(db: Pool, businessId: number, ref: string, attempt: number, error: unknown): Promise<void> {

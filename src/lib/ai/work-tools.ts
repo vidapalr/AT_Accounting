@@ -10,6 +10,7 @@ import { isMissingColumn } from "@/lib/db-errors";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 
 import { actionFingerprint, checkDraft, DRAFT_WORDS } from "./draft-kinds";
+import { addToPlan, planOf, tickOff } from "./action-plan";
 import { LETTER_TYPES } from "@/lib/staff-letters";
 import { customerBalances } from "@/lib/customer-balance";
 import { duesReminderText, waLink } from "./dues";
@@ -56,6 +57,20 @@ export const WORK_TOOL_DEFS = [
     input_schema: { type: "object", properties: { limit: { type: "number" } }, required: [] },
   },
   {
+    // Review D27-04 (21 Dec 2026): the list of separate actions, written down before any draft (action-plan.ts).
+    name: "plan_actions",
+    description: [
+      "Call this FIRST, before any save_draft: list every separate action this message asks for (one item per draft to save), e.g. stock received AND money spent are two items.",
+      "Items already on the list are kept; you may add missing ones but never remove any. Each item is finished only by a saved draft.",
+      "If the message asks for no work (only a question), do not call this.",
+    ].join(" "),
+    input_schema: {
+      type: "object",
+      properties: { actions: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, summary: { type: "string" } }, required: ["kind", "summary"] } } },
+      required: ["actions"],
+    },
+  },
+  {
     name: "save_draft",
     description: [
       "Save a piece of work as a DRAFT for a person to approve. It changes nothing by itself. Look up every id first; never invent one.",
@@ -72,7 +87,7 @@ export const WORK_TOOL_DEFS = [
     ].join("\n"),
     input_schema: {
       type: "object",
-      properties: { kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, details: { type: "object" } },
+      properties: { kind: { type: "string", enum: Object.keys(DRAFT_WORDS) }, details: { type: "object" }, action: { type: "integer", description: "the number of the item on plan_actions' list that this draft does" } },
       required: ["kind", "details"],
     },
   },
@@ -147,6 +162,15 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       const owing = await customersWhoOwe(db, b, limit);
       return owing.map((c) => ({ ...c, message: duesReminderText(c.name, c.owes, ctx.shop), sendLink: c.phone ? waLink(c.phone, duesReminderText(c.name, c.owes, ctx.shop)) : null }));
     }
+    case "plan_actions": {
+      const ref = ctx.messageId ? `wa:${ctx.messageId}` : ctx.requestId ? `chat:${ctx.requestId}` : null;
+      if (!ref) return { listed: false, note: "No list is kept for this request; save the drafts directly." };
+      const raw = Array.isArray(input.actions) ? (input.actions as Array<Record<string, unknown>>) : [];
+      const actions = raw.map((a) => ({ kind: String(a.kind ?? ""), summary: String(a.summary ?? "").trim() })).filter((a) => Object.hasOwn(DRAFT_WORDS, a.kind) && a.summary.length > 0).slice(0, 20);
+      const plan = await addToPlan(db, b, ref, actions);
+      if (plan === "unavailable") return { listed: false, note: "No list is kept yet; save the drafts directly." };
+      return { listed: true, list: plan.map((i) => ({ action: i.seq, kind: i.kind, summary: i.summary, done: i.draftId !== null })) };
+    }
     case "save_draft": {
       const kind = String(input.kind ?? "");
       const checked = checkDraft(kind, (input.details ?? {}) as Record<string, unknown>, ctx.today);
@@ -172,17 +196,46 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       // Review D26-02 (21 Dec 2026): the key is made from the action's facts (actionFingerprint), not the assistant's
       // wording, so one request asking the same thing twice in other words still gives one draft.
       const key = ref ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, actionFingerprint(kind, checked.payload)])).digest("hex") : null;
-      const already = async (): Promise<number | null> => {
-        const [rows] = key
-          ? await db.execute<Row[]>(`SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND draft_key = ? LIMIT 1`, [b, key])
-          : await db.execute<Row[]>(
-            `SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND kind = ? AND payload_json = ? AND source = ? AND status = 'WAITING'
-                AND created_by <=> ? AND from_phone <=> ? AND created_at >= NOW() - INTERVAL 10 MINUTE ORDER BY id DESC LIMIT 1`,
-            [b, kind, payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null]);
+      /*
+       * Change (21 Dec 2026, review D27-01): a draft saved by the earlier version (migration 144's key, made from the
+       * whole draft) is found too, by that key and by the action's facts among the drafts of the same request; before,
+       * a retry after the upgrade saved a second draft. Nothing is deleted, and separate requests still make their own.
+       */
+      const legacyKey = ref ? createHash("sha256").update(JSON.stringify([b, ctx.source, sender, kind, payloadJson])).digest("hex") : null;
+      const byKey = async (k: string) => {
+        const [rows] = await db.execute<Row[]>(`SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND draft_key = ? LIMIT 1`, [b, k]);
         return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
       };
+      const already = async (): Promise<number | null> => {
+        if (key && legacyKey) {
+          const found = (await byKey(key)) ?? (await byKey(legacyKey));
+          if (found !== null) return found;
+          const [mine] = await db.execute<Row[]>(
+            `SELECT id, payload_json FROM acct_ai_drafts WHERE legal_business_id = ? AND source_ref = ? AND kind = ? ORDER BY id`, [b, (ref as string).slice(0, 140), kind]);
+          const fp = actionFingerprint(kind, checked.payload);
+          const hit = Array.isArray(mine) ? mine.find((d) => { try { return actionFingerprint(kind, JSON.parse(String(d.payload_json))) === fp; } catch { return false; } }) : undefined;
+          return hit ? Number(hit.id) : null;
+        }
+        const [rows] = await db.execute<Row[]>(
+          `SELECT id FROM acct_ai_drafts WHERE legal_business_id = ? AND kind = ? AND payload_json = ? AND source = ? AND status = 'WAITING'
+              AND created_by <=> ? AND from_phone <=> ? AND created_at >= NOW() - INTERVAL 10 MINUTE ORDER BY id DESC LIMIT 1`,
+          [b, kind, payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null]);
+        return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
+      };
+      const wanted = Number.isInteger(input.action) ? Number(input.action) : null;
       const same = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
-      if (same !== null) return { saved: true, draftId: same, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+      if (same !== null) {
+        if (ref) await tickOff(db, b, ref, kind, same, wanted);
+        return { saved: true, draftId: same, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+      }
+      // Review D27-04: with a list (migration 147), a new draft must do an action on it that is still to do.
+      if (ref) {
+        const plan = await planOf(db, b, ref);
+        if (plan !== "unavailable") {
+          if (plan.length === 0) return { saved: false, problem: "First call plan_actions with every separate action this message asks for, then save each one." };
+          if (!plan.some((i) => i.draftId === null && i.kind === kind)) return { saved: false, problem: `There is no ${kind} action still to do on this message's list. Add it with plan_actions if the message asks for it.` };
+        }
+      }
       const base = [b, kind, checked.summary.slice(0, 400), payloadJson, ctx.source, ctx.userId, ctx.fromPhone ?? null];
       const attempts: Array<[string, unknown[]]> = [
         [`INSERT INTO acct_ai_drafts (legal_business_id, kind, summary, payload_json, source, created_by, from_phone, draft_key, source_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [...base, key, ref?.slice(0, 140) ?? null]],
@@ -199,12 +252,15 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
           if ((e as { code?: string }).code === "ER_DUP_ENTRY") {
             // The same request's draft was saved at the same moment by another attempt: that one stands.
             const first = await already();
+            if (ref && first !== null) await tickOff(db, b, ref, kind, first, wanted);
             return { saved: true, draftId: first, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
           }
           throw e;
         }
       }
-      return { saved: true, draftId: Number((res as { insertId: number }).insertId), summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
+      const newId = Number((res as { insertId: number }).insertId);
+      if (ref) await tickOff(db, b, ref, kind, newId, wanted);
+      return { saved: true, draftId: newId, summary: checked.summary, next: "It waits on 'Assistant drafts to approve'. Nothing changed yet." };
     }
     default:
       return { error: `Unknown tool ${name}` };

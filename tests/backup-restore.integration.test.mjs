@@ -6,6 +6,9 @@
 // original row for row and rupee for rupee, every table with a company column holds only this company, and the safety
 // triggers are back. On 568c55b / b7e8178 the import had no session, authenticator or recovery-code tables and no
 // WhatsApp history, so the sign-in step failed.
+// Change (21 Dec 2026, review D27, backup test coverage): every field of every row of every company table is compared
+// (before: row counts and a few totals), and signing in runs the app's real code in a separate process against the
+// restored database (tests/support/restore-signin.mjs: password, session, authenticator set-up, sign-in code).
 
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -78,6 +81,27 @@ after(async () => {
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
 });
 
+const plain = (v) => (v instanceof Date ? v.toISOString() : Buffer.isBuffer(v) ? v.toString("hex") : typeof v === "bigint" ? String(v) : v);
+const rowsOf = async (db, sql, params) => (await db.query(sql, params))[0].map((r) => JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, plain(v)]))));
+
+test("D27 backup coverage: every field of every row of every company table is the same after the restore", { skip: !enabled }, async () => {
+  const [tables] = await restored.query(
+    "SELECT TABLE_NAME AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'legal_business_id' ORDER BY TABLE_NAME", [RESTORE]);
+  let compared = 0;
+  for (const { t } of tables) {
+    const sql = `SELECT * FROM \`${t}\` WHERE legal_business_id = ? ORDER BY 1`;
+    assert.deepEqual(await rowsOf(restored, sql, [A]), await rowsOf(pool, sql, [A]), `${t}: every field the same`);
+    compared++;
+  }
+  assert.ok(compared > 50);
+  // People of this company: every field but the password (replaced on purpose by the backup).
+  const people = "SELECT u.* FROM acct_app_users u JOIN acct_user_access a ON a.user_id = u.id WHERE a.legal_business_id = ? ORDER BY u.id";
+  const strip = (rows) => rows.map((r) => { const o = JSON.parse(r); delete o.password_hash; return JSON.stringify(o); });
+  assert.deepEqual(strip(await rowsOf(restored, people, [A])), strip(await rowsOf(pool, people, [A])));
+  const hist = "SELECT h.* FROM acct_whatsapp_inbox_history h JOIN acct_whatsapp_inbox i ON i.id = h.inbox_id WHERE i.legal_business_id = ? ORDER BY h.id";
+  assert.deepEqual(await rowsOf(restored, hist, [A]), await rowsOf(pool, hist, [A]), "WhatsApp history, field by field");
+});
+
 test("D26-01 regression: after restoring into an empty database the owner resets the password, signs in and sets up the authenticator", { skip: !enabled }, async () => {
   for (const t of ["acct_sessions", "acct_user_totp", "acct_user_backup_codes", "acct_whatsapp_inbox_history"]) {
     const [[x]] = await restored.query("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [RESTORE, t]);
@@ -95,13 +119,16 @@ test("D26-01 regression: after restoring into an empty database the owner resets
     const done = await resetPassword(conn, EMAIL, "New-pass-12345");
     assert.equal(done.userId, A);
   } finally { conn.release(); }
-  const [[after]] = await restored.query("SELECT id, password_hash, status FROM acct_app_users WHERE email = ?", [EMAIL]);
-  assert.equal(await bcrypt.compare("New-pass-12345", String(after.password_hash)), true, "the new password signs in");
-  // What signing in saves (auth.ts createSession), and setting the authenticator up again.
-  await restored.query("INSERT INTO acct_sessions (user_id, token_hash, expires_at) VALUES (?, ?, NOW() + INTERVAL 1 DAY)", [A, "restored-session"]);
-  await restored.query("INSERT INTO acct_user_totp (user_id, secret) VALUES (?, ?)", [A, "NEWSECRET"]);
+  // Signing in through the app's real code, against the restored database, in its own process.
+  const run = spawnSync(process.execPath, ["--import", "tsx", "--import", "./tests/support/next-headers-register.mjs", "tests/support/restore-signin.mjs", EMAIL, "New-pass-12345"], {
+    encoding: "utf8", env: { ...process.env, DB_DATABASE: RESTORE, DEFAULT_BUSINESS_ID: String(A), NODE_PATH: "tests/stubs" } });
+  assert.equal(run.status, 0, run.stderr);
+  const got = JSON.parse(run.stdout.trim().split("\n").at(-1));
+  assert.deepEqual(got, { wrongPasswordRefused: true, signedIn: true, sessionCompany: A, authenticatorSetUp: true, codeAccepted: true });
   const [[s]] = await restored.query("SELECT COUNT(*) AS n FROM acct_sessions WHERE user_id = ?", [A]);
-  assert.equal(Number(s.n), 1);
+  assert.equal(Number(s.n), 1, "the session the sign-in saved");
+  const [[t]] = await restored.query("SELECT COUNT(*) AS n FROM acct_user_totp WHERE user_id = ? AND enabled_at IS NOT NULL", [A]);
+  assert.equal(Number(t.n), 1, "the authenticator set up again");
 });
 
 test("D26-01: the restored company matches the original row for row; no other company is in it; the triggers are back", { skip: !enabled }, async () => {
@@ -111,8 +138,8 @@ test("D26-01: the restored company matches the original row for row; no other co
   for (const { t } of tables) {
     const [[orig]] = await pool.query(`SELECT COUNT(*) AS n FROM \`${t}\` WHERE legal_business_id = ?`, [A]);
     const [[copy]] = await restored.query(`SELECT COUNT(*) AS n, COALESCE(SUM(legal_business_id <> ?), 0) AS others FROM \`${t}\``, [A]);
-    // The password reset in the test above added its own audit line in the restored copy: exactly one more there.
-    assert.equal(Number(copy.n), Number(orig.n) + (t === "acct_audit_events" ? 1 : 0), `${t}: same number of rows`);
+    // The password reset and the sign-in in the test above wrote their own audit lines in the restored copy.
+    if (t !== "acct_audit_events") assert.equal(Number(copy.n), Number(orig.n), `${t}: same number of rows`);
     assert.equal(Number(copy.others), 0, `${t}: no other company's rows`);
   }
   const sums = async (q, db) => (await db.query(q, [A]))[0][0];
@@ -131,4 +158,20 @@ test("D26-01: the restored company matches the original row for row; no other co
   const [[trig]] = await restored.query("SELECT COUNT(*) AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?", [RESTORE]);
   const [[origTrig]] = await pool.query("SELECT COUNT(*) AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE LIKE 'acct\\_%'");
   assert.equal(Number(trig.n), Number(origTrig.n), "the safety triggers are back");
+});
+
+// Added 21 Dec 2026 (review D27-03): on a one-company server (the restored copy holds company A only) the owner links
+// the WhatsApp number once; messages held because it was not linked are given to the company, with history and audit.
+test("D27-03: on a one-company server the owner links the number; held messages to it are given to the company", { skip: !enabled }, async () => {
+  const { linkServerNumber, numberLink } = await import("../src/lib/whatsapp-inbox.ts");
+  await restored.query("INSERT INTO acct_whatsapp_inbox (provider_message_id, legal_business_id, phone_number_id, from_phone, status, hold_reason, attempts, claimed_at) VALUES ('wamid.held-1', NULL, 'pn-server', '91', 'HELD', 'UNLINKED', 1, NOW())");
+  const before = await numberLink(restored, A, "pn-server", 1);
+  assert.deepEqual([before.linked, before.canLink, before.held], [null, true, 1]);
+  const r = await linkServerNumber(restored, A, "pn-server", A);
+  assert.deepEqual(r, { released: 1 });
+  const [[m]] = await restored.query("SELECT legal_business_id, status FROM acct_whatsapp_inbox WHERE provider_message_id = 'wamid.held-1'");
+  assert.deepEqual([Number(m.legal_business_id), m.status], [A, "FAILED"]);
+  const [[a]] = await restored.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'WHATSAPP_NUMBER_LINKED'", [A]);
+  assert.equal(Number(a.n), 1);
+  assert.equal((await numberLink(restored, A, "pn-server", 1)).linked, "pn-server");
 });
