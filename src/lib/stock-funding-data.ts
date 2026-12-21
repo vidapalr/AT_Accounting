@@ -44,11 +44,17 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
     const q = milli(m.q);
     const cost = parsePaise(String(m.cost ?? "0"));
     const type = String(m.movement_type);
-    if (type === "PURCHASE_RECEIPT" && m.purchase_no) {
-      const key = `${String(m.purchase_no)}|${Number(m.variant_id)}`;
-      const lot = lots.get(key);
-      if (lot) { lot.qtyMilli += q; lot.costPaise += q < 0n ? -cost : cost; }
-      else lots.set(key, { billRef: String(m.purchase_no), date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: q, costPaise: q < 0n ? -cost : cost });
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D25-F04): each receipt movement is its own lot at its own date and order. Before: the
+     * receipts of one bill and item were added into the first one, so a later correction counted from the first
+     * receipt's time. A correction lowering a bill's quantity is now a move off that bill (kind CORRECTED).
+     */
+    if (type === "PURCHASE_RECEIPT" && m.purchase_no && q > 0n) {
+      lots.set(`m${String(m.id)}`, { billRef: String(m.purchase_no), date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: q, costPaise: cost });
+    } else if (type === "PURCHASE_RECEIPT" && m.purchase_no && q < 0n) {
+      outs.push({ date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: -q, kind: "CORRECTED", to: null, toId: null,
+        ref: String(m.purchase_no), billRef: String(m.purchase_no) });
     } else if (q > 0n) {
       lots.set(`m${String(m.id)}`, { billRef: `other-${String(m.id)}`, date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: q, costPaise: cost });
     } else if (q < 0n) {
@@ -58,7 +64,7 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
         ref: String(m.transfer_no ?? m.source_type ?? "") });
     }
   }
-  return { ins: [...lots.values()].filter((l) => l.qtyMilli > 0n), outs };
+  return { ins: [...lots.values()], outs };
 }
 
 /**

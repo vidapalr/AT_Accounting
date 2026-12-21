@@ -2,7 +2,7 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { parsePaise } from "@/lib/returns-math";
 import type { StatementEvent } from "@/lib/supplier-statement";
-import { billTrails, type BillTrail } from "./stock-trail.ts";
+import { traceBills, type BillTrail, type Unmatched } from "./stock-trail.ts";
 import { placeMoves } from "./stock-funding-data.ts";
 import { todayInIndia } from "@/lib/format";
 
@@ -185,7 +185,7 @@ export async function loadSupplierBalances(db: Queryable, businessId: number): P
  * received (rules in stock-trail.ts). Reads, for each receiving place, every piece in and out, so pieces from other
  * bills and suppliers take their proper turn. An unreadable quantity or cost stops the page (never taken as zero).
  */
-export async function loadBillTrails(db: Queryable, businessId: number, supplierId: number): Promise<{ place: string; trails: BillTrail[] }[]> {
+export async function loadBillTrails(db: Queryable, businessId: number, supplierId: number): Promise<{ place: string; trails: BillTrail[]; unmatched: (Unmatched & { item: string })[] }[]> {
   const [bills] = await db.query<Row[]>(
     `SELECT h.id, h.purchase_no, h.receiving_location_id, l.location_name
        FROM acct_purchase_headers h LEFT JOIN acct_inventory_locations l ON l.id = h.receiving_location_id AND l.legal_business_id = h.legal_business_id
@@ -197,12 +197,23 @@ export async function loadBillTrails(db: Queryable, businessId: number, supplier
     const e = byPlace.get(loc) ?? { name: String(b.location_name ?? `Place ${loc}`), refs: new Set<string>() };
     e.refs.add(String(b.purchase_no)); byPlace.set(loc, e);
   }
-  const out: { place: string; trails: BillTrail[] }[] = [];
+  const out: { place: string; trails: BillTrail[]; unmatched: (Unmatched & { item: string })[] }[] = [];
   const today = todayInIndia();
   for (const [loc, { name, refs }] of byPlace) {
     // Shared reading with "Investment in each branch" (stock-funding-data.ts), so both follow the same pieces.
     const { ins, outs } = await placeMoves(db, businessId, loc, today);
-    out.push({ place: name, trails: billTrails(ins, outs, refs) });
+    // Review D25-F04 (21 Dec 2026): pieces that left before any receipt covered them are named, not hidden.
+    const { trails, unmatched } = traceBills(ins, outs, refs);
+    const names = new Map<number, string>();
+    if (unmatched.length > 0) {
+      const ids = [...new Set(unmatched.map((u) => u.variantId))];
+      const [rows] = await db.query<Row[]>(
+        `SELECT v.id, CONCAT_WS(' ', p.product_name, v.size_label, v.color_name) AS item, v.sku
+           FROM acct_product_variants v JOIN acct_products p ON p.id = v.product_id AND p.legal_business_id = v.legal_business_id
+          WHERE v.legal_business_id = ? AND v.id IN (${ids.map(() => "?").join(",")})`, [businessId, ...ids]);
+      for (const r of rows) names.set(Number(r.id), `${String(r.item)} (${String(r.sku ?? "")})`);
+    }
+    out.push({ place: name, trails, unmatched: unmatched.map((u) => ({ ...u, item: names.get(u.variantId) ?? `Item ${u.variantId}` })) });
   }
   return out;
 }

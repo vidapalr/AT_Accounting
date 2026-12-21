@@ -1,0 +1,62 @@
+"use server";
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (21 Dec 2026, review D25-F02): the owner's buttons on "Incoming WhatsApp messages".
+ *  - Try again: takes the next attempt of a failed or stuck message (this company's only) and runs the same steps as
+ *    the webhook; the steps each do their work once, so a draft or report already saved is not made again.
+ *  - Close: the owner dealt with it by hand; a note is required, and it is kept with who and when.
+ * Owner only, checked here on the server.
+ */
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+
+import { db } from "@/lib/db";
+import { requireGroupOwner } from "@/lib/auth";
+import { closeByPerson, failMessage, finishMessage, retryByPerson } from "@/lib/whatsapp-inbox";
+import { handleWhatsAppMessage, type IncomingMessage } from "@/lib/whatsapp-message";
+
+const BACK = "/accounting/whatsapp-inbox";
+
+async function audit(businessId: number, userId: number, action: string, details: Record<string, unknown>) {
+  await db.execute(
+    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, ?, 'WHATSAPP_MESSAGE', 0, ?)`,
+    [businessId, userId, action, JSON.stringify(details)]);
+}
+
+export async function tryMessageAgainAction(form: FormData) {
+  const user = await requireGroupOwner();
+  const providerId = String(form.get("id") ?? "").slice(0, 128);
+  if (!providerId) redirect(`${BACK}?result=gone`);
+  const taken = await retryByPerson(db, user.legal_business_id, providerId, user.id);
+  if (!taken) redirect(`${BACK}?result=gone`);
+  const message = taken.payload as (IncomingMessage & { from?: string }) | null;
+  let result = "done";
+  if (!message?.from) {
+    await failMessage(db, providerId, taken.attempt, new Error("The message itself was not kept (it arrived before database file 144)."));
+    result = "no-copy";
+  } else {
+    try {
+      await handleWhatsAppMessage(user.legal_business_id, { ...message, from: message.from }, taken.contactName, taken.attempt);
+      await finishMessage(db, providerId, taken.attempt);
+    } catch (error) {
+      console.error("WhatsApp message failed again:", error);
+      await failMessage(db, providerId, taken.attempt, error);
+      result = "failed";
+    }
+  }
+  await audit(user.legal_business_id, user.id, "WHATSAPP_MESSAGE_RETRIED", { providerId, attempt: taken.attempt, result });
+  revalidatePath(BACK);
+  redirect(`${BACK}?result=${result}`);
+}
+
+export async function closeMessageAction(form: FormData) {
+  const user = await requireGroupOwner();
+  const providerId = String(form.get("id") ?? "").slice(0, 128);
+  const note = String(form.get("note") ?? "").trim().slice(0, 300);
+  if (note.length < 3) redirect(`${BACK}?result=note`);
+  const closed = await closeByPerson(db, user.legal_business_id, providerId, user.id, `Closed by hand: ${note}`);
+  if (!closed) redirect(`${BACK}?result=gone`);
+  await audit(user.legal_business_id, user.id, "WHATSAPP_MESSAGE_CLOSED", { providerId, note });
+  revalidatePath(BACK);
+  redirect(`${BACK}?result=closed`);
+}

@@ -22,8 +22,6 @@ const BATCH = 500;
 const THROUGH_PARENT: Record<string, string> = {
   acct_legal_businesses: "id = ?",
   acct_app_users: "id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
-  acct_user_totp: "user_id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
-  acct_user_backup_codes: "user_id IN (SELECT user_id FROM acct_user_access WHERE legal_business_id = ?)",
   acct_asset_depreciation: "asset_id IN (SELECT id FROM acct_fixed_assets WHERE legal_business_id = ?)",
   acct_staff_advance_recoveries: "advance_id IN (SELECT id FROM acct_staff_advances WHERE legal_business_id = ?)",
   acct_purchase_order_lines: "order_id IN (SELECT id FROM acct_purchase_orders WHERE legal_business_id = ?)",
@@ -32,8 +30,36 @@ const THROUGH_PARENT: Record<string, string> = {
   acct_online_order_lines: "order_id IN (SELECT id FROM acct_online_orders WHERE legal_business_id = ?)",
   acct_scenario_assumptions: "scenario_id IN (SELECT id FROM acct_financial_scenarios WHERE legal_business_id = ?)",
 };
-/** Never in a company copy: temporary sign-in, verification and delivery-log rows. */
-const NOT_IN_COMPANY_COPY = new Set(["acct_sessions", "acct_login_attempts", "acct_login_challenges", "acct_shop_sessions", "acct_shop_password_resets", "acct_shop_email_verifications", "acct_wa_delivery", "acct_wa_status_log"]);
+/**
+ * Never in a company copy: temporary sign-in, verification and delivery-log rows, and (review D25-F01, 21 Dec 2026)
+ * every person's authenticator secret and recovery codes. A person may belong to more than one company, so these
+ * belong to the person, not to the company.
+ */
+const NOT_IN_COMPANY_COPY = new Set(["acct_sessions", "acct_login_attempts", "acct_login_challenges", "acct_shop_sessions", "acct_shop_password_resets", "acct_shop_email_verifications", "acct_wa_delivery", "acct_wa_status_log",
+  "acct_user_totp", "acct_user_backup_codes"]);
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D25-F01, P0): sign-in secrets are never written into a backup.
+ * Before: the company copy held each of its people's password hash, authenticator secret and recovery-code hashes,
+ * and the shop customers' password hashes, so a downloaded file carried sign-in secrets of people who may also work
+ * for other companies. Now: the authenticator and recovery-code tables are left out (above), and the columns below
+ * are written as a fixed value that no password can match (or empty): after a restore each person is given a new
+ * password (scripts/reset-password.mjs for the owner; Users > Reset password for the others) and sets up the
+ * authenticator again; shop customers use "Forgot password". The encrypted tax-portal passwords are left empty too:
+ * they are entered again after a restore.
+ */
+export const NO_PASSWORD = "!restored: set a new password";
+const SECRET_COLUMNS: Record<string, Record<string, string | null>> = {
+  acct_app_users: { password_hash: NO_PASSWORD },
+  acct_shop_customers: { password_hash: NO_PASSWORD },
+  acct_statutory_logins: { password_cipher: null },
+};
+/** The value written into the backup for this column: the secret replaced, or the stored value. */
+export function backupValue(table: string, column: string, stored: unknown): unknown {
+  const blank = SECRET_COLUMNS[table];
+  return blank && column in blank ? blank[column] : stored;
+}
 
 /** Which rows of a table belong in a company copy: a WHERE clause with one "?", or null when the table is left out. */
 export function companyFilter(table: string, hasCompanyColumn: boolean): string | null {
@@ -91,6 +117,7 @@ export async function* dumpSql(
 
     yield `-- Accounting backup of company ${company} only\n-- Taken ${new Date().toISOString()}\n-- Tables: ${tables.length - leftOut.length}\n`;
     yield `-- Left out (not this company's own data): ${leftOut.join(", ") || "none"}\n`;
+    yield `-- Sign-in secrets are not in this file: after a restore, set the owner's password with scripts/reset-password.mjs, then give everyone else a new password (Users > Reset password); each person sets up the authenticator again. Tax-portal passwords are entered again.\n`;
     yield `-- To restore: into an EMPTY database (phpMyAdmin > new database > Import). It holds only this company's rows, so do not import it over a database that holds other companies.\n\n`;
     yield `SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET UNIQUE_CHECKS = 0;\nSET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';\n\n`;
 
@@ -110,7 +137,7 @@ export async function* dumpSql(
         if (rows.length === 0) break;
         const cols = fields.map((f) => escapeId(f.name)).join(", ");
         const values = rows
-          .map((r) => `(${fields.map((f) => escape(r[f.name] as never)).join(", ")})`)
+          .map((r) => `(${fields.map((f) => escape(backupValue(table, f.name, r[f.name]) as never)).join(", ")})`)
           .join(",\n");
         yield `INSERT INTO ${escapeId(table)} (${cols}) VALUES\n${values};\n`;
         rowTotal += rows.length;

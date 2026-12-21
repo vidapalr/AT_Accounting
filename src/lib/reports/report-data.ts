@@ -1,4 +1,4 @@
-import type { Pool, RowDataPacket } from "mysql2/promise";
+import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import {
   balanceSheet,
@@ -74,7 +74,8 @@ export type BalanceReport = {
   sheet: BalanceSheet;
 };
 
-export async function getBalanceReport(db: Pool, businessId: number, to: string): Promise<BalanceReport> {
+// Change (21 Dec 2026, review D25-F06): also takes a connection, so the GST payment reads it inside its locked save.
+export async function getBalanceReport(db: Pool | PoolConnection, businessId: number, to: string): Promise<BalanceReport> {
   const std = await loadStandardCoder(db, businessId);
   const [rows] = await db.execute<Row[]>(
     `SELECT a.account_code, a.account_name, a.account_subtype,

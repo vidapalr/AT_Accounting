@@ -120,3 +120,32 @@ test("1.74 part 2: stock a branch got from the warehouse, traced to its bill and
   assert.deepEqual({ group: f.group, investor: f.investor, owed: f.owed }, { group: 771428n, investor: 257142n, owed: 171430n });
   assert.equal((await loadStockFunding(pool, C + 1, "2026-12-19")).size, 0, "another company sees nothing");
 });
+
+// Added 21 Dec 2026 (review D25-F04): read from the real stock movements, a later receipt of the same bill is its own
+// lot at its own time. Failed on 568c55b (it was added into the first receipt, so the earlier dispatch took it).
+test("D25-F04 regression: bill C +1, 2 sent, +1 later on the same bill: the later piece stays, the extra one is flagged", { skip: !enabled }, async () => {
+  const { placeMoves } = await import("../src/lib/stock-funding-data.ts");
+  const { traceBills } = await import("../src/lib/stock-trail.ts");
+  const W2 = C + 3;
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_inventory_locations (id, legal_business_id, division_id, branch_id, location_code, location_name, location_type, created_by)
+                    VALUES (?, ?, 1, NULL, 'W2', 'Second warehouse', 'CENTRAL_WAREHOUSE', 1)`, [W2, C]);
+  await pool.query(`INSERT INTO acct_purchase_headers (id, legal_business_id, division_id, supplier_id, receiving_location_id, purchase_no, invoice_date, status, created_by)
+                    VALUES (?, ?, 1, 1, ?, 'BILL-C', '2026-12-15', 'POSTED', 1)`, [C + 2, C, W2]);
+  await pool.query(`INSERT INTO acct_stock_transfers (id, legal_business_id, division_id, transfer_no, from_location_id, to_location_id, transfer_date, status, created_by)
+                    VALUES (?, ?, 1, 'TRF-4', ?, ?, '2026-12-15', 'RECEIVED', 1)`, [C + 3, C, W2, C + 1]);
+  let n = 100;
+  const mv = (type, qty, cost, src) => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
+     VALUES (?, 1, ?, 3, '2026-12-15', ?, ?, ?, ?, ?, 1, ?, 1)`, [C, W2, type, type.startsWith("PURCHASE") ? "PURCHASE" : "STOCK_TRANSFER", src, ++n, qty, cost]);
+  await mv("PURCHASE_RECEIPT", 1, "100.00", C + 2);   // morning: +1
+  await mv("TRANSFER_OUT", -2, "200.00", C + 3);      // 2 sent
+  await mv("PURCHASE_RECEIPT", 1, "100.00", C + 2);   // later: +1 on the same bill (a correction)
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const { ins, outs } = await placeMoves(pool, C, W2, "2026-12-19");
+  assert.equal(ins.filter((i) => i.billRef === "BILL-C").length, 2, "two receipts, two lots");
+  const { trails: [t], unmatched } = traceBills(ins, outs, new Set(["BILL-C"]));
+  assert.equal(t.leftQtyMilli, 1000n, "the later receipt's piece is still at the warehouse");
+  assert.equal(t.steps[0].qtyMilli, 1000n, "only the morning piece went with TRF-4");
+  assert.equal(unmatched.length, 1, "the second piece sent had nothing to cover it: flagged");
+  assert.equal(unmatched[0].ref, "TRF-4");
+});

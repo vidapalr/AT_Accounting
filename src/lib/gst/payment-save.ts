@@ -90,7 +90,19 @@ async function save(user: { id: number; legal_business_id: number }, formData: F
      * Before: they were worked out before the save started, so a change saved in between could leave the amount out
      * of date. Now: read at the moment of saving, while other GST payments wait.
      */
-    const p = await gstPeriod(businessId, range.from, range.to);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (21 Dec 2026, review D25-F06): the GST settings and the whole period are read on this locked connection,
+     * inside this save. Before: the settings were read before the lock, and the period through the shared pool, so a
+     * settings change or an amendment saved at the same moment could be half seen. Now: the settings are read again
+     * here; if the scheme, state or rate changed since the form was checked, nothing is saved.
+     */
+    const cfgNow = await loadGstConfig(conn, businessId);
+    if (cfgNow.scheme !== cfg.scheme || cfgNow.stateCode !== cfg.stateCode || cfgNow.compositionRate !== cfg.compositionRate) {
+      await conn.rollback();
+      fail("The GST settings were changed while this was being saved. Nothing was saved. Open the page again and check the figures.");
+    }
+    const p = await gstPeriod(businessId, range.from, range.to, conn);
     if (p.alreadyPaid) { await conn.rollback(); fail("GST for this period is already recorded. Remove that payment first to record it again."); }
     const f = paymentFigures(p);
     const comp = cfg.scheme === "COMPOSITION" ? p.composition.tax.cgst + p.composition.tax.sgst : 0n;

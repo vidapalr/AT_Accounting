@@ -32,10 +32,14 @@ export async function askAssistantAction(prev: ChatState, form: FormData): Promi
    * the buying cost.
    */
   const canPrepare = canAccess(user, "ai_work", "EDIT");
+  // Review D25-F05 (21 Dec 2026): the screen's reference for this one request, so it never makes a draft twice.
+  const ref = String(form.get("requestId") ?? "");
+  const requestId = /^[A-Za-z0-9-]{8,64}$/.test(ref) ? ref : null;
   const seeCosts = canAccess(user, "purchases");
   const answer = await askAssistant(db, {
     businessId: user.legal_business_id, shop: brand.groupName, today: todayInIndia(), history: prev.turns, question, image,
-    work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT", seeCosts } : null,
+    work: canPrepare ? { userId: user.id, source: image ? "PHOTO" : "CHAT", seeCosts, requestId } : null,
+    canSee: (feature) => (feature === "ai_work" ? canPrepare : canAccess(user, feature)), // review D25-F03: as on the screens
   });
   const said = image ? `${question || "Read this photo"} [photo]` : question;
   return { turns: [...prev.turns, { role: "user" as const, text: said }, { role: "assistant" as const, text: answer }].slice(-20) };

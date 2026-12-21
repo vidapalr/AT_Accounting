@@ -9,9 +9,15 @@
  * another branch is shown on that branch's own trail, not here.
  */
 export type TrailIn = { billRef: string; date: string; seq: number; variantId: number; qtyMilli: bigint; costPaise: bigint };
-export type TrailOut = { date: string; seq: number; variantId: number; qtyMilli: bigint; kind: "SENT" | "SOLD" | "RETURNED" | "ADJUSTED"; to: string | null; ref: string };
+export type TrailOut = {
+  date: string; seq: number; variantId: number; qtyMilli: bigint; kind: "SENT" | "SOLD" | "RETURNED" | "ADJUSTED" | "CORRECTED"; to: string | null; ref: string;
+  /** Review D25-F04: a correction that lowers a bill's received quantity comes off that bill's own pieces only. */
+  billRef?: string;
+};
 export type TrailStep = { kind: TrailOut["kind"]; to: string | null; ref: string; date: string; qtyMilli: bigint; costPaise: bigint };
 export type BillTrail = { billRef: string; receivedQtyMilli: bigint; receivedCostPaise: bigint; steps: TrailStep[]; leftQtyMilli: bigint; leftCostPaise: bigint };
+/** Pieces that left before any recorded receipt could cover them: shown as a warning, never put on a bill. */
+export type Unmatched = { kind: TrailOut["kind"]; to: string | null; ref: string; date: string; variantId: number; qtyMilli: bigint };
 
 /** Cost of `part` of a receipt line, in paise, rounded so the parts of one line add up exactly (the last part takes the rest). */
 const share = (cost: bigint, part: bigint, whole: bigint) => (whole === 0n ? 0n : (cost * part) / whole);
@@ -22,6 +28,20 @@ const share = (cost: bigint, part: bigint, whole: bigint) => (whole === 0n ? 0n 
  * keep the order right).
  */
 export function billTrails(ins: TrailIn[], outs: TrailOut[], bills: ReadonlySet<string>): BillTrail[] {
+  return traceBills(ins, outs, bills).trails;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (21 Dec 2026, review D25-F04): every receipt and every move is taken in the order it happened, and what cannot
+ * be matched is returned, not hidden. Before: receipts of the same bill and item were added together at the time of
+ * the first one (stock-funding-data.ts), so a later correction (+1) was counted as if it had arrived in the morning and
+ * an earlier dispatch took it; a dispatch larger than the stock then on hand was quietly cut short. Now: each receipt
+ * is its own lot at its own time; a correction lowering a bill's quantity comes off that bill's own pieces (newest
+ * first); pieces leaving with no earlier receipt to cover them are listed in `unmatched` (for one of these bills'
+ * items), so the statement can flag them. Bills are put together only in the result.
+ */
+export function traceBills(ins: TrailIn[], outs: TrailOut[], bills: ReadonlySet<string>): { trails: BillTrail[]; unmatched: Unmatched[] } {
   type Lot = TrailIn & { left: bigint; costLeft: bigint };
   const lots = new Map<number, Lot[]>();
   for (const i of [...ins].sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq)) {
@@ -36,9 +56,14 @@ export function billTrails(ins: TrailIn[], outs: TrailOut[], bills: ReadonlySet<
     return t;
   };
   for (const i of ins) if (bills.has(i.billRef)) { const t = trail(i.billRef); t.receivedQtyMilli += i.qtyMilli; t.receivedCostPaise += i.costPaise; }
+  const unmatched: Unmatched[] = [];
+  const billItems = new Set(ins.filter((i) => bills.has(i.billRef)).map((i) => i.variantId));
   for (const o of [...outs].sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq)) {
     let need = o.qtyMilli;
-    for (const lot of lots.get(o.variantId) ?? []) {
+    const own = lots.get(o.variantId) ?? [];
+    // A correction comes off its own bill, newest pieces first; anything else takes the oldest pieces first.
+    const order = o.billRef !== undefined ? own.filter((l) => l.billRef === o.billRef).reverse() : own;
+    for (const lot of order) {
       if (need <= 0n) break;
       /*
        * Author: Ravi Shanker Vidapalapati
@@ -56,7 +81,8 @@ export function billTrails(ins: TrailIn[], outs: TrailOut[], bills: ReadonlySet<
       if (same) { same.qtyMilli += take; same.costPaise += cost; }
       else t.steps.push({ kind: o.kind, to: o.to, ref: o.ref, date: o.date, qtyMilli: take, costPaise: cost });
     }
+    if (need > 0n && billItems.has(o.variantId)) unmatched.push({ kind: o.kind, to: o.to, ref: o.ref, date: o.date, variantId: o.variantId, qtyMilli: need });
   }
   for (const l of lots.values()) for (const lot of l) if (bills.has(lot.billRef)) { const t = trail(lot.billRef); t.leftQtyMilli += lot.left; t.leftCostPaise += lot.costLeft; }
-  return [...trails.values()];
+  return { trails: [...trails.values()], unmatched };
 }

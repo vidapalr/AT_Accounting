@@ -42,7 +42,11 @@ export default function AssistantChat({ canPrepare = false }: { canPrepare?: boo
   const [photo, setPhoto] = useState<File | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  // Review D25-F05 (21 Dec 2026): one reference per request; a new one only after an answer came back, so sending the
+  // same request again (a double press, a slow screen) can never make a second draft.
+  const requestRef = useRef<string>("");
   useEffect(() => {
+    if (!state.error) requestRef.current = "";
     if (!state.error) formRef.current?.reset();
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [state]);
@@ -89,7 +93,13 @@ export default function AssistantChat({ canPrepare = false }: { canPrepare?: boo
       </div>
       <form
         ref={formRef}
-        action={(fd: FormData) => { if (photo) fd.set("photo", photo); else fd.delete("photo"); setPhoto(null); action(fd); }}
+        action={(fd: FormData) => {
+          if (!requestRef.current) requestRef.current = crypto.randomUUID();
+          fd.set("requestId", requestRef.current);
+          if (photo) fd.set("photo", photo); else fd.delete("photo");
+          setPhoto(null);
+          action(fd);
+        }}
         style={{ display: "grid", gap: 8 }}
       >
         <label htmlFor="question" style={{ fontWeight: 600 }}>Your question</label>
