@@ -172,6 +172,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 143 | 143_ai_draft_key_and_whatsapp_inbox.sql | Unknown | 20 Dec 2026 | Owner | Run (owner: "I have ran the migration file 143 and its live", 20 Dec 2026 20:37; again "all database migration files are in live and run on live database", 21 Dec 2026 12:36; the reviewer reports it Present; check output not yet saved) | Needed by release 2026-12-20-d (live 568c55b) (review D25: one draft per WhatsApp message, message inbox). Run it before the merge. Safe to run twice. Without it, WhatsApp messages are handled as before (no protection against a repeated delivery) |
 | 144 | 144_whatsapp_retry_and_request_refs.sql | Unknown | 21 Dec 2026 | Owner | Run (owner: "all database migration files are in live and run on live database", 21 Dec 2026 12:36; check output not yet saved) | Needed by release 2026-12-21-a (live b7e8178). Confirm with `scripts/verify-migrations.sql` |
 | 145 | 145_ai_requests_and_whatsapp_replies.sql | Unknown | 21 Dec 2026 | Owner | Run (owner: "run the 145 migration query and its live, all data looks good", 21 Dec 2026 13:06; check output not yet saved) | Needed by release 2026-12-21-b (live 22e4c56). Confirm with `scripts/verify-migrations.sql` |
+| 146 | 146_my_money_start_and_plans.sql | Pending |  |  | Not run yet | Needed by release 2026-12-21-c (tracker 1.77: My money start date and Plans and ideas). Safe to run twice. Without it, My money works as before and the new tab and step ask for the file |
 
 ## Evidence (live checks)
 
