@@ -6,7 +6,8 @@ import { db } from "@/lib/db";
 import { loadBrand } from "@/lib/brand";
 import { getShopProducts, withShopBusiness } from "@/lib/shop";
 import { shopBaseUrl } from "@/lib/shop-url";
-import { sendWhatsAppText, sendWhatsAppImage } from "./send";
+import { sendWhatsAppText, sendWhatsAppImage, sendWhatsAppReply } from "./send";
+import { isMissingColumn } from "@/lib/db-errors";
 import { pickWelcomeProducts, photoCaption, welcomePhotoCount } from "./welcome";
 import {
   TEXT, botText, type BotText, OWNER_HELP, classify, matchAnswer, matchProducts, productReply, orderReply, last10, ownerCommand,
@@ -149,32 +150,36 @@ async function decide(intent: Intent, text: string, number: string, awaiting: st
   return done("NONE", true);
 }
 
-/** After the first reply of the day: the shop details the owner typed, then the newest product photos. Never blocks the normal reply. */
-async function sendWelcomeExtras(number: string, log: (d: "IN" | "OUT", body: string, kind: string) => Promise<void>) {
-  if ((await setting("bot_welcome_on")) !== "1") return;
+/**
+ * After the first reply of the day: the shop details the owner typed, then the newest product photos.
+ * Change (22 Dec 2026, tracker 1.81): planned as replies (kept and sent like every other reply, so a refused one is
+ * sent again and an accepted one never twice). Before: sent straight away, and a refused one was lost. A failure while
+ * choosing the photos never blocks the normal reply.
+ */
+async function welcomeExtras(): Promise<Planned[]> {
+  const out: Planned[] = [];
+  if ((await setting("bot_welcome_on")) !== "1") return out;
   const details = (await setting("bot_shop_details")).trim();
-  if (details) {
-    await log("OUT", details, "WELCOME");
-    await sendWhatsAppText(number, details);
+  if (details) out.push({ body: details, kind: "WELCOME" });
+  try {
+    const count = welcomePhotoCount(await setting("bot_welcome_photos"));
+    if (count === 0) return out;
+    const picked = pickWelcomeProducts((await getShopProducts()).map((p) => ({ id: p.id, name: p.name, fromPrice: p.fromPrice, available: p.available, coverId: p.coverId })), count * 3);
+    if (picked.length === 0) return out;
+    // WhatsApp takes JPEG and PNG pictures only, so skip any other kind.
+    const [okMedia] = await db.execute<Row[]>(
+      `SELECT id FROM acct_product_media WHERE legal_business_id = ? AND id IN (${picked.map(() => "?").join(",")}) AND mime_type IN ('image/jpeg','image/png')`,
+      [BIZ(), ...picked.map((p) => p.coverId as number)]);
+    const okIds = new Set(okMedia.map((r) => Number(r.id)));
+    for (const p of picked) {
+      if (out.filter((x) => x.mediaUrl).length >= count) break;
+      if (!okIds.has(p.coverId as number)) continue;
+      out.push({ body: photoCaption(p.name, p.fromPrice as number, `${shopBaseUrl()}/shop/${p.id}`), kind: "WELCOME_PHOTO", mediaUrl: `${shopBaseUrl()}/api/shop/media/${p.coverId}` });
+    }
+  } catch (error) {
+    console.error("Welcome photos could not be chosen:", error);
   }
-  const count = welcomePhotoCount(await setting("bot_welcome_photos"));
-  if (count === 0) return;
-  const picked = pickWelcomeProducts((await getShopProducts()).map((p) => ({ id: p.id, name: p.name, fromPrice: p.fromPrice, available: p.available, coverId: p.coverId })), count * 3);
-  if (picked.length === 0) return;
-  // WhatsApp takes JPEG and PNG pictures only, so skip any other kind.
-  const [okMedia] = await db.execute<Row[]>(
-    `SELECT id FROM acct_product_media WHERE legal_business_id = ? AND id IN (${picked.map(() => "?").join(",")}) AND mime_type IN ('image/jpeg','image/png')`,
-    [BIZ(), ...picked.map((p) => p.coverId as number)]);
-  const okIds = new Set(okMedia.map((r) => Number(r.id)));
-  let sent = 0;
-  for (const p of picked) {
-    if (sent >= count) break;
-    if (!okIds.has(p.coverId as number)) continue;
-    const caption = photoCaption(p.name, p.fromPrice as number, `${shopBaseUrl()}/shop/${p.id}`);
-    await log("OUT", caption, "WELCOME_PHOTO");
-    const r = await sendWhatsAppImage(number, `${shopBaseUrl()}/api/shop/media/${p.coverId}`, caption);
-    if (r.ok) sent++;
-  }
+  return out;
 }
 
 /** Runs a chatbot step for one company, with that company's own words. */
@@ -187,14 +192,32 @@ export async function handleIncoming(businessId: number, m: { from: string; text
   return forCompany(businessId, () => incoming(m));
 }
 
+type Planned = { body: string; kind: string; mediaUrl?: string };
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (22 Dec 2026, tracker 1.81, reviews D26/D27): the customer chatbot's replies are kept with their own state and
+ * sent like the staff replies. Before: each reply was written down as sent before WhatsApp answered, its refusal was
+ * ignored, and a message WhatsApp delivered again was skipped as already done, so a refused reply was lost.
+ * Now: the customer's message, the replies planned for it (each WAITING) and the chat's new state are saved together;
+ * then each reply is sent in order (marked SENDING first, then SENT, REFUSED or UNKNOWN). When the same message comes
+ * again (WhatsApp redelivers it, or the owner presses Send again), only replies not yet sent or clearly refused are sent;
+ * a reply WhatsApp accepted, or may have accepted (no answer, or the app stopped while sending), is never sent twice.
+ * A refused reply stops the rest (they keep their order) and fails the message, so it shows on Incoming WhatsApp
+ * messages with Send again. Before database file 149: as before.
+ */
 async function incoming(m: { from: string; text: string | null; id: string | null; name: string | null }): Promise<void> {
   if (!(await botEnabled())) return;
   const number = m.from.replace(/\D/g, "");
   if (!number) return;
+  const states = await replyStates();
 
   if (m.id) {
     const [dup] = await db.execute<Row[]>(`SELECT id FROM acct_bot_messages WHERE wa_message_id = ?`, [m.id]);
-    if (dup.length) return;
+    if (dup.length) {
+      if (states) await deliver(number, m.id);
+      return;
+    }
   }
 
   await db.execute(
@@ -211,55 +234,130 @@ async function incoming(m: { from: string; text: string | null; id: string | nul
   const convId = Number(conv.id);
   const text = (m.text ?? "").trim();
 
-  const log = async (direction: "IN" | "OUT", body: string, kind: string, waId: string | null = null) => {
-    await db.execute(
-      `INSERT INTO acct_bot_messages (legal_business_id, conversation_id, direction, body, kind, wa_message_id) VALUES (?, ?, ?, ?, ?, ?)`,
-      [BIZ(), convId, direction, (body || "(not text)").slice(0, 2000), kind, waId]
-    );
-  };
+  // What to save for this message: its own line, the replies, and the chat's new state (all in one transaction).
+  let inKind: string;
+  let replies: Planned[] = [];
+  let convUpdate: { sql: string; params: (string | number)[] } | null = null;
 
   const isOwner = (await ownerNumbers()).includes(last10(number));
   if (isOwner) {
-    await log("IN", text, "OWNER", m.id);
-    const reply = await ownerAnswer(text);
-    await log("OUT", reply, "OWNER");
-    await sendWhatsAppText(number, reply);
+    inKind = "OWNER";
+    replies = [{ body: await ownerAnswer(text), kind: "OWNER" }];
+  } else {
+    const intent: Intent = text ? classify(text, String(conv.awaiting) as "NONE" | "PRODUCT" | "ORDER") : { kind: "OTHER" };
+    const lastText = (text || "(not text)").slice(0, 500);
+    const [recent] = await db.execute<Row[]>(
+      `SELECT COUNT(*) AS n FROM acct_bot_messages WHERE conversation_id = ? AND direction = 'OUT' AND created_at > NOW() - INTERVAL 1 HOUR`, [convId]);
+    if (Number(conv.human_on) === 1 || Number(recent[0].n) >= 20) {
+      // A person has answered from the phone recently, or too many replies this hour: the bot stays quiet.
+      inKind = "OTHER";
+      convUpdate = { sql: `UPDATE acct_bot_conversations SET last_inbound_at = NOW(), last_text = ? WHERE id = ?`, params: [lastText, convId] };
+    } else {
+      const firstContact = Number(conv.stale_greeting) === 1;
+      const out = await decide(intent, text, number, String(conv.awaiting), firstContact);
+      inKind = out.handoff ? "HANDOFF" : intent.kind;
+      const alreadyWaiting = conv.status === "NEEDS_PERSON";
+      if (out.handoff && !alreadyWaiting && !out.replies.some((r) => r.kind === "HANDOFF")) out.replies.push({ text: TXT().handoff, kind: "HANDOFF" });
+      if (out.handoff && alreadyWaiting) out.replies = out.replies.filter((r) => r.kind !== "HANDOFF");
+      replies = out.replies.map((r) => ({ body: r.text, kind: r.kind }));
+      if (firstContact && !out.handoff) replies.push(...(await welcomeExtras()));
+      convUpdate = {
+        sql: `UPDATE acct_bot_conversations SET last_inbound_at = NOW(), last_text = ?, awaiting = ?, status = ?, greeted_at = CASE WHEN ? THEN NOW() ELSE greeted_at END WHERE id = ?`,
+        params: [lastText, out.awaiting, out.handoff ? "NEEDS_PERSON" : conv.status === "DONE" ? "BOT" : String(conv.status), firstContact ? 1 : 0, convId],
+      };
+    }
+  }
+
+  if (!states) {
+    // Before database file 149: as before (written down, then sent once).
+    await db.execute(`INSERT INTO acct_bot_messages (legal_business_id, conversation_id, direction, body, kind, wa_message_id) VALUES (?, ?, 'IN', ?, ?, ?)`,
+      [BIZ(), convId, (text || "(not text)").slice(0, 2000), inKind, m.id]);
+    if (convUpdate) await db.execute(convUpdate.sql, convUpdate.params);
+    for (const r of replies) {
+      await db.execute(`INSERT INTO acct_bot_messages (legal_business_id, conversation_id, direction, body, kind) VALUES (?, ?, 'OUT', ?, ?)`, [BIZ(), convId, r.body.slice(0, 2000), r.kind]);
+      if (r.mediaUrl) await sendWhatsAppImage(number, r.mediaUrl, r.body); else await sendWhatsAppText(number, r.body);
+    }
     return;
   }
 
-  const intent: Intent = text ? classify(text, String(conv.awaiting) as "NONE" | "PRODUCT" | "ORDER") : { kind: "OTHER" };
-  await db.execute(`UPDATE acct_bot_conversations SET last_inbound_at = NOW(), last_text = ? WHERE id = ?`, [(text || "(not text)").slice(0, 500), convId]);
-
-  // A person has answered from the phone recently: the bot stays quiet.
-  if (Number(conv.human_on) === 1) {
-    await log("IN", text, "OTHER", m.id);
-    return;
+  // The message, its replies and the chat's state: all saved, or none (a second delivery at the same moment finds it).
+  const ref = m.id ?? null;
+  const conn = await db.getConnection();
+  const outIds: number[] = [];
+  let already = false;
+  try {
+    await conn.beginTransaction();
+    await conn.execute(`INSERT INTO acct_bot_messages (legal_business_id, conversation_id, direction, body, kind, wa_message_id) VALUES (?, ?, 'IN', ?, ?, ?)`,
+      [BIZ(), convId, (text || "(not text)").slice(0, 2000), inKind, ref]);
+    for (const r of replies) {
+      const [ins] = await conn.execute<import("mysql2").ResultSetHeader>(
+        `INSERT INTO acct_bot_messages (legal_business_id, conversation_id, direction, body, kind, reply_to, send_status, media_url) VALUES (?, ?, 'OUT', ?, ?, ?, 'WAITING', ?)`,
+        [BIZ(), convId, r.body.slice(0, 2000), r.kind, ref, r.mediaUrl ?? null]);
+      outIds.push(ins.insertId);
+    }
+    if (convUpdate) await conn.execute(convUpdate.sql, convUpdate.params);
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback().catch(() => undefined);
+    // The same message saved by another delivery at this moment: its replies are sent from what was saved.
+    if ((error as { code?: string }).code === "ER_DUP_ENTRY" && ref) already = true;
+    else throw error;
+  } finally {
+    conn.release();
   }
-
-  const [recent] = await db.execute<Row[]>(
-    `SELECT COUNT(*) AS n FROM acct_bot_messages WHERE conversation_id = ? AND direction = 'OUT' AND created_at > NOW() - INTERVAL 1 HOUR`, [convId]);
-  if (Number(recent[0].n) >= 20) { await log("IN", text, "OTHER", m.id); return; }
-
-  const firstContact = Number(conv.stale_greeting) === 1;
-  const out = await decide(intent, text, number, String(conv.awaiting), firstContact);
-  await log("IN", text, out.handoff ? "HANDOFF" : intent.kind, m.id);
-
-  const alreadyWaiting = conv.status === "NEEDS_PERSON";
-  if (out.handoff && !alreadyWaiting && !out.replies.some((r) => r.kind === "HANDOFF")) out.replies.push({ text: TXT().handoff, kind: "HANDOFF" });
-  if (out.handoff && alreadyWaiting) out.replies = out.replies.filter((r) => r.kind !== "HANDOFF");
-
-  for (const r of out.replies) {
-    await log("OUT", r.text, r.kind);
-    await sendWhatsAppText(number, r.text);
-  }
-  if (firstContact && !out.handoff) {
-    try { await sendWelcomeExtras(number, log); } catch (error) { console.error("Welcome extras failed:", error); }
-  }
-  await db.execute(
-    `UPDATE acct_bot_conversations SET awaiting = ?, status = ?, greeted_at = CASE WHEN ? THEN NOW() ELSE greeted_at END WHERE id = ?`,
-    [out.awaiting, out.handoff ? "NEEDS_PERSON" : conv.status === "DONE" ? "BOT" : conv.status, firstContact ? 1 : 0, convId]
-  );
+  if (already || ref) await deliver(number, ref as string);
+  else await deliverRows(number, outIds);
 }
+
+/** Whether database file 149 is in (the reply states). */
+async function replyStates(): Promise<boolean> {
+  try {
+    await db.execute(`SELECT send_status, reply_to, media_url FROM acct_bot_messages LIMIT 0`);
+    return true;
+  } catch (e) {
+    if (isMissingColumn(e)) return false;
+    throw e;
+  }
+}
+
+/** Sends the replies to one customer message that are waiting or were clearly refused, in order. */
+async function deliver(number: string, ref: string): Promise<void> {
+  // A reply left "sending" for over two minutes: the app stopped while sending; it may have gone, so never again.
+  await db.execute(
+    `UPDATE acct_bot_messages SET send_status = 'UNKNOWN' WHERE legal_business_id = ? AND reply_to = ? AND send_status = 'SENDING' AND sending_at < NOW() - INTERVAL 2 MINUTE`,
+    [BIZ(), ref]);
+  const [rows] = await db.execute<Row[]>(
+    `SELECT id FROM acct_bot_messages WHERE legal_business_id = ? AND reply_to = ? AND direction = 'OUT' ORDER BY id`, [BIZ(), ref]);
+  await deliverRows(number, rows.map((r) => Number(r.id)));
+}
+
+async function deliverRows(number: string, ids: number[]): Promise<void> {
+  for (const id of ids) {
+    // Taken only if still waiting or refused before; anything else (sent, may have been sent, being sent) is left.
+    const [take] = await db.execute<import("mysql2").ResultSetHeader>(
+      `UPDATE acct_bot_messages SET send_status = 'SENDING', sending_at = NOW() WHERE id = ? AND legal_business_id = ? AND send_status IN ('WAITING','REFUSED')`, [id, BIZ()]);
+    if (take.affectedRows !== 1) {
+      const [now] = await db.execute<Row[]>(`SELECT send_status FROM acct_bot_messages WHERE id = ?`, [id]);
+      // Another attempt is sending this one right now: stop here, so the order is kept and nothing is doubled.
+      if (now[0] && String(now[0].send_status) === "SENDING") return;
+      continue;
+    }
+    const [row] = await db.execute<Row[]>(`SELECT body, media_url FROM acct_bot_messages WHERE id = ?`, [id]);
+    const body = String(row[0].body), media = row[0].media_url ? String(row[0].media_url) : null;
+    const r = media ? await sendWhatsAppImage(number, media, body) : await sendWhatsAppReply(number, body);
+    if (r.ok) {
+      await db.execute(`UPDATE acct_bot_messages SET send_status = 'SENT', sent_wa_id = ?, send_error = NULL WHERE id = ? AND send_status = 'SENDING'`, [r.id ?? null, id]);
+    } else if (r.uncertain) {
+      await db.execute(`UPDATE acct_bot_messages SET send_status = 'UNKNOWN', send_error = ? WHERE id = ? AND send_status = 'SENDING'`, [(r.reason ?? "No answer from WhatsApp").slice(0, 300), id]);
+    } else {
+      await db.execute(`UPDATE acct_bot_messages SET send_status = 'REFUSED', send_error = ? WHERE id = ? AND send_status = 'SENDING'`, [(r.reason ?? "Not accepted").slice(0, 300), id]);
+      throw new ChatbotReplyRefused(`WhatsApp did not accept a chatbot reply: ${r.reason ?? "no reason given"}. It will be sent again (only the replies not sent yet).`);
+    }
+  }
+}
+
+/** A chatbot reply WhatsApp refused: the message fails, so it is sent again on redelivery or by Send again. */
+export class ChatbotReplyRefused extends Error {}
 
 /** A person answered from the phone: the chat is looked after, and the bot stays quiet for 12 hours. */
 export async function handleEcho(businessId: number, toNumber: string): Promise<void> {

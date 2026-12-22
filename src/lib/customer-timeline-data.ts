@@ -1,4 +1,5 @@
 import "server-only";
+import { isMissingColumn } from "@/lib/db-errors";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { last10, mergeTimeline, type TimelineEvent, type TimelineKind } from "@/lib/customer-timeline";
 
@@ -43,11 +44,25 @@ export async function loadCustomerTimeline(q: Q, businessId: number, customerId:
                 ORDER BY id DESC LIMIT 30`, [businessId, ten],
       (r) => ev("ONLINE_ORDER", r.at, `Website order ${r.order_no}`, `${inr(r.t)} · ${String(r.status).toLowerCase()}`, "/accounting/online-orders"));
 
-    await add(`SELECT m.direction, m.body, DATE_FORMAT(m.created_at, '%Y-%m-%d %H:%i:%s') AS at
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (22 Dec 2026, tracker 1.81): a chatbot reply shows its state. Before: every reply said "We replied", also
+     * one WhatsApp refused. Now: "Reply not sent yet" / "Reply may have been sent" where so (database file 149; before
+     * it, as before).
+     */
+    const replyWords = (r: RowDataPacket) => {
+      if (String(r.direction).toUpperCase().startsWith("IN")) return "They wrote";
+      const st = r.send_status == null ? "SENT" : String(r.send_status);
+      return st === "SENT" ? "We replied" : st === "UNKNOWN" ? "Reply may have been sent" : "Reply not sent yet";
+    };
+    const chatSql = (cols: string) => `SELECT m.direction, m.body${cols}, DATE_FORMAT(m.created_at, '%Y-%m-%d %H:%i:%s') AS at
                  FROM acct_bot_messages m JOIN acct_bot_conversations c ON c.id = m.conversation_id
                 WHERE m.legal_business_id = ? AND RIGHT(c.wa_number, 10) = ?
-                ORDER BY m.id DESC LIMIT 15`, [businessId, ten],
-      (r) => ev("CHAT", r.at, String(r.direction).toUpperCase().startsWith("IN") ? "They wrote" : "We replied", String(r.body ?? "").slice(0, 140), "/accounting/chatbot"));
+                ORDER BY m.id DESC LIMIT 15`;
+    let withState = true;
+    try { await q.execute(`SELECT send_status FROM acct_bot_messages LIMIT 0`); } catch (e) { if (isMissingColumn(e)) withState = false; else throw e; }
+    await add(chatSql(withState ? ", m.send_status" : ""), [businessId, ten],
+      (r) => ev("CHAT", r.at, replyWords(r), String(r.body ?? "").slice(0, 140), "/accounting/chatbot"));
   }
 
   await add(`SELECT handout_no, DATE_FORMAT(handed_date, '%Y-%m-%d') AS d, expected_back FROM acct_approval_handouts
