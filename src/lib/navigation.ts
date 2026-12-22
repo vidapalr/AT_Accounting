@@ -182,6 +182,8 @@ export const NAVIGATION: NavSection[] = [
       { label: "Close the day (cash count)", href: "/accounting/cash-closing", hint: "Count the cash drawer and compare with what the system expects" },
       { label: "Deposit cash to bank", href: "/accounting/cash-deposit", hint: "Cash from a drawer to the bank, any time of the day; the drawer expects that much less" },
       { label: "Expenses", href: "/accounting/expenses", hint: "Rent, electricity, transport and other costs" },
+      // Author: Ravi Shanker Vidapalapati. Added 22 Dec 2026 (tracker 1.71): payments planned for a later day.
+      { label: "Due to pay", href: "/accounting/due-to-pay", hint: "Payments planned for a later day; pay each on the day" },
       { label: "Shop spending", href: "/accounting/shop-spending", hint: "Note small cash spending: auto, tea, packing, repairs" },
       { label: "Advances and deposits", href: "/accounting/advances-deposits", hint: "Money paid in advance or as deposit" },
       { label: "Fixed assets", href: "/accounting/fixed-assets", hint: "Shop fittings, machines, computers: cost, yearly wear and value now" },

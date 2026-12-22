@@ -6,8 +6,9 @@
  * Before: Owner money, cash deposits, closings, returns, refunds and tax refused a future date, but expense payments,
  * supplier payments, bills, credit, investor money, GST, salaries, advances and set-offs did not; and the cash check
  * reads the drawer only up to today, so a payment dated tomorrow was checked against nothing after today.
- * Now: a valid calendar date, not after today (India time). A payment planned for later is not "paid": there is no
- * scheduled-payment status yet (tracker item for the owner's decision).
+ * Now: a valid calendar date, not after today (India time). A payment planned for later is not "paid".
+ * Change (22 Dec 2026, tracker 1.71): a payment planned for later is saved on Due to pay (scheduled-payments.ts) and
+ * paid on the day through the normal screen, dated that day; this rule is unchanged.
  */
 export function isCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

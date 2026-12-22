@@ -10,6 +10,7 @@ import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { claimRequiredOperation, moneyFormKey, ReferenceRequired, recordOperation } from "@/lib/operation-keys";
+import { markSchedulePaid, settleSchedule } from "@/lib/scheduled-payments";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { billCreditSql } from "@/lib/supplier-ledger";
 import {
@@ -81,6 +82,9 @@ export async function paySupplierCore(
   const reference = field(form, "payment_reference");
   const evidence = field(form, "evidence_reference");
   const remarks = field(form, "remarks");
+  // Tracker 1.71 (22 Dec 2026), Ravi Shanker Vidapalapati: the scheduled payment (Due to pay) this form settles, if any.
+  // It travels in the form, so a payment sent for approval or made by a transfer settles it when it is really saved.
+  const scheduledId = id(field(form, "scheduled_id"));
 
   let treatment = "NONE";
   if (source === "INVESTOR_BANK" || source === "INVESTOR_CASH") {
@@ -133,6 +137,7 @@ export async function paySupplierCore(
    */
   const opKey = moneyFormKey(form);
   const ALREADY = Symbol("already-saved");
+  const SCHEDULE = Symbol("scheduled-payment-refused");
   const SENT = Symbol("already-sent-for-approval");
   const conn = await db.getConnection();
   let outcome = "failed";
@@ -156,31 +161,18 @@ export async function paySupplierCore(
     }
 
 
-    const [headers] = await conn.execute<RowDataPacket[]>(
-      `SELECT h.id,
-              CAST(COALESCE((SELECT SUM(l.line_amount) FROM acct_purchase_lines l
-                              WHERE l.legal_business_id = h.legal_business_id
-                                AND l.division_id = h.division_id AND l.purchase_id = h.id), 0)
-                   - ${billCreditSql("h")} AS CHAR) AS total,
-              CAST(COALESCE((SELECT SUM(p.amount) FROM acct_purchase_payments p
-                              WHERE p.legal_business_id = h.legal_business_id
-                                AND p.division_id = h.division_id AND p.purchase_id = h.id
-                                AND p.status IN ('DRAFT','VERIFIED')), 0) AS CHAR) AS paid
-       FROM acct_purchase_headers h
-       WHERE h.legal_business_id = ? AND h.division_id = ? AND h.supplier_id = ? AND h.status = 'POSTED'
-       ORDER BY COALESCE(h.received_date, h.invoice_date), h.id
-       FOR UPDATE`,
-      [businessId, divisionId, supplierId]
-    );
-
-    const bills: OpenBill[] = [];
-    for (const h of headers) {
-      const total = paiseOf(String(h.total));
-      const paid = paiseOf(String(h.paid));
-      if (total === null || paid === null) continue;
-      if (total > paid) bills.push({ id: Number(h.id), due: total - paid });
-    }
+    const bills: OpenBill[] = await supplierOpenBills(conn, businessId, divisionId, supplierId, true);
     const owed = bills.reduce((s, b) => s + b.due, 0n);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (22 Dec 2026, tracker 1.71): paying a scheduled payment. Before: none. Now: the plan is locked after the
+     * company and the supplier's bills, and must still be SCHEDULED for this supplier, division and amount; otherwise
+     * nothing is saved and the reason is shown. It is marked PAID below in this same transaction.
+     */
+    if (scheduledId !== null && supplierId !== null && amount !== null) {
+      const sp = await settleSchedule(conn, businessId, scheduledId, { kind: "SUPPLIER", targetId: supplierId, divisionId, amount });
+      if (sp) { why = sp; throw SCHEDULE; }
+    }
 
     let sourceValid = false;
     if (ownerAccountId !== null && source !== "OWNER_PERSONAL") {
@@ -330,6 +322,7 @@ export async function paySupplierCore(
             batch_no: batchNo, amount: toMoney(amount!), bills: parts.length, payment_source: source,
           })]
         );
+        if (scheduledId !== null) await markSchedulePaid(conn, businessId, scheduledId, { type: "SUPPLIER_PAYMENT", id: null, no: batchNo, date, userId: user.id });
         await recordOperation(conn, businessId, opKey, { type: "SUPPLIER_PAYMENT", id: null, no: batchNo, link: `${BASE}/${batchNo}?result=created` });
         await conn.commit();
         outcome = "created";
@@ -342,6 +335,9 @@ export async function paySupplierCore(
       outcome = "created"; // saved by the earlier try of the same approval
     } else if (error === SENT) {
       outcome = "already-sent";
+    } else if (error === SCHEDULE) {
+      outcome = "schedule"; // tracker 1.71: the plan was paid, cancelled or differs; `why` says which
+
     } else if (error instanceof ReferenceRequired) {
       outcome = "reload-form"; // review D16b: no reference, nothing saved
     } else {
@@ -367,3 +363,34 @@ export async function paySupplierCore(
   back(outcome);
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (22 Dec 2026, tracker 1.71): moved out of paySupplierCore so a scheduled supplier payment checks the same open
+ * bills (no copy of the query). Same query as before: posted bills of the supplier in the division, less credit, less
+ * payments drafted or confirmed, oldest first; locked when `lock` (as the payment did).
+ */
+export async function supplierOpenBills(conn: PoolConnection, businessId: number, divisionId: number, supplierId: number, lock: boolean): Promise<OpenBill[]> {
+  const [headers] = await conn.execute<RowDataPacket[]>(
+    `SELECT h.id,
+            CAST(COALESCE((SELECT SUM(l.line_amount) FROM acct_purchase_lines l
+                            WHERE l.legal_business_id = h.legal_business_id
+                              AND l.division_id = h.division_id AND l.purchase_id = h.id), 0)
+                 - ${billCreditSql("h")} AS CHAR) AS total,
+            CAST(COALESCE((SELECT SUM(p.amount) FROM acct_purchase_payments p
+                            WHERE p.legal_business_id = h.legal_business_id
+                              AND p.division_id = h.division_id AND p.purchase_id = h.id
+                              AND p.status IN ('DRAFT','VERIFIED')), 0) AS CHAR) AS paid
+     FROM acct_purchase_headers h
+     WHERE h.legal_business_id = ? AND h.division_id = ? AND h.supplier_id = ? AND h.status = 'POSTED'
+     ORDER BY COALESCE(h.received_date, h.invoice_date), h.id${lock ? "\n     FOR UPDATE" : ""}`,
+    [businessId, divisionId, supplierId]
+  );
+  const bills: OpenBill[] = [];
+  for (const h of headers) {
+    const total = paiseOf(String(h.total));
+    const paid = paiseOf(String(h.paid));
+    if (total === null || paid === null) continue;
+    if (total > paid) bills.push({ id: Number(h.id), due: total - paid });
+  }
+  return bills;
+}
