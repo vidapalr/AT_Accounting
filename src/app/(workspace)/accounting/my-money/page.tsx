@@ -18,12 +18,15 @@ import PlansNotebook from "@/components/PlansNotebook";
 import { startCheck, startOf } from "@/lib/my-money-start-data";
 import { loadNotes, openCount } from "@/lib/plans-notebook-data";
 import ConfirmButton from "@/components/ConfirmButton";
+import MyMoneyTax from "@/components/MyMoneyTax";
+import { loadBusinessForOwner, loadForm16s, ownerTax } from "@/lib/my-money-business-data";
+import { parseTaxYear, taxYearOf } from "@/lib/tax/tax-year";
 import SubmitButton from "@/components/SubmitButton";
 import {
   CardPayForm, EntryForm, InvestmentForm, InvestmentMoveForm, LoanForm, LoanPaymentForm, INVESTMENT_KIND_WORDS,
 } from "@/components/PersonalMoneyForms";
 
-type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string }> };
+type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string; year?: string; f16?: string; f16edit?: string }> };
 
 const PAGE = "/accounting/my-money";
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
@@ -84,7 +87,7 @@ async function Content({ searchParams }: Props) {
   const q = await searchParams;
   const today = todayInIndia();
   const data = await loadPersonalMoney(db, user.legal_business_id, user.id, today);
-  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans"].includes(q.tab ?? "") ? q.tab! : "overview";
+  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans", "tax"].includes(q.tab ?? "") ? q.tab! : "overview";
   const opts = data.accounts.map((a) => ({ id: a.id, name: a.name }));
   const accountNames = new Map(data.accounts.map((a) => [a.id, a.name]));
 
@@ -107,6 +110,19 @@ async function Content({ searchParams }: Props) {
   const start = await startOf(db, user.legal_business_id, user.id);
   const startRows = start !== "needs-146" && start !== null && today >= start ? await startCheck(db, user.legal_business_id, user.id, start, today) : [];
   const notes = await loadNotes(db, user.legal_business_id, user.id);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (22 Dec 2026, tracker 1.76): the "Business and tax" tab, read only when it is open (it runs the profit report).
+   * Before: no tab. Now: profit share, money in and out, Form 16 and the owner's tax for the chosen tax year.
+   */
+  const thisYear = taxYearOf(today);
+  const taxYear = Math.min(parseTaxYear(q.year, today), thisYear);
+  const taxTab = tab === "tax" ? await (async () => {
+    const b = await loadBusinessForOwner(db, user.legal_business_id, user.id, taxYear, today);
+    const form16s = await loadForm16s(db, user.legal_business_id, user.id, taxYear);
+    const tax = await ownerTax(user.legal_business_id, taxYear, today, b, form16s === "needs-150" ? [] : form16s);
+    return { b, form16s, tax };
+  })() : null;
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>
@@ -121,6 +137,7 @@ async function Content({ searchParams }: Props) {
         { key: "loans", label: "Loans and EMIs", count: data.loans.filter((l) => l.status === "OPEN").length },
         { key: "investments", label: "Investments", count: data.investments.filter((i) => i.status === "ACTIVE").length },
         { key: "plans", label: "Plans and ideas", count: notes === "needs-146" ? undefined : openCount(notes) },
+        { key: "tax", label: "Business and tax" },
       ]} />
 
       {tab === "overview" && (
@@ -374,6 +391,8 @@ async function Content({ searchParams }: Props) {
       {tab === "plans" && (notes === "needs-146"
         ? <Notice tone="warn">Plans and ideas needs the new database step <strong>146_my_money_start_and_plans</strong>. Paste it in the phpMyAdmin SQL tab, then reload.</Notice>
         : <PlansNotebook notes={notes} today={today} words={(q.q ?? "").slice(0, 100)} kind={q.kind ?? ""} stage={q.stage ?? ""} />)}
+
+      {taxTab && <MyMoneyTax year={taxYear} thisYear={thisYear} b={taxTab.b} form16s={taxTab.form16s} tax={taxTab.tax} editId={Number(q.f16edit) || null} message={(q.f16 ?? "").slice(0, 400)} />}
     </main>
   );
 }
