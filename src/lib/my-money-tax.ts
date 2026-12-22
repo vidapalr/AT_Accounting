@@ -14,6 +14,7 @@
  *   Income tax page), less TDS on salary, TDS on business receipts (tax statement) and advance or self-assessment tax
  *   paid (challans). An estimate for planning: the accountant confirms the return.
  */
+import { taxYearOf } from "./tax/tax-year.ts";
 import { estimateTax, type Regime, type TaxEstimate } from "./tax/advance-tax.ts";
 import { isDate } from "./reports/money.ts";
 
@@ -43,6 +44,20 @@ export function personalTax(i: {
   const salaryTds = i.form16s.reduce((t, f) => t + (f.tds > 0n ? f.tds : 0n), 0n);
   const paidTotal = salaryTds + i.businessTds + i.challansPaid;
   return { salary, business, other, total, estimate, paid: { salaryTds, businessTds: i.businessTds, challans: i.challansPaid, total: paidTotal }, balance: estimate.total - paidTotal };
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (22 Dec 2026 evening, tracker 1.76, owner's real Form 16): the tax year a Form 16 belongs to, from its
+ * "Period with the Employer" (both dates in one tax year), or null when a date is missing or they span two years.
+ * Why: a Form 16 says "Assessment Year 2026-27" for the year 1 Apr 2025 - 31 Mar 2026, which is easy to put under the
+ * wrong year; the period decides, not the assessment year.
+ */
+export function form16Year(f: Pick<Form16Figures, "periodFrom" | "periodTo">): number | null {
+  const ok = (d: string | null) => d !== null && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if (!ok(f.periodFrom) || !ok(f.periodTo)) return null;
+  const a = taxYearOf(f.periodFrom as string), b = taxYearOf(f.periodTo as string);
+  return a === b ? a : null;
 }
 
 /**
@@ -110,4 +125,14 @@ export function form16FromReading(raw: unknown): Form16Figures {
     grossSalary: money(r.grossSalary), exemptions: money(r.exemptions), standardDeduction: money(r.standardDeduction),
     taxableSalary: money(r.taxableSalary), tds: money(r.tds),
   };
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (22 Dec 2026 evening, tracker 1.76, owner's Form 16 refused with only "status 400"): the assistant service's
+ * own reason for refusing a request, short and on one line, to show and log. The reply never holds the key.
+ */
+export function aiRefusalReason(body: unknown): string {
+  const m = (body as { error?: { message?: unknown } } | null)?.error?.message;
+  return typeof m === "string" ? m.replace(/\s+/g, " ").trim().slice(0, 200) : "";
 }

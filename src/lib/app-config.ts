@@ -32,3 +32,9 @@ export function appHosts(): string[] {
 /** AI assistant (read-only answers): the Anthropic API key, and the model to use. Empty key = assistant off. */
 export const AI_API_KEY = env("ANTHROPIC_API_KEY");
 export const AI_MODEL = env("AI_MODEL") || "claude-sonnet-5-5";
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (22 Dec 2026, tracker 1.76): the model that reads papers (Form 16 PDFs). Before: none. Now: AI_DOCUMENT_MODEL,
+ * else AI_MODEL. Why: a model set for chat may not read PDFs; this one can be set apart without changing the chat.
+ */
+export const AI_DOCUMENT_MODEL = env("AI_DOCUMENT_MODEL") || AI_MODEL;

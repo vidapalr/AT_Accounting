@@ -4,8 +4,13 @@
  * Created (22 Dec 2026, tracker 1.76): add or change a Form 16 in My money > Business and tax. Choose the PDF and press
  * "Read it for me": the assistant reads the figures into the boxes (nothing is saved). Check every figure, change any
  * that are wrong, then Save; the PDF is kept privately with it. The figures can also be typed without a PDF.
+ * Change (22 Dec 2026 evening, owner's Form 16 came as Part A and Part B): Before: one PDF. Now: one or two PDFs are
+ * chosen together and read together; after reading, the screen says which tax year the Form 16 will be saved under
+ * (from its period), when that is not the year open on screen.
  */
 import { useRef, useState } from "react";
+
+import { taxYearLabel } from "@/lib/tax/tax-year";
 
 import SubmitButton from "@/components/SubmitButton";
 import { Field } from "@/components/ui";
@@ -23,15 +28,17 @@ export default function Form16Form({ taxYear, id, start }: { taxYear: number; id
   const set = (k: keyof Form16Text) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
 
   async function readIt() {
-    const file = fileRef.current?.files?.[0];
-    if (!file) { setMessage({ tone: "error", text: "Choose the Form 16 PDF first." }); return; }
+    const files = Array.from(fileRef.current?.files ?? []);
+    if (!files.length) { setMessage({ tone: "error", text: "Choose the Form 16 PDF first (Part A and Part B together if they are two files)." }); return; }
     setReading(true); setMessage(null);
     try {
-      const fd = new FormData(); fd.set("file", file);
+      const fd = new FormData(); for (const f of files) fd.append("file", f);
       const r = await readForm16Action(fd);
       if (r.ok) {
         setV(r.figures); setRead(true);
-        setMessage({ tone: "ok", text: "Read. Check every figure against the PDF and change any that are wrong, then press Save." });
+        const where = !id && r.year !== null && r.year !== taxYear
+          ? ` This Form 16 is for ${taxYearLabel(r.year)} (from its period), so it will be saved under ${taxYearLabel(r.year)}.` : "";
+        setMessage({ tone: "ok", text: `Read. Check every figure against the PDF and change any that are wrong, then press Save.${where}` });
       } else setMessage({ tone: "error", text: r.problem });
     } catch {
       setMessage({ tone: "error", text: "Could not read it just now. Try again, or type the figures." });
@@ -45,9 +52,9 @@ export default function Form16Form({ taxYear, id, start }: { taxYear: number; id
       <input type="hidden" name="tax_year" value={taxYear} />
       {id ? <input type="hidden" name="id" value={id} /> : null}
       <input type="hidden" name="read_by_assistant" value={read ? "1" : "0"} />
-      <Field label="Form 16 PDF" hint={id ? "Choose a PDF only to replace the one kept." : "Optional. Up to 5 MB. Kept privately; only you can open it."}>
+      <Field label="Form 16 PDF" hint={id ? "Choose PDFs only to replace the one kept." : "If Part A and Part B are two files, choose both together. Up to 5 MB each. Kept privately; only you can open it."}>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <input ref={fileRef} type="file" name="file" accept="application/pdf" />
+          <input ref={fileRef} type="file" name="file" accept="application/pdf" multiple />
           <button type="button" className="btn-link" onClick={readIt} disabled={reading}>{reading ? "Reading…" : "Read it for me"}</button>
         </div>
       </Field>
