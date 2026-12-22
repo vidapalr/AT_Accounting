@@ -70,3 +70,46 @@ test("D32-02: a link button that does not open the online shop is refused; the s
   assert.deepEqual(templateComponents(s, v, "img")[1], { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: "shop" }] });
   assert.throws(() => templateComponents(s, { ...v, link: "https://elsewhere.test/shop" }, "img"), /cannot open/);
 });
+
+// Added 22 Dec 2026 (owner: "we need to send the photos directly", choice "Swipeable cards").
+const card = (over = {}) => ({ components: [
+  { type: "HEADER", format: "IMAGE" }, { type: "BODY", text: "{{1}}" },
+  { type: "BUTTONS", buttons: [{ type: "URL", text: "See in shop", url: "https://shop.test/shop/{{1}}" }] }, ...(over.extra ?? []),
+].map((c) => (over[c.type] ? { ...c, ...over[c.type] } : c)) });
+const carousel = (cards, text = "Hi {{1}}, fresh arrivals at Abhiram Textiles, An Abhiram Group. Visit us: {{2}}") =>
+  ({ name: "new_stock_cards", language: "en", status: "APPROVED", components: [{ type: "BODY", text }, { type: "CAROUSEL", cards }] });
+const cv = (i) => ({ productName: `Product ${i}`, link: `https://shop.test/shop/${i}`, imageUrl: `https://shop.test/api/shop/media/${i}` });
+
+test("swipeable cards: a top line with name and location, then one card per product with its photo, name and own shop link", () => {
+  const s = templateShape(carousel([card(), card(), card()]));
+  assert.equal(s.ok, true, s.problem);
+  assert.equal(s.cards.count, 3);
+  const parts = templateComponents(s, { ...v, location: "Kukatpally, Hyderabad · Directions: https://maps.test/x" }, "unused", [cv(11), cv(12), cv(13)]);
+  assert.deepEqual(parts[0], { type: "body", parameters: [{ type: "text", text: "Padma" }, { type: "text", text: "Kukatpally, Hyderabad · Directions: https://maps.test/x" }] });
+  assert.equal(parts[1].type, "carousel");
+  assert.deepEqual(parts[1].cards[1], { card_index: 1, components: [
+    { type: "header", parameters: [{ type: "image", image: { link: "https://shop.test/api/shop/media/12" } }] },
+    { type: "body", parameters: [{ type: "text", text: "Product 12" }] },
+    { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: "12" }] },
+  ] });
+});
+
+test("swipeable cards: the number of products must match the cards; an empty location is refused, never sent blank", () => {
+  const s = templateShape(carousel([card(), card(), card()]));
+  assert.throws(() => templateComponents(s, { ...v, location: "x" }, "u", [cv(1), cv(2)]), /3 cards but 2 products/);
+  assert.throws(() => templateComponents(s, { ...v, location: "" }, "u", [cv(1), cv(2), cv(3)]), /Set-up > Brand/);
+});
+
+test("swipeable cards: templates that cannot be filled are refused in plain words", () => {
+  assert.match(templateShape(carousel([card()])).problem, /2 to 10 cards/);
+  assert.match(templateShape(carousel([card(), card({ HEADER: { format: "VIDEO" } })])).problem, /Card 2 .* no photo/);
+  assert.match(templateShape(carousel([card(), card({ BUTTONS: { buttons: [{ type: "URL", url: "https://old.test/{{1}}" }] } })])).problem, /Card 2: .*not your online shop/);
+  assert.match(templateShape(carousel([card(), card({ BODY: { text: "Fixed words" } })])).problem, /not all alike/);
+  assert.match(templateShape(carousel([card(), card()], "{{1}} {{2}} {{3}}")).problem, /at most 2/);
+  assert.match(templateShape({ ...carousel([card(), card()], "Hi {{customer_name}} at {{city}}"), parameterFormat: "NAMED" }).problem, /\{\{city\}\}/);
+  const named = templateShape({ ...carousel([card({ BODY: { text: "{{product_name}}" } }), card({ BODY: { text: "{{product_name}}" } })], "Hi {{customer_name}}, visit {{location}}"), parameterFormat: "NAMED" });
+  assert.equal(named.ok, true, named.problem);
+  const parts = templateComponents(named, { ...v, location: "Kukatpally" }, "u", [cv(1), cv(2)]);
+  assert.deepEqual(parts[0].parameters.map((p) => p.parameter_name), ["customer_name", "location"]);
+  assert.equal(parts[1].cards[0].components[1].parameters[0].parameter_name, "product_name");
+});

@@ -23,7 +23,7 @@ async function Chatbot({ searchParams }: Props) {
   const biz = user.legal_business_id;
 
   const [settings] = await db.execute<RowDataPacket[]>(
-    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN ('bot_enabled','bot_owner_numbers','bot_welcome_on','bot_shop_details','bot_welcome_photos','wa_broadcast_template','wa_broadcast_language','wa_broadcast_daily_max','wa_broadcast_rate_paise')`, [biz]);
+    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN ('bot_enabled','bot_owner_numbers','bot_welcome_on','bot_shop_details','bot_welcome_photos','wa_broadcast_template','wa_broadcast_cards_template','wa_broadcast_language','wa_broadcast_daily_max','wa_broadcast_rate_paise')`, [biz]);
   const s = new Map(settings.map((r) => [String(r.setting_key), String(r.setting_value)]));
   const enabled = s.get("bot_enabled") === "1";
   const auto = await autoSendSettings(biz);
@@ -73,13 +73,17 @@ async function Chatbot({ searchParams }: Props) {
       {isOwner && (
         <section style={box}>
           <h2 style={{ marginTop: 0 }}>New-stock messages to customers (automatic)</h2>
-          <p style={{ color: "#475569", marginTop: 0 }}>
-            Used by &ldquo;Send automatically on WhatsApp&rdquo; on the New stock page. You need a Marketing template with a photo at the top and three fill-ins in the body:
-            {" "}{"{{1}}"} customer first name, {"{{2}}"} product, {"{{3}}"} shop link. Put &ldquo;Reply STOP to stop offers&rdquo; in its footer.
-            {" "}Other shapes also work: no photo, 1 or 2 fill-ins, named fill-ins (only {"{{customer_name}}"}, {"{{products}}"} and {"{{link}}"}), or a link button that opens your online shop. The send page reads your template from WhatsApp and shows a &ldquo;Template check&rdquo; before sending.
-          </p>
+          {/* Changed 22 Dec 2026 (owner: photos as swipeable cards): the two templates explained as a short list. */}
+          <p style={{ color: "#475569", marginTop: 0 }}>Used by &ldquo;Send to all customers on WhatsApp&rdquo; on the New stock page. Create the templates in WhatsApp Manager (category Marketing), then type their names here.</p>
+          <ul style={{ color: "#475569", lineHeight: 1.7, marginTop: 0 }}>
+            <li><strong>Swipeable cards</strong> (recommended, type Carousel): a top line such as &ldquo;Hi {"{{1}}"}, fresh arrivals at our shop. Visit us: {"{{2}}"}&rdquo; ({"{{1}}"} first name, {"{{2}}"} your place and map link from Set-up &gt; Brand), then 2 to 10 cards, each with a photo, the words {"{{1}}"} (product name) and a &ldquo;See in shop&rdquo; button to your shop address followed by /shop/{"{{1}}"}.</li>
+            <li><strong>Single photo</strong>: used when there are fewer new products than cards. A photo at the top and up to three fill-ins: {"{{1}}"} first name, {"{{2}}"} products, {"{{3}}"} shop link (or named {"{{customer_name}}"}, {"{{products}}"}, {"{{link}}"}, {"{{location}}"}).</li>
+            <li>Put &ldquo;Reply STOP to stop offers&rdquo; in the template. The send page reads your templates from WhatsApp and shows a &ldquo;Template check&rdquo; before anything is sent.</li>
+          </ul>
           <form action={saveBroadcastSettingsAction} style={{ display: "grid", gap: 12, maxWidth: 460 }}>
-            <label>Approved template name<br /><input name="template" defaultValue={s.get("wa_broadcast_template") ?? ""} style={input} placeholder="new_stock" /></label>
+            {/* Added 22 Dec 2026 (owner: photos as swipeable cards). */}
+            <label>Swipeable cards template name (product photos customers swipe)<br /><input name="cards_template" defaultValue={s.get("wa_broadcast_cards_template") ?? ""} style={input} placeholder="new_stock_cards" /></label>
+            <label>Single-photo template name (used when there are fewer products than cards)<br /><input name="template" defaultValue={s.get("wa_broadcast_template") ?? ""} style={input} placeholder="new_stock" /></label>
             <label>Template language code (for example en or en_US)<br /><input name="language" defaultValue={s.get("wa_broadcast_language") ?? "en"} style={input} /></label>
             <label>Most messages per day<br /><input name="daily_max" type="number" min={0} max={1000} defaultValue={s.get("wa_broadcast_daily_max") ?? "200"} style={input} /></label>
             <label>What Meta charges per message, in rupees (for the cost estimate)<br /><input name="rate" defaultValue={s.get("wa_broadcast_rate_paise") ? (Number(s.get("wa_broadcast_rate_paise")) / 100).toFixed(2) : ""} style={input} placeholder="Look it up in WhatsApp Manager" /></label>

@@ -264,3 +264,42 @@ test("D31-03 retest: an old row made 'may have been sent' counts against today's
   const [[nulls]] = await pool.query("SELECT COUNT(*) AS n FROM acct_wa_broadcast_recipients WHERE broadcast_id = ? AND sent_at IS NULL", [r.id]);
   assert.equal(Number(nulls.n), 0);
 });
+
+// Added 22 Dec 2026 (owner: photos as swipeable cards).
+test("swipeable cards: the newest products fill the cards (the rest wait, named); every customer gets the same cards, in the order the page showed, with the location", { skip: !enabled }, async () => {
+  const c = await company(2, { events: [] });
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  const P = c.C * 10;
+  const names = ["Petticoat", "Handloom Pure Pattu", "Designer 3 Piece Set", "Cotton kurta"];
+  const eventIds = [];
+  for (const [i, name] of names.entries()) {
+    await pool.query("INSERT INTO acct_products (id, legal_business_id, division_id, category_id, product_code, product_name, show_in_shop, created_by) VALUES (?, ?, 1, 1, ?, ?, 1, 1)", [P + i, c.C, `P${i}`, name]);
+    await pool.query("INSERT INTO acct_product_media (legal_business_id, product_id, media_type, storage_key, mime_type, size_bytes, status, is_cover) VALUES (?, ?, 'IMAGE', ?, 'image/jpeg', 10, 'ACTIVE', 1)", [c.C, P + i, `k${P + i}`]);
+    const [e] = await pool.query("INSERT INTO acct_stock_events (legal_business_id, division_id, source_type, source_id, product_id, variant_id, quantity, status) VALUES (?, 1, 'PURCHASE', ?, ?, 1, 1, 'NEW')", [c.C, P + i, P + i]);
+    eventIds.push(e.insertId);
+  }
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const loaded = await data.loadArrival(c.C, eventIds);
+  assert.equal(loaded.products.length, 4);
+  const plan = data.planSend(loaded, 3);
+  assert.equal(plan.mode, "cards");
+  assert.deepEqual(plan.arrival.products.map((x) => x.name), ["Cotton kurta", "Designer 3 Piece Set", "Handloom Pure Pattu"], "newest first");
+  assert.deepEqual(plan.arrival.leftOut, [{ name: "Petticoat", why: "the 3 cards are full: it goes in the next send" }]);
+  assert.equal(plan.arrival.eventIds.length, 3, "the waiting product's arrival is not in this send");
+  assert.equal(data.planSend(loaded, 5).mode, "single", "fewer products than cards: the single-photo template");
+  const made = await send.createBroadcast(pool, { businessId: c.C, userId: 1, arrival: plan.arrival, template: "new_stock_cards", language: "en", expectedCount: 2, audience, cards: true });
+  assert.equal(made.ok, true);
+  const got = [];
+  const res = await send.sendNext(pool, { businessId: c.C, broadcastId: made.id, dailyMax: 100, shopBase: "https://shop.test", location: "Kukatpally · Directions: https://maps.test/x",
+    send: async (digits, template, language, values) => { got.push({ template, values }); return { ok: true, id: `w${got.length}` }; } });
+  assert.equal(res.state, "done");
+  assert.equal(got.length, 2);
+  for (const g of got) {
+    assert.equal(g.template, "new_stock_cards");
+    assert.equal(g.values.location, "Kukatpally · Directions: https://maps.test/x");
+    assert.deepEqual(g.values.cards.map((x) => x.productName), ["Cotton kurta", "Designer 3 Piece Set", "Handloom Pure Pattu"]);
+    assert.equal(g.values.cards[0].link, `https://shop.test/shop/${P + 3}`);
+  }
+  const [ev] = await pool.query("SELECT product_id, status FROM acct_stock_events WHERE legal_business_id = ? ORDER BY id", [c.C]);
+  assert.deepEqual(ev.map((e) => e.status), ["NEW", "SHARED", "SHARED", "SHARED"], "the petticoat waits for the next send");
+});
