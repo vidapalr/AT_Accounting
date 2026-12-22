@@ -9,6 +9,7 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { claimOperation, opKeyOf, recordOperation } from "@/lib/operation-keys";
 import { requireAccess } from "@/lib/auth";
+import { deliveryPlaceAllowed } from "@/lib/purchase-order-data";
 import { orderProgress } from "@/lib/purchase-order-progress";
 import { todayInIndia } from "@/lib/reports/money";
 import { nextCode } from "@/lib/codes";
@@ -62,7 +63,7 @@ export async function savePurchaseOrderAction(form: FormData): Promise<void> {
   }));
   const lines = parseOrderLines(rows);
 
-  if (!supplierId || !locationId) redirect(`${back}?error=${encodeURIComponent("Choose the supplier and the warehouse")}`);
+  if (!supplierId || !locationId) redirect(`${back}?error=${encodeURIComponent("Choose the supplier and where the goods arrive")}`);
   if (!validDate(orderDate) || (expected && !validDate(expected))) redirect(`${back}?error=${encodeURIComponent("Check the dates")}`);
   if (!lines) redirect(`${back}?error=${encodeURIComponent("Add at least one item with a quantity and a price. Each item can be used once")}`);
 
@@ -77,11 +78,13 @@ export async function savePurchaseOrderAction(form: FormData): Promise<void> {
     const used = await claimOperation(conn, businessId, opKey, user.id);
     if (used?.link) return used.link;
     const [sup] = await conn.execute<RowDataPacket[]>(`SELECT id FROM acct_suppliers WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [businessId, supplierId]);
-    const [loc] = await conn.execute<RowDataPacket[]>(
-      `SELECT id FROM acct_inventory_locations WHERE legal_business_id = ? AND division_id = ? AND id = ? AND location_type = 'CENTRAL_WAREHOUSE' AND status = 'ACTIVE'`,
-      [businessId, divisionId, locationId]
-    );
-    if (sup.length !== 1 || loc.length !== 1) throw new Stop("That supplier or warehouse is not available");
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (22 Dec 2026, tracker 1.79): Before: only the central warehouse. Now: the warehouse or a shop (RETAIL) of
+     * this company and division that is active and that this person may buy into; another company's, another
+     * division's or a closed place is refused.
+     */
+    if (sup.length !== 1 || !(await deliveryPlaceAllowed(conn, user, divisionId, locationId))) throw new Stop("That supplier or delivery place is not available");
     const [vars] = await conn.execute<RowDataPacket[]>(
       `SELECT id, unit_of_measure FROM acct_product_variants WHERE legal_business_id = ? AND division_id = ? AND status = 'ACTIVE' AND id IN (${lines.map(() => "?").join(",")})`,
       [businessId, divisionId, ...lines.map((l) => l.variantId)]

@@ -82,7 +82,7 @@ export function checkDraft(kind: string, p: DraftPayload, today: string): { ok: 
       const supplierId = id(p.supplierId);
       const locationId = id(p.locationId);
       if (!supplierId) return bad("Choose the supplier (supplierId from find_suppliers).");
-      if (!locationId) return bad("Choose the warehouse (locationId from find_places).");
+      if (!locationId) return bad("Choose where the goods arrive: a warehouse or a shop (locationId from find_places).");
       const date = DATE.test(String(p.date ?? "")) && String(p.date) <= today ? String(p.date) : today;
       const payload: DraftPayload = {
         supplierId, supplierName: str(p.supplierName, 150), locationId, date, lines: ls, note: str(p.note, 300),

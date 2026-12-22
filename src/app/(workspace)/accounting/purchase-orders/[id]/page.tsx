@@ -37,7 +37,7 @@ async function Content({ params, searchParams }: Props) {
 
   const [rows] = await db.execute<Row[]>(
     `SELECT o.*, DATE_FORMAT(o.order_date, '%Y-%m-%d') AS od, DATE_FORMAT(o.expected_date, '%Y-%m-%d') AS ed,
-            s.supplier_name, s.mobile, s.whatsapp_number, w.location_name, ph.purchase_no
+            s.supplier_name, s.mobile, s.whatsapp_number, w.location_name, w.location_type, ph.purchase_no
        FROM acct_purchase_orders o
        JOIN acct_suppliers s ON s.id = o.supplier_id
        JOIN acct_inventory_locations w ON w.id = o.location_id
@@ -79,7 +79,7 @@ async function Content({ params, searchParams }: Props) {
     lines.map((l) => `• ${name(l)} (${l.sku}) × ${qty(l.quantity)} @ ₹${Number(l.unit_cost)}`).join("\n") +
     `\nTotal ${rupees(total)}.` + (o.ed ? ` Please deliver by ${pretty(String(o.ed))}.` : "") + (o.remarks ? `\n${o.remarks}` : "") + `\nPlease confirm. Thank you!`;
 
-  const choices = open ? await loadOrderChoices(businessId, divisionId) : null;
+  const choices = open ? await loadOrderChoices(user, divisionId) : null;
 
   return (
     <main style={{ padding: 16, maxWidth: 900 }}>
@@ -87,7 +87,7 @@ async function Content({ params, searchParams }: Props) {
       <h1 style={{ marginBottom: 4 }}>{String(o.order_no)} · {String(o.supplier_name)}</h1>
       <p style={{ color: "#64748b", marginTop: 0 }}>
         {STATUS[String(o.status)] ?? String(o.status)} · ordered {pretty(String(o.od))}
-        {o.ed ? ` · expected ${pretty(String(o.ed))}` : ""} · deliver to {String(o.location_name)}
+        {o.ed ? ` · expected ${pretty(String(o.ed))}` : ""} · deliver to {String(o.location_name)}{o.location_type === "RETAIL" ? " (shop)" : ""}
       </p>
       {query.saved && SAVED[query.saved] && <p style={{ color: "#166534", fontSize: 17 }}>{SAVED[query.saved]}</p>}
       {query.error && <p style={{ color: "#b91c1c", fontSize: 17 }}>{query.error.slice(0, 300)}</p>}

@@ -157,6 +157,8 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
       return {
         shops: branches.map((r) => ({ branchId: Number(r.id), name: r.branch_name })),
         warehouses: locs.filter((r) => r.location_type === "CENTRAL_WAREHOUSE").map((r) => ({ locationId: Number(r.id), name: r.location_name })),
+        // Tracker 1.79 (22 Dec 2026): goods can arrive straight into a shop too (purchases and purchase orders).
+        shopStockPlaces: locs.filter((r) => r.location_type === "RETAIL").map((r) => ({ locationId: Number(r.id), name: r.location_name })),
         cashDrawers: cash.map((r) => ({ drawerId: Number(r.id), account: `CASH:${r.id}`, name: r.cash_name })),
         banksThatPay: banks.map((r) => ({ account: `BANK:${r.id}`, name: r.bank_name })),
         letters: LETTER_TYPES.map((t) => ({ letterType: t.key, name: t.label })),
