@@ -100,13 +100,18 @@ export async function recordExpensePaymentAction(
    * one-time reference required. Before: saved here with no reference, so a double click paid twice.
    */
   const ownerRaw = String(form.get("owner_account_id") ?? "");
+  // Change (22 Dec 2026, tracker 1.71), Ravi Shanker Vidapalapati: the scheduled payment this form settles, if opened
+  // from Due to pay. Before: none. Checked and marked paid inside the save (expense-payment-save.ts).
+  const scheduledRaw = String(form.get("scheduled_id") ?? "");
+  const scheduledId = /^[1-9]\d{0,15}$/.test(scheduledRaw) ? Number(scheduledRaw) : null;
   const { result, why } = await saveExpensePaymentCore(db, user, {
     expenseId, source, method, date, amount: amount!, accountKind, accountId, partyId, reference,
     ownerAccountId: /^[1-9]\d*$/.test(ownerRaw) ? Number(ownerRaw) : null, cashNotes: String(form.get("cash_notes") ?? ""),
-    opKey: moneyFormKey(form),
+    opKey: moneyFormKey(form), scheduledId,
   });
 
   if (result === "recorded") {
+    if (scheduledId) refreshScreens("/accounting/due-to-pay");
     // Review D16e (16 Dec 2026): a failed page refresh never turns a saved payment into an error.
     refreshScreens("/accounting/expenses", returnUrl, "/accounting/account-balances", "/accounting/sales-purchase-report");
   }

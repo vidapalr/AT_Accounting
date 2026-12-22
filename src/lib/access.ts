@@ -317,6 +317,9 @@ export function canOpenPath(who: Who, path: string): boolean {
   // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026): "All purchases" too. Before: only the entry and detail
   // pages. Now: also the list, which shows such a login only the bills of its own shops (requireBuyer + purchase-list).
   if (/^\/accounting\/(purchases(\/\d+)?|purchase-bills)$/.test(clean) && canAccess(who, "shop_buying")) return true;
+  // Author: Ravi Shanker Vidapalapati. Added 22 Dec 2026 (tracker 1.71): Due to pay lists planned expense payments and
+  // supplier payments; open to anyone who may see either (the page shows each person only the kinds they may see).
+  if (clean === "/accounting/due-to-pay") return canAccess(who, "expenses") || canAccess(who, "purchases");
   const feature = featureForPath(path);
   return feature !== null && canAccess(who, feature);
 }

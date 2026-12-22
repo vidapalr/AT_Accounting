@@ -15,6 +15,7 @@ import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { findAfterError } from "@/lib/commit-recovery";
 import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { paidDateProblem } from "@/lib/money-date";
+import { markSchedulePaid, settleSchedule } from "@/lib/scheduled-payments";
 import { todayInIndia } from "@/lib/format";
 
 function toPaise(value: string): bigint {
@@ -27,6 +28,8 @@ const money = (value: bigint) => `${value / 100n}.${String(value % 100n).padStar
 export type ExpensePaymentInput = {
   expenseId: number; source: string; method: string; date: string; amount: bigint; accountKind: string; accountId: number;
   partyId: number; reference: string; ownerAccountId: number | null; cashNotes: string; opKey: string | null;
+  /** The scheduled payment (Due to pay) this payment settles, if any (tracker 1.71). */
+  scheduledId?: number | null;
 };
 
 export async function saveExpensePaymentCore(pool: Pool, user: { id: number; legal_business_id: number }, i: ExpensePaymentInput): Promise<{ result: string; why?: string }> {
@@ -101,7 +104,21 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
 
     const expense = expenses[0];
 
-    if (!expense || expense.status !== "CONFIRMED") {
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (22 Dec 2026, tracker 1.71): paying a scheduled payment. Before: none. Now: the plan is locked here, after
+     * the company and the expense (the same order as everywhere), and must still be SCHEDULED for this expense and this
+     * amount; otherwise nothing is saved and the reason is shown. It is marked PAID below, in this same transaction,
+     * so the payment and the plan's status are saved together or not at all.
+     */
+    if (expense && expense.status === "CONFIRMED" && i.scheduledId) {
+      refusal = await settleSchedule(conn, businessId, i.scheduledId, { kind: "EXPENSE", targetId: expenseId, divisionId: null, amount });
+      if (refusal) result = "schedule";
+    }
+
+    if (result === "schedule") {
+      // refused above; nothing saved
+    } else if (!expense || expense.status !== "CONFIRMED") {
       result = "not-confirmed";
     } else {
       const [totals] = await conn.execute<RowDataPacket[]>(
@@ -289,6 +306,7 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
             [businessId, user.id, insertedPayment.insertId, JSON.stringify({ expenseId, date, source, method, amount: money(amount) })]
           );
           await recordOperation(conn, businessId, i.opKey, { type: "EXPENSE_PAYMENT", id: insertedPayment.insertId, no: null, link: `/accounting/expenses/${expenseId}` });
+          if (i.scheduledId) await markSchedulePaid(conn, businessId, i.scheduledId, { type: "EXPENSE_PAYMENT", id: insertedPayment.insertId, no: null, date, userId: user.id });
           await conn.commit();
           result = "recorded";
         }

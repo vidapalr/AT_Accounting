@@ -9,12 +9,14 @@ import { requireAccess } from "@/lib/auth";
 import { getActiveDivisionId } from "@/lib/division-context";
 import { billCreditSql } from "@/lib/supplier-ledger";
 import { todayInIndia } from "@/lib/reports/money";
+import { dmy } from "@/lib/format";
 import { paySupplierAction } from "@/lib/supplier-pay-actions";
+import { loadSchedules } from "@/lib/scheduled-payments";
 import SubmitButton from "@/components/SubmitButton";
 import PaidFromPicker, { type PaidFromOption } from "@/components/PaidFromPicker";
 import { box } from "@/lib/ui/styles";
 
-type Props = { searchParams: Promise<{ supplier?: string; result?: string; why?: string }> };
+type Props = { searchParams: Promise<{ supplier?: string; result?: string; why?: string; scheduled?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 const paise = (v: unknown): bigint => {
@@ -78,9 +80,12 @@ async function Content({ searchParams }: Props) {
   const owing = suppliers.filter((s) => (due.get(Number(s.id)) ?? 0n) > 0n);
 
   const supplierId = /^[1-9]\d*$/.test(query.supplier ?? "") ? Number(query.supplier) : null;
+  // Tracker 1.71 (22 Dec 2026): the plan this page pays, when opened from Due to pay (same supplier and division only).
+  const planRows = supplierId && /^[1-9]\d{0,15}$/.test(query.scheduled ?? "") ? await loadSchedules(db, user, "due", ["SUPPLIER"], Number(query.scheduled)) : [];
+  const plan = Array.isArray(planRows) ? planRows.find((r) => r.targetId === supplierId && (r.divisionId === null || r.divisionId === divisionId)) : undefined;
   const supplier = suppliers.find((s) => Number(s.id) === supplierId);
   // Review D17 (17 Dec 2026): a refusal that names the drawer and the amount is shown in full.
-  const message = query.result === "no-cash" && query.why ? `Not saved: ${query.why.slice(0, 400)}` : query.result ? MESSAGES[query.result] : null;
+  const message = (query.result === "no-cash" || query.result === "schedule") && query.why ? `Not saved: ${query.why.slice(0, 400)}` : query.result ? MESSAGES[query.result] : null;
   // Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.59): "sent for approval" and "already sent" are not errors, so not red.
   const calm = query.result === "sent-for-approval" || query.result === "already-sent";
   const tone = calm ? "#166534" : "#b91c1c";
@@ -148,15 +153,25 @@ async function Content({ searchParams }: Props) {
         {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D2-02): one-time token; a double tap above the limit sends one approval request. */}
         <input type="hidden" name="submit_token" value={randomUUID()} />
         <input type="hidden" name="supplier_id" value={String(supplier.id)} />
+        {/* Author: Ravi Shanker Vidapalapati. Added 22 Dec 2026 (tracker 1.71): paying a planned payment from Due to pay.
+            The form carries the plan; the save checks it and marks it paid with the payment, or saves nothing. */}
+        {query.scheduled && !plan && <p role="alert" style={{ color: "#92400e" }}>That planned payment is no longer waiting to be paid here (paid, cancelled, changed, or in another division). Check Due to pay.</p>}
+        {plan && (
+          <p style={{ padding: 10, borderRadius: 8, background: "#eff6ff" }}>
+            Paying the planned payment of <strong>{rupees(plan.amount)}</strong> due {dmy(plan.dueDate)}, planned from {plan.accountName || (plan.source === "OWNER_PERSONAL" ? "your own pocket" : plan.source)}. Choose where it is paid from below; it is dated today and checked again now.
+            <input type="hidden" name="scheduled_id" value={plan.id} />
+          </p>
+        )}
+        {!plan && <p><Link href={`/accounting/due-to-pay?add=SUPPLIER&target=${supplier.id}`}>Pay on a later day instead</Link></p>}
         <section style={box}>
           <label>Amount paid (₹), as one payment
-            <input name="amount" required inputMode="decimal" placeholder="26000" style={input} />
+            <input name="amount" required inputMode="decimal" placeholder="26000" style={input} defaultValue={plan ? `${plan.amount / 100n}${plan.amount % 100n ? `.${String(plan.amount % 100n).padStart(2, "0")}` : ""}` : undefined} />
           </label>
           <label style={{ display: "block", marginTop: 12 }}>Date paid
             <input type="date" name="payment_date" required defaultValue={todayInIndia()} style={input} />
           </label>
           <label style={{ display: "block", marginTop: 12 }}>How
-            <select name="payment_method" required defaultValue="" style={input}>
+            <select name="payment_method" required defaultValue={plan?.method ?? ""} style={input}>
               <option value="">Choose</option>
               <option value="BANK_TRANSFER">Bank transfer</option>
               <option value="UPI">UPI</option>

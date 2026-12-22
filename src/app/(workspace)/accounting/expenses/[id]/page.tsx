@@ -14,10 +14,12 @@ import {
 import { openVoucherAction } from "@/lib/voucher-actions";
 import { assignExpenseBranchAction } from "@/lib/expense-branch-actions";
 import { voucherTypeFor } from "@/lib/voucher-math";
+import { loadSchedules } from "@/lib/scheduled-payments";
+import { dmy, inrPaise } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ result?: string; why?: string }>;
+  searchParams: Promise<{ result?: string; why?: string; scheduled?: string }>;
 };
 
 function money(value: string | number): string {
@@ -30,8 +32,16 @@ function money(value: string | number): string {
 async function Content({ params, searchParams }: Props) {
   const user = await requireAccess("expenses");
   const { id } = await params;
-  const { result, why } = await searchParams;
+  const { result, why, scheduled } = await searchParams;
   const expenseId = Number(id);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (22 Dec 2026, tracker 1.71): opened from Due to pay with ?scheduled=<id>: the payment form is filled from
+   * that plan (amount, from where, how) and carries it, so the save checks it and marks it paid with the payment.
+   * Before: none. A plan of another expense, or one no longer scheduled, is not used (said on screen).
+   */
+  const planRows = scheduled && /^[1-9]\d{0,15}$/.test(scheduled) ? await loadSchedules(db, user, "due", ["EXPENSE"], Number(scheduled)) : [];
+  const plan = Array.isArray(planRows) ? planRows.find((r) => r.targetId === expenseId) : undefined;
 
   if (!Number.isSafeInteger(expenseId) || expenseId <= 0) {
     notFound();
@@ -200,6 +210,7 @@ async function Content({ params, searchParams }: Props) {
             : result === "unknown" ? "The connection was lost while saving, and it could not yet be confirmed whether it was saved. Do NOT enter it again yet: look at the payments below in a minute. Only if it is not there, enter it again."
             : result === "invalid-method" ? "Payment not saved: the way of paying does not fit where the money came from (a bank is paid by UPI, transfer, card or cheque; a cash drawer or investor cash only in cash)."
             : result === "future-date" ? `Payment not saved: ${why ?? "the date cannot be after today."}`
+            : result === "schedule" ? `Payment not saved: ${why ?? "the planned payment cannot be paid now."}`
             : result === "no-cash" ? `Payment not saved: ${why ?? "not enough cash in the drawer."}`
             : result === "already" ? "Already saved (the form was sent twice). Nothing was paid twice."
             : result === "needs-check" ? `This form was saved before, but that payment now differs (${why ?? "see the list"}). Nothing was saved again; check the payments below.`
@@ -223,6 +234,14 @@ async function Content({ params, searchParams }: Props) {
           }}
         >
           <h2>Add Payment</h2>
+          {scheduled && !plan && <p style={{ margin: 0, color: "#92400e" }}>That planned payment is no longer waiting to be paid (paid, cancelled or changed). Check Due to pay.</p>}
+          {plan && (
+            <p style={{ margin: 0, padding: 10, borderRadius: 8, background: "#eff6ff" }}>
+              Paying the planned payment of <strong>{inrPaise(plan.amount)}</strong> due {dmy(plan.dueDate)}. It is dated today and checked again now; Due to pay marks it paid.
+              <input type="hidden" name="scheduled_id" value={plan.id} />
+            </p>
+          )}
+          {!plan && <p style={{ margin: 0 }}><Link href={`/accounting/due-to-pay?add=EXPENSE&target=${expenseId}`}>Pay on a later day instead</Link></p>}
           <input type="hidden" name="submit_token" value={randomUUID()} />{/* 1.70: one-time reference, a new one each time the page is shown */}
           <input
             type="hidden"
@@ -242,7 +261,7 @@ async function Content({ params, searchParams }: Props) {
 
           <label>
             Payment Source
-            <select name="payment_source" required defaultValue="">
+            <select name="payment_source" required defaultValue={plan?.source ?? ""}>
               <option value="">Select source</option>
               <option value="BUSINESS_BANK">Group Bank</option>
               <option value="BUSINESS_CASH">Group / Shop Cash</option>
@@ -254,7 +273,7 @@ async function Content({ params, searchParams }: Props) {
 
           <label>
             Payment Method
-            <select name="payment_method" defaultValue="CASH">
+            <select name="payment_method" defaultValue={plan?.method ?? "CASH"}>
               <option value="CASH">Cash</option>
               <option value="UPI">UPI</option>
               <option value="BANK_TRANSFER">Bank Transfer</option>
@@ -266,7 +285,7 @@ async function Content({ params, searchParams }: Props) {
 
           <label>
             Paying Bank or Cash Account
-            <select name="account_id" defaultValue="">
+            <select name="account_id" defaultValue={plan?.bankAccountId ? `BANK:${plan.bankAccountId}` : plan?.cashAccountId ? `CASH:${plan.cashAccountId}` : ""}>
               <option value="">
                 No bank/cash account — Investor Cash or Owner Personal only
               </option>
@@ -318,6 +337,7 @@ async function Content({ params, searchParams }: Props) {
               max={Number(remaining).toFixed(2)}
               step="0.01"
               required
+              defaultValue={plan ? (Number(plan.amount) / 100).toFixed(2) : undefined}
             />
           </label>
 
