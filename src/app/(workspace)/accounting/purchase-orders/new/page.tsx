@@ -12,7 +12,7 @@ type Props = { searchParams: Promise<{ error?: string }> };
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("purchases");
   const divisionId = await getActiveDivisionId(user);
-  const choices = await loadOrderChoices(user.legal_business_id, divisionId);
+  const choices = await loadOrderChoices(user, divisionId);
   const { error } = await searchParams;
   return (
     <main style={{ padding: 16, maxWidth: 900 }}>

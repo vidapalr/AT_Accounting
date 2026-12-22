@@ -26,7 +26,8 @@ export default function PurchaseOrderForm({ choices, order, today }: { choices: 
       {order && <input type="hidden" name="order_id" value={order.id} />}
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
         <QuickSupplierSelect initialSuppliers={choices.suppliers} selectedSupplierId={order ? String(order.supplierId) : ""} />
-        <label>Deliver to
+        {/* Tracker 1.79 (22 Dec 2026): the main store or straight to a shop. */}
+        <label>Where the goods arrive (main store or a shop)
           <select name="location_id" required defaultValue={order ? String(order.locationId) : choices.locations.length === 1 ? String(choices.locations[0].id) : ""} style={control}>
             <option value="" disabled>Choose…</option>
             {choices.locations.map((l) => <option key={l.id} value={l.id}>{l.location_name}</option>)}

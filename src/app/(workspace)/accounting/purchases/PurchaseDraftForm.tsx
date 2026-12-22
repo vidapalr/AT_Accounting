@@ -243,7 +243,8 @@ export default function PurchaseDraftForm({
         </label>
 
         <label className={styles.field}>
-          Stock goes to
+          {/* Tracker 1.79 (22 Dec 2026): plain words; a shop can receive its own goods straight away. */}
+          Where the goods arrive (main store, or straight into a shop)
           <select
             name="location_id"
             required
