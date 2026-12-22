@@ -104,8 +104,8 @@ export default async function DueToPayPage({ searchParams }: Props) {
             </div>
           )}
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            {canPlan("EXPENSE") && <Link className="btn-link-primary" href={`${PAGE}?add=EXPENSE`}>Plan an expense payment</Link>}
-            {canPlan("SUPPLIER") && <Link className="btn-link-primary" href={`${PAGE}?add=SUPPLIER`}>Plan a supplier payment</Link>}
+            {canPlan("EXPENSE") && <Link className="btn-link btn-link-primary" href={`${PAGE}?add=EXPENSE`}>Plan an expense payment</Link>}
+            {canPlan("SUPPLIER") && <Link className="btn-link btn-link-primary" href={`${PAGE}?add=SUPPLIER`}>Plan a supplier payment</Link>}
           </div>
 
           {add && choices && (
@@ -175,7 +175,7 @@ export default async function DueToPayPage({ searchParams }: Props) {
                           {show === "due" ? (
                             canPlan(r.kind) ? (
                               <div style={{ display: "grid", gap: 6 }}>
-                                <Link className="btn-link-primary" href={payLink(r)}>Pay</Link>
+                                <Link className="btn-link btn-link-primary" href={payLink(r)}>Pay</Link>
                                 <Link href={`${PAGE}?edit=${r.id}`}>Change</Link>
                                 <form action={cancelScheduleAction} style={{ display: "flex", gap: 6 }}>
                                   <input type="hidden" name="id" value={r.id} /><input type="hidden" name="version" value={r.version} />
