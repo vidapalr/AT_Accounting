@@ -85,3 +85,21 @@ test("nothing at all: no income, no tax, nothing paid", () => {
   assert.equal(t.estimate.total, 0n);
   assert.equal(t.balance, 0n);
 });
+
+// Added 22 Dec 2026 evening (owner's real Form 16: Assessment Year 2026-27, refused with only "status 400").
+test("the tax year of a Form 16 comes from its period, not its assessment year", async () => {
+  const { form16Year } = await import("../src/lib/my-money-tax.ts");
+  assert.equal(form16Year({ periodFrom: "2025-04-01", periodTo: "2026-03-31" }), 2025, "Assessment Year 2026-27 is the year 2025-26");
+  assert.equal(form16Year({ periodFrom: "2026-04-01", periodTo: "2026-09-30" }), 2026);
+  assert.equal(form16Year({ periodFrom: "2025-10-01", periodTo: "2026-05-31" }), null, "spanning two years: no year");
+  assert.equal(form16Year({ periodFrom: null, periodTo: "2026-03-31" }), null);
+  assert.deepEqual(checkForm16({ ...good, periodFrom: "2025-04-01", periodTo: "2026-03-31" }, 2025), []);
+});
+
+test("a refusal from the assistant service gives its own reason, short and on one line", async () => {
+  const { aiRefusalReason } = await import("../src/lib/my-money-tax.ts");
+  assert.equal(aiRefusalReason({ type: "error", error: { type: "invalid_request_error", message: "model: \n x does not support PDF input" } }), "model: x does not support PDF input");
+  assert.equal(aiRefusalReason({ error: { message: "a".repeat(500) } }).length, 200);
+  assert.equal(aiRefusalReason(null), "");
+  assert.equal(aiRefusalReason({ error: "text" }), "");
+});

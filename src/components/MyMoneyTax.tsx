@@ -40,8 +40,9 @@ export default function MyMoneyTax({ year, thisYear, b, form16s, tax, editId, me
         {year < thisYear && <Link href={`${base}&year=${year + 1}`}>{taxYearLabel(year + 1)} →</Link>}
       </p>
       {message === "saved" && <Notice tone="ok">Form 16 saved.</Notice>}
+      {message === "saved-other" && <Notice tone="ok">Form 16 saved under {taxYearLabel(year)}, the year of its period. You are now looking at {taxYearLabel(year)}.</Notice>}
       {message === "removed" && <Notice tone="ok">Form 16 taken off this year.</Notice>}
-      {message && message !== "saved" && message !== "removed" && <Notice tone="error">{message.slice(0, 400)}</Notice>}
+      {message && !["saved", "saved-other", "removed"].includes(message) && <Notice tone="error">{message.slice(0, 400)}</Notice>}
 
       <Section title="What the business gave you">
         {!b.started ? <p style={muted}>This tax year has not started yet.</p> : (

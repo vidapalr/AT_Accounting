@@ -11,8 +11,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { parseRupees } from "@/lib/reports/money";
-import { MAX_DOCUMENT_SIZE } from "@/lib/document-storage";
-import { checkForm16, type Form16Figures } from "@/lib/my-money-tax";
+import { form16Files, joinPdfs } from "@/lib/form16-files";
+import { checkForm16, form16Year, type Form16Figures } from "@/lib/my-money-tax";
 import { removeForm16, saveForm16 } from "@/lib/my-money-business-data";
 import { readForm16Pdf } from "@/lib/ai/form16-reader";
 
@@ -22,17 +22,20 @@ const PAGE = "/accounting/my-money";
 export type Form16Text = { employerName: string; employerTan: string; periodFrom: string; periodTo: string; grossSalary: string; exemptions: string; standardDeduction: string; taxableSalary: string; tds: string };
 const rupeeText = (p: bigint) => (p === 0n ? "" : `${p / 100n}${p % 100n ? `.${String(p % 100n).padStart(2, "0")}` : ""}`);
 
-export async function readForm16Action(form: FormData): Promise<{ ok: true; figures: Form16Text } | { ok: false; problem: string }> {
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (22 Dec 2026 evening, owner's Form 16 came as Part A and Part B): Before: one PDF. Now: one or two PDFs read
+ * together, and the tax year found from the period on the Form 16 is returned so the screen can say where it goes.
+ */
+export async function readForm16Action(form: FormData): Promise<{ ok: true; figures: Form16Text; year: number | null } | { ok: false; problem: string }> {
   await requireGroupOwner();
-  const file = form.get("file");
-  if (!(file instanceof File) || file.size === 0) return { ok: false, problem: "Choose the Form 16 PDF first." };
-  if (file.size > MAX_DOCUMENT_SIZE) return { ok: false, problem: "The PDF is bigger than 5 MB." };
-  const buffer = Buffer.from(await file.arrayBuffer());
-  if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") return { ok: false, problem: "That file is not a PDF." };
-  const r = await readForm16Pdf(buffer);
+  const files = await form16Files(form);
+  if (!files.ok) return files;
+  if (files.buffers.length === 0) return { ok: false, problem: "Choose the Form 16 PDF first (Part A and Part B together if they are two files)." };
+  const r = await readForm16Pdf(files.buffers);
   if (!r.ok) return r;
   const f = r.figures;
-  return { ok: true, figures: {
+  return { ok: true, year: form16Year(f), figures: {
     employerName: f.employerName, employerTan: f.employerTan ?? "", periodFrom: f.periodFrom ?? "", periodTo: f.periodTo ?? "",
     grossSalary: rupeeText(f.grossSalary), exemptions: rupeeText(f.exemptions), standardDeduction: rupeeText(f.standardDeduction),
     taxableSalary: rupeeText(f.taxableSalary), tds: rupeeText(f.tds),
@@ -57,19 +60,33 @@ export async function saveForm16Action(form: FormData): Promise<void> {
     periodFrom: text("period_from", 10) || null, periodTo: text("period_to", 10) || null,
     grossSalary, exemptions, standardDeduction, taxableSalary, tds,
   };
-  const problems = checkForm16(f, year);
-  if (problems.length) redirect(`${back}&f16=${encodeURIComponent(problems.join(" "))}`);
-  const file = form.get("file");
-  let upload: { buffer: Buffer; name: string } | null = null;
-  if (file instanceof File && file.size > 0) {
-    if (file.size > MAX_DOCUMENT_SIZE) redirect(`${back}&f16=${encodeURIComponent("The PDF is bigger than 5 MB.")}`);
-    upload = { buffer: Buffer.from(await file.arrayBuffer()), name: file.name };
-  }
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (22 Dec 2026 evening, owner's Form 16 for Assessment Year 2026-27 was opened under 2026-27):
+   * Before: saved under the year open on screen, so a period in another year was refused. Now: a new Form 16 whose
+   * period lies in one tax year is saved under that year, and the screen opens there and says so. A Form 16 being
+   * changed stays in its year (its dates are checked against it). Why: the period decides the year, not the screen.
+   */
   const id = Number(form.get("id")) || null;
-  const r = await saveForm16(db, { businessId: user.legal_business_id, ownerId: user.id, taxYear: year, id, f, readByAssistant: form.get("read_by_assistant") === "1", file: upload });
-  if (!r.ok) redirect(`${back}&f16=${encodeURIComponent(r.problem)}`);
+  const periodYear = form16Year(f);
+  const saveYear = !id && periodYear !== null ? periodYear : year;
+  const problems = checkForm16(f, saveYear);
+  if (problems.length) redirect(`${back}&f16=${encodeURIComponent(problems.join(" "))}`);
+  const files = await form16Files(form);
+  if (!files.ok) redirect(`${back}&f16=${encodeURIComponent(files.problem)}`);
+  let upload: { buffer: Buffer; name: string } | null = null;
+  if (files.buffers.length) {
+    try {
+      upload = { buffer: await joinPdfs(files.buffers), name: files.names.join(" + ").slice(0, 200) };
+    } catch {
+      redirect(`${back}&f16=${encodeURIComponent("These PDFs could not be put together. Choose just one of them, or save without the PDF.")}`);
+    }
+  }
+  const r = await saveForm16(db, { businessId: user.legal_business_id, ownerId: user.id, taxYear: saveYear, id, f, readByAssistant: form.get("read_by_assistant") === "1", file: upload });
+  const there = `${PAGE}?tab=tax&year=${saveYear}`;
+  if (!r.ok) redirect(`${there}&f16=${encodeURIComponent(r.problem)}`);
   revalidatePath(PAGE);
-  redirect(`${back}&f16=saved`);
+  redirect(`${there}&f16=${saveYear === year ? "saved" : "saved-other"}`);
 }
 
 export async function removeForm16Action(form: FormData): Promise<void> {
