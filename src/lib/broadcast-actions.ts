@@ -56,7 +56,7 @@ export async function startBroadcastAction(form: FormData) {
   if (!template) redirect(`${back}&error=template`);
   // Owner 18:40 (#132012): the template must be readable and fillable before a paid list is made.
   const tplRead = await loadTemplate(template, settings.wa_broadcast_language || "en");
-  if (!tplRead.ok || !templateShape(tplRead.template).ok) redirect(`${back}&error=template-shape`);
+  if (!tplRead.ok || !templateShape(tplRead.template, shopBaseUrl()).ok) redirect(`${back}&error=template-shape`);
   const arrival = await loadArrival(businessId, ids);
   if ("error" in arrival) redirect(`${back}&error=arrival`);
   if (!arrival.imageId) redirect(`${back}&error=photo`);
@@ -88,10 +88,12 @@ function templateSender(): Sender {
   const shapes = new Map<string, Promise<Shape | { ok: false; problem: string }>>();
   return async (digits, template, language, values, image) => {
     const key = `${template}|${language}`;
-    if (!shapes.has(key)) shapes.set(key, loadTemplate(template, language).then((t) => (t.ok ? templateShape(t.template) : t)));
+    if (!shapes.has(key)) shapes.set(key, loadTemplate(template, language).then((t) => (t.ok ? templateShape(t.template, shopBaseUrl()) : t)));
     const shape = await shapes.get(key)!;
     if (!shape.ok) return { ok: false, stop: true, reason: shape.problem };
-    return sendWhatsAppTemplateParts(digits, template, language, templateComponents(shape, values, image));
+    let parts: Record<string, unknown>[];
+    try { parts = templateComponents(shape, values, image); } catch (e) { return { ok: false, stop: true, reason: e instanceof Error ? e.message : "The link could not be made." }; }
+    return sendWhatsAppTemplateParts(digits, template, language, parts);
   };
 }
 

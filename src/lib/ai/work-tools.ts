@@ -202,6 +202,15 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
        *    later attempt of the same WhatsApp message can see that its draft is already saved (staff-whatsapp.ts).
        * Before 143/144 are run, the draft is saved with what the table has (no key, or no source).
        */
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (22 Dec 2026, review D29-02 retest): the money account is read from the database by its number, and the
+       * draft carries the real name. Before: the name the assistant wrote was trusted, so a draft saying "Drawer 1" with
+       * the number of Drawer 2 matched an action for Drawer 1. Now: an unknown or closed account refuses the draft, and
+       * the comparison uses the real name of the account the number points to.
+       */
+      const real = await realAccount(db, b, kind, checked.payload);
+      if (!real.ok) return { saved: false, problem: real.problem };
       const payloadJson = JSON.stringify(checked.payload);
       const ref = ctx.messageId ? `wa:${ctx.messageId}` : ctx.requestId ? `chat:${ctx.requestId}` : null;
       const sender = ref ?? `who:${ctx.userId ?? ""}:${ctx.fromPhone ?? ""}`;
@@ -298,4 +307,30 @@ export async function customersWhoOwe(db: Pool, businessId: number, limit: numbe
     .filter((c) => c.owes > 0.5)
     .sort((a, b) => b.owes - a.owes)
     .slice(0, limit);
+}
+
+/** Puts the real name of the draft's money account (by its number, this company, active) into the draft. */
+async function realAccount(db: Pool, b: number, kind: string, p: Record<string, unknown>): Promise<{ ok: true } | { ok: false; problem: string }> {
+  const cash = async (id: number) => {
+    const [r] = await db.execute<Row[]>(`SELECT cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [b, id]);
+    return r[0] ? String(r[0].cash_name) : null;
+  };
+  if (kind === "SHOP_SPENDING") {
+    const name = await cash(Number(p.drawerId));
+    if (name === null) return { ok: false, problem: `There is no open cash drawer number ${String(p.drawerId)}. Use find_places; nothing was saved.` };
+    p.drawerName = name;
+  } else if (kind === "STAFF_ADVANCE") {
+    const m = /^(CASH|BANK):(\d+)$/.exec(String(p.account ?? ""));
+    if (!m) return { ok: false, problem: "The account must be CASH:n or BANK:n from find_places; nothing was saved." };
+    let name: string | null;
+    if (m[1] === "CASH") name = await cash(Number(m[2]));
+    else {
+      const [r] = await db.execute<Row[]>(
+        `SELECT bank_name FROM acct_bank_accounts WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE' AND ownership_type = 'BUSINESS'`, [b, Number(m[2])]);
+      name = r[0] ? String(r[0].bank_name) : null;
+    }
+    if (name === null) return { ok: false, problem: `There is no open account ${String(p.account)}. Use find_places; nothing was saved.` };
+    p.accountName = name;
+  }
+  return { ok: true };
 }

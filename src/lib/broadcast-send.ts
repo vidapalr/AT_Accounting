@@ -85,7 +85,18 @@ export type BatchResult = { state: "more" | "done" | "limit" | "stopped"; sent: 
  */
 export type Sender = (digits: string, template: string, language: string, values: { firstName: string; products: string; link: string }, imageUrl: string) => Promise<SendResult & { stop?: boolean }>;
 
+/** Gives a time to "May have been sent" rows that have none (made by release 2026-12-21-g), so they count today. */
+async function giveTimes(q: Queryable, businessId: number): Promise<void> {
+  await q.execute(`UPDATE acct_wa_broadcast_recipients SET sent_at = NOW() WHERE legal_business_id = ? AND status = 'UNKNOWN' AND sent_at IS NULL`, [businessId]);
+}
+
 /** Today's messages that count against the daily limit: sent, being sent, and may-have-been-sent. */
+/*
+ * Change (22 Dec 2026, review D31-03 retest): a message made "May have been sent" from an old row with no sending time
+ * now gets the time it was found (sent_at = COALESCE(sent_at, NOW())), so it counts against that day's limit. Before:
+ * with no time it was never counted. Rows already made so (by release 2026-12-21-g) are given that time by settle and
+ * sendNext.
+ */
 export async function countedToday(q: Queryable, businessId: number): Promise<number> {
   const [r] = await q.execute<Row[]>(
     `SELECT COUNT(*) AS n FROM acct_wa_broadcast_recipients
@@ -132,9 +143,10 @@ export async function sendNext(pool: Pool, o: {
   if (!bc[0]) return { state: "stopped", sent: 0, failed: 0, unknown: 0, left: 0, message: "List not found." };
   // A message left "being sent" for a while: the page or server stopped after claiming it. It may have gone out.
   await pool.execute(
-    `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?
+    `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?, sent_at = COALESCE(sent_at, NOW())
       WHERE broadcast_id = ? AND status = 'SENDING' AND (sent_at IS NULL OR sent_at < NOW() - INTERVAL ${STALE_MINUTES} MINUTE)`,
     [UNKNOWN_REASON, o.broadcastId]);
+  await giveTimes(pool, o.businessId);
   // Review D31-03 (21 Dec 2026): the earlier version claimed a message ("SENDING") without a time; such a row left by an
   // interrupted send now becomes "May have been sent" too (above: sent_at IS NULL), never sent again by itself.
 
@@ -171,7 +183,7 @@ export async function sendNext(pool: Pool, o: {
       await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'SENT', wa_message_id = ?, sent_at = NOW(), error_reason = NULL WHERE id = ? AND status IN ('SENDING','UNKNOWN')`, [r.id ?? null, c.id]);
     } else if (r.uncertain) {
       unknown += 1;
-      await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ? WHERE id = ? AND status = 'SENDING'`, [UNKNOWN_REASON, c.id]);
+      await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?, sent_at = COALESCE(sent_at, NOW()) WHERE id = ? AND status = 'SENDING'`, [UNKNOWN_REASON, c.id]);
     } else {
       failed += 1;
       await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'FAILED', error_code = ?, error_reason = ? WHERE id = ? AND status = 'SENDING'`,
@@ -195,9 +207,10 @@ export async function sendNext(pool: Pool, o: {
  */
 export async function settle(pool: Pool, businessId: number, broadcastId: number): Promise<void> {
   const [bc] = await pool.execute<Row[]>(`SELECT status FROM acct_wa_broadcasts WHERE legal_business_id = ? AND id = ?`, [businessId, broadcastId]);
+  await giveTimes(pool, businessId);
   if (!bc[0] || String(bc[0].status) !== "SENDING") return;
   await pool.execute(
-    `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?
+    `UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', error_reason = ?, sent_at = COALESCE(sent_at, NOW())
       WHERE broadcast_id = ? AND legal_business_id = ? AND status = 'SENDING' AND (sent_at IS NULL OR sent_at < NOW() - INTERVAL ${STALE_MINUTES} MINUTE)`,
     [UNKNOWN_REASON, broadcastId, businessId]);
   if ((await leftOf(pool, broadcastId)) === 0) await finish(pool, businessId, broadcastId, { sent: 0, failed: 0, unknown: 0 });

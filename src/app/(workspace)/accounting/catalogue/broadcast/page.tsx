@@ -7,6 +7,7 @@ import { requireGroupOwner } from "@/lib/auth";
 import { audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
 import { loadTemplate } from "@/lib/bot/wa-connection";
 import { templateShape } from "@/lib/bot/template-shape";
+import { shopBaseUrl } from "@/lib/shop-url";
 import { estimatePaise, roomLeft } from "@/lib/broadcast-math";
 import { startBroadcastAction, sendBroadcastTestAction } from "@/lib/broadcast-actions";
 import { card as box } from "@/lib/ui/styles";
@@ -51,7 +52,7 @@ async function Content({ searchParams }: Props) {
   const aud = ready && arrival && !("error" in arrival) ? await audienceFor(businessId, sendIds) : null;
   // Owner 18:40 (#132012): the approved template is read from WhatsApp and checked before anything is sent.
   const tplRead = ready && arrival && !("error" in arrival) && settings.wa_broadcast_template ? await loadTemplate(settings.wa_broadcast_template, settings.wa_broadcast_language || "en") : null;
-  const tpl = tplRead ? (tplRead.ok ? templateShape(tplRead.template) : { ok: false as const, problem: tplRead.problem }) : null;
+  const tpl = tplRead ? (tplRead.ok ? templateShape(tplRead.template, shopBaseUrl()) : { ok: false as const, problem: tplRead.problem }) : null;
   const max = Number(settings.wa_broadcast_daily_max ?? 0);
   const today = ready ? await sentToday(businessId) : 0;
   const rate = settings.wa_broadcast_rate_paise ? Number(settings.wa_broadcast_rate_paise) : null;

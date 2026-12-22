@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 process.env.ANTHROPIC_API_KEY ??= "synthetic-test-key"; // read when the assistant code loads; the provider is faked below
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const B = 870000 + Math.floor(Math.random() * 4000) * 2;
+const D1 = B * 10 + 1, D2 = B * 10 + 2; // the company's two cash drawers (22 Dec 2026)
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 let pool, runTool, customerBalances, runWorkTool, claimMessage, finishMessage, companyForMessage;
 
@@ -34,6 +35,11 @@ before(async () => {
   ({ customerBalances } = await import("../src/lib/customer-balance.ts"));
   ({ claimMessage, finishMessage, companyForMessage } = await import("../src/lib/whatsapp-inbox.ts"));
   await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [B, `Draft test ${B}`]);
+  // Added 22 Dec 2026 (review D29-02 retest): drafts are checked against real drawers, so the company has two.
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by)
+                    VALUES (?, ?, 'C1', 'Drawer 1', 'SHOP_CASH', 'Counter', 1, 1), (?, ?, 'C2', 'Drawer 2', 'SHOP_CASH', 'Counter', 2, 1)`, [D1, B, D2, B]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
 });
 after(async () => {
   if (!enabled) return;
@@ -45,6 +51,7 @@ after(async () => {
   await pool.query("DELETE FROM acct_customers WHERE legal_business_id = ?", [B]);
   await pool.query("DELETE h FROM acct_whatsapp_inbox_history h JOIN acct_whatsapp_inbox i ON i.id = h.inbox_id WHERE i.provider_message_id LIKE ?", [`wamid.${runId}%`]);
   await pool.query("DELETE FROM acct_whatsapp_inbox WHERE provider_message_id LIKE ?", [`wamid.${runId}%`]);
+  await pool.query("DELETE FROM acct_cash_accounts WHERE legal_business_id = ?", [B]); // added 22 Dec 2026
   await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
 });
@@ -188,13 +195,13 @@ test("D25-F03 regression: a Reports-only person is not offered or answered dues;
 test("D26-02 regression: one chat request worded two ways by the assistant gives one draft; the request itself runs once", { skip: !enabled }, async () => {
   const start = await draftsFor();
   const chat = { source: "CHAT", fromPhone: null, userId: null, requestId: `req-${runId}-26` };
-  const spend = (note) => ({ kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note } });
+  const spend = (note) => ({ kind: "SHOP_SPENDING", details: { amount: "200", drawerId: D1, drawerName: "Shop drawer", kind: "TRANSPORT", note } });
   await plan(ctx(chat), [{ kind: "SHOP_SPENDING", summary: "auto fare 200", expect: { amount: 200 } }, { kind: "SHOP_SPENDING", summary: "tea 50", expect: { amount: 50 } }]);
   await plan(ctx({ ...chat, requestId: `req-${runId}-27` }), [{ kind: "SHOP_SPENDING", summary: "auto fare 200", expect: { amount: 200 } }]);
   const both = await Promise.all([runWorkTool(pool, ctx(chat), "save_draft", spend("Auto fare")), runWorkTool(pool, ctx(chat), "save_draft", spend("Auto transport fare"))]);
   assert.equal(both[0].draftId, both[1].draftId, "the same expense, worded two ways: one draft");
   assert.equal(await draftsFor(), start + 1);
-  const other = await runWorkTool(pool, ctx(chat), "save_draft", { kind: "SHOP_SPENDING", details: { amount: "50", drawerId: 1, drawerName: "Shop drawer", kind: "SUPPLIES", note: "Tea" } });
+  const other = await runWorkTool(pool, ctx(chat), "save_draft", { kind: "SHOP_SPENDING", details: { amount: "50", drawerId: D1, drawerName: "Shop drawer", kind: "SUPPLIES", note: "Tea" } });
   assert.notEqual(other.draftId, both[0].draftId, "a second, different action in the same request is its own draft");
   const again = await runWorkTool(pool, ctx({ ...chat, requestId: `req-${runId}-27` }), "save_draft", spend("Auto fare"));
   assert.notEqual(again.draftId, both[0].draftId, "a separate request for the same amount is a genuine second expense");
@@ -220,7 +227,7 @@ test("D27-01 regression: a draft saved by the earlier version is found on retry,
   const { createHash } = await import("node:crypto");
   const req = `req-${runId}-legacy`;
   const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: req });
-  const details = { amount: "200", drawerId: 1, drawerName: "Shop drawer", kind: "TRANSPORT", note: "Auto fare" };
+  const details = { amount: "200", drawerId: D1, drawerName: "Shop drawer", kind: "TRANSPORT", note: "Auto fare" };
   const { checkDraft } = await import("../src/lib/ai/draft-kinds.ts");
   const checked = checkDraft("SHOP_SPENDING", details, "2026-12-20");
   const payload = JSON.stringify(checked.payload);
@@ -272,7 +279,7 @@ test("D29-02 regression: a draft that does not match the action's amount, person
   const { pendingActions } = await import("../src/lib/ai/action-plan.ts");
   const ref = `req-${runId}-d29`;
   const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref });
-  const spend = (amount) => ({ kind: "SHOP_SPENDING", details: { amount, drawerId: 1, drawerName: "Shop drawer", kind: "OTHER", note: "expense" } });
+  const spend = (amount) => ({ kind: "SHOP_SPENDING", details: { amount, drawerId: D1, drawerName: "Shop drawer", kind: "OTHER", note: "expense" } });
   const noAmount = await plan(c, [{ kind: "SHOP_SPENDING", summary: "expense" }]);
   assert.equal(noAmount.listed, false, "a money action must say its amount");
   assert.match(noAmount.problem, /amount/);
@@ -291,7 +298,7 @@ test("D29-02 regression: a draft that does not match the action's amount, person
   const ref2 = `req-${runId}-d29b`;
   const c2 = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref2 });
   await plan(c2, [{ kind: "STAFF_ADVANCE", summary: "advance Ravi", expect: { amount: 500, person: "Ravi", date: "2026-12-19" } }]);
-  const adv = (name, date) => ({ kind: "STAFF_ADVANCE", details: { employeeId: 1, employeeName: name, amount: "500", account: "CASH:1", date } });
+  const adv = (name, date) => ({ kind: "STAFF_ADVANCE", details: { employeeId: 1, employeeName: name, amount: "500", account: `CASH:${D1}`, date } });
   assert.match((await runWorkTool(pool, c2, "save_draft", adv("Suresh", "2026-12-19"))).problem, /person Suresh but the message named Ravi/);
   assert.match((await runWorkTool(pool, c2, "save_draft", adv("Ravi Kumar", "2026-12-18"))).problem, /date 2026-12-18 but the message said 2026-12-19/);
   const ok2 = await runWorkTool(pool, c2, "save_draft", adv("Ravi Kumar", "2026-12-19"));
@@ -342,18 +349,39 @@ test("D29-02 retest: a missing person, a date the draft cannot keep, or another 
   const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref });
   await plan(c, [{ kind: "SHOP_SPENDING", summary: "200 to Ravi from drawer 1 on 19 Dec", expect: { amount: 200, person: "Ravi", date: "2026-12-19", account: "Drawer 1" } }]);
   const spend = (d) => ({ kind: "SHOP_SPENDING", details: { amount: "200", kind: "OTHER", note: "x", ...d } });
-  const bad = await runWorkTool(pool, c, "save_draft", spend({ drawerId: 2, drawerName: "Drawer 2" }));
+  const bad = await runWorkTool(pool, c, "save_draft", spend({ drawerId: D2, drawerName: "Drawer 2" }));
   assert.equal(bad.saved, false);
   assert.match(bad.problem, /no person in the draft but the message named Ravi/);
   assert.match(bad.problem, /date 2026-12-20 but the message said 2026-12-19/, "a spending draft is dated the day it is saved");
-  assert.match(bad.problem, /account Drawer 2 2 but the message said Drawer 1/);
+  assert.match(bad.problem, /account Drawer 2 but the message said Drawer 1/);
   assert.equal((await pendingActions(pool, B, `chat:${ref}`)).length, 1, "still to do");
 
   const ref2 = `req-${runId}-d29r2`;
   const c2 = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref2 });
   await plan(c2, [{ kind: "SHOP_SPENDING", summary: "200 to Ravi from drawer 1 today", expect: { amount: 200, person: "Ravi", date: "2026-12-20", account: "Drawer 1" } }]);
-  assert.match((await runWorkTool(pool, c2, "save_draft", spend({ drawerId: 1, drawerName: "Drawer 1" }))).problem, /no person/);
-  const ok = await runWorkTool(pool, c2, "save_draft", spend({ drawerId: 1, drawerName: "Drawer 1", payee: "Ravi" }));
+  assert.match((await runWorkTool(pool, c2, "save_draft", spend({ drawerId: D1, drawerName: "Drawer 1" }))).problem, /no person/);
+  const ok = await runWorkTool(pool, c2, "save_draft", spend({ drawerId: D1, drawerName: "Drawer 1", payee: "Ravi" }));
   assert.equal(ok.saved, true, JSON.stringify(ok));
   assert.equal((await pendingActions(pool, B, `chat:${ref2}`)).length, 0);
+});
+
+// Added 22 Dec 2026 (review D29-02 retest, D32 round). On d231674 a draft naming "Drawer 1" with the number of Drawer 2
+// matched an action for Drawer 1.
+test("D29-02 retest (D32): the drawer is checked by its real number; a wrong name cannot pass, an unknown number is refused", { skip: !enabled }, async () => {
+  const { pendingActions } = await import("../src/lib/ai/action-plan.ts");
+  const ref = `req-${runId}-d32`;
+  const c = ctx({ source: "CHAT", fromPhone: null, userId: null, requestId: ref });
+  await plan(c, [{ kind: "SHOP_SPENDING", summary: "200 from drawer 1", expect: { amount: 200, account: "Drawer 1" } }]);
+  const spend = (d) => ({ kind: "SHOP_SPENDING", details: { amount: "200", kind: "OTHER", note: "x", ...d } });
+  const lie = await runWorkTool(pool, c, "save_draft", spend({ drawerId: D2, drawerName: "Drawer 1" }));
+  assert.equal(lie.saved, false);
+  assert.match(lie.problem, /account Drawer 2 but the message said Drawer 1/);
+  const unknown = await runWorkTool(pool, c, "save_draft", spend({ drawerId: 999999999, drawerName: "Drawer 1" }));
+  assert.match(unknown.problem, /no open cash drawer number 999999999/);
+  assert.equal((await pendingActions(pool, B, `chat:${ref}`)).length, 1, "still to do");
+  const ok = await runWorkTool(pool, c, "save_draft", spend({ drawerId: D1, drawerName: "anything" }));
+  assert.equal(ok.saved, true);
+  const [[d]] = await pool.query("SELECT payload_json FROM acct_ai_drafts WHERE id = ?", [ok.draftId]);
+  const payload = typeof d.payload_json === "string" ? JSON.parse(d.payload_json) : d.payload_json;
+  assert.equal(payload.drawerName, "Drawer 1", "the draft shows the drawer's real name");
 });

@@ -233,3 +233,34 @@ test("#132012: when the template cannot be used, nothing is sent and the person 
   assert.deepEqual(await status(r.id), { QUEUED: 2 });
   assert.equal(await send.countedToday(pool, c.C), 0);
 });
+
+// Added 22 Dec 2026 (review D32-03). On d231674 a customer removed and added again with the same number (a new
+// customer number) was listed again for arrivals the old record had already received.
+test("D32-03: a customer removed and added again with the same number is not sent the same arrivals again", { skip: !enabled }, async () => {
+  const c = await company(2);
+  const r = await make(c);
+  await run(c, r.id, fakeOk([]));
+  const [first] = c.customers;
+  const [[old]] = await pool.query("SELECT phone FROM acct_customers WHERE id = ?", [first]);
+  await pool.query("DELETE FROM acct_customers WHERE id = ?", [first]);
+  const [again] = await pool.query("INSERT INTO acct_customers (legal_business_id, customer_code, full_name, phone, whatsapp_opt_in, created_by) VALUES (?, 'CUS-again', 'Same person', ?, 1, 1)", [c.C, old.phone]);
+  const aud = await data.audienceFor(c.C, c.arrival.eventIds);
+  assert.equal(aud.todo.some((x) => x.id === again.insertId), false, "known by the number");
+  assert.equal(aud.todo.length, 0);
+});
+
+// Added 22 Dec 2026 (review D31-03 retest). On d231674 an old row made "may have been sent" kept no time and was left
+// out of today's count.
+test("D31-03 retest: an old row made 'may have been sent' counts against today's limit", { skip: !enabled }, async () => {
+  const c = await company(3);
+  const r = await make(c);
+  await pool.query("UPDATE acct_wa_broadcast_recipients SET status = 'SENDING', sent_at = NULL WHERE broadcast_id = ? ORDER BY id LIMIT 1", [r.id]);
+  // And one already made UNKNOWN with no time by the previous release.
+  await pool.query("UPDATE acct_wa_broadcast_recipients SET status = 'UNKNOWN', sent_at = NULL WHERE broadcast_id = ? AND status = 'QUEUED' ORDER BY id LIMIT 1", [r.id]);
+  const calls = [];
+  await run(c, r.id, fakeOk(calls), 3);
+  assert.equal(calls.length, 1, "only the third customer");
+  assert.equal(await send.countedToday(pool, c.C), 3, "both old rows count today, with the one sent");
+  const [[nulls]] = await pool.query("SELECT COUNT(*) AS n FROM acct_wa_broadcast_recipients WHERE broadcast_id = ? AND sent_at IS NULL", [r.id]);
+  assert.equal(Number(nulls.n), 0);
+});

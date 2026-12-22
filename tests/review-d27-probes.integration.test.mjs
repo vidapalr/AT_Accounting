@@ -36,6 +36,8 @@ test("D27-01 old migration-144 draft survives retry on 145 without duplicate",{ 
    // Changed: the lookup of the same request's drafts by what they do answers as MySQL would (none here); other
    // statements (the request's list of actions) answer as before migration 147.
    if(sql.includes("SELECT id, payload_json FROM acct_ai_drafts"))return [[],[]];
+   // Changed 22 Dec 2026 (review D29-02 retest): the drawer is read by its number, as MySQL would answer for drawer 1.
+   if(sql.includes("FROM acct_cash_accounts"))return [[{cash_name:"Shop drawer"}],[]];
    throw Object.assign(Error("Table doesn't exist"),{code:"ER_NO_SUCH_TABLE"});
  }};
  const ctx={businessId:1,userId:2,source:"CHAT",today:"2026-12-21",shop:"Demo",requestId:"request-synthetic-1"};

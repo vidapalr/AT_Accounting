@@ -16,6 +16,7 @@ process.env.WHATSAPP_ACCESS_TOKEN ??= "synthetic-token";
 process.env.WHATSAPP_PHONE_NUMBER_ID ??= "synthetic-sender";
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
 const W = 860000 + Math.floor(Math.random() * 4000) * 2, OTHER = W + 1;
+const DRAWER = W * 10 + 1; // the company's cash drawer (22 Dec 2026)
 const run = `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
 const PN = `pn-${run}`;
 const STAFF = "98765" + String(10000 + Math.floor(Math.random() * 89999)).slice(0, 5);
@@ -72,6 +73,10 @@ before(async () => {
   ({ processWebhook } = await import("../src/lib/whatsapp-message.ts"));
   inbox = await import("../src/lib/whatsapp-inbox.ts");
   for (const id of [W, OTHER]) await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [id, `WA retry ${id}`]);
+  // Added 22 Dec 2026 (review D29-02 retest): drafts are checked against a real drawer.
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_cash_accounts (id, legal_business_id, cash_code, cash_name, cash_type, custodian_name, gl_account_id, created_by) VALUES (?, ?, 'C1', 'Shop', 'SHOP_CASH', 'Counter', 1, 1)`, [DRAWER, W]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   await pool.query("INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value) VALUES (?, 'wa_phone_number_id', ?)", [W, PN]);
   await pool.query("INSERT INTO acct_employees (legal_business_id, full_name, monthly_salary, created_by, status, whatsapp_number) VALUES (?, 'Ravi staff', 0, 1, 'ACTIVE', ?)", [W, STAFF]);
 });
@@ -82,6 +87,7 @@ after(async () => {
   await pool.query("DELETE FROM acct_whatsapp_inbox WHERE provider_message_id LIKE ?", [`wamid.${run}%`]);
   for (const id of [W, OTHER]) {
     for (const t of ["acct_ai_drafts", "acct_ai_request_actions", "acct_employees", "acct_business_settings", "acct_audit_events"]) await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [id]);
+    await pool.query("DELETE FROM acct_cash_accounts WHERE legal_business_id = ?", [id]); // added 22 Dec 2026
     await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [id]);
   }
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
@@ -123,7 +129,7 @@ test("D26-05 regression: two requests in one message, the first saved, then the 
   assert.equal((await row(id)).status, "FAILED");
   assert.equal((await drafts(id)).length, 1, "the first part was saved before the failure");
   asked = [];
-  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s", name: "save_draft", input: { kind: "SHOP_SPENDING", details: { amount: "200", drawerId: 1, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
+  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s", name: "save_draft", input: { kind: "SHOP_SPENDING", details: { amount: "200", drawerId: DRAWER, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
   // The assistant also saves the first part again, in other words: it is recognised as the same draft.
   ai = [saveNote("Received 3 Kanchi sarees"), spend, finished];
   assert.equal(await processWebhook(delivery(id, words), W), false);
@@ -252,7 +258,7 @@ test("D27-04 regression: the assistant says everything is saved but one listed a
   assert.equal(r.status, "FAILED");
   assert.match(String(r.last_error), /^Not finished: 200 on transport/);
   assert.deepEqual(sent, [], "no 'everything is saved' reply went to the staff member");
-  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s2", name: "save_draft", input: { kind: "SHOP_SPENDING", action: 2, details: { amount: "200", drawerId: 1, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
+  const spend = { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu-s2", name: "save_draft", input: { kind: "SHOP_SPENDING", action: 2, details: { amount: "200", drawerId: DRAWER, drawerName: "Shop", kind: "TRANSPORT", note: "transport" } } }] };
   ai = [spend, { stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] }];
   assert.equal(await processWebhook(delivery(id, words), W), false);
   r = await row(id);

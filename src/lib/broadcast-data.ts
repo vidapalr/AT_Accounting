@@ -123,13 +123,16 @@ export async function audienceFor(businessId: number, eventIds: number[], q: Pic
    */
   const ids = [...new Set(eventIds.filter((n) => Number.isSafeInteger(n) && n > 0))];
   if (ids.length === 0) return { todo: [], alreadyGot: 0 };
+  // Review D32-03 (22 Dec 2026): matched by customer AND by mobile number, so a customer removed and added again with
+  // the same number (a new customer number) is still known to have it. Before: by customer number only.
   const [had] = await q.execute<Row[]>(
-    `SELECT DISTINCT r.customer_id FROM acct_wa_broadcast_recipients r
+    `SELECT DISTINCT r.customer_id, r.phone FROM acct_wa_broadcast_recipients r
        JOIN acct_wa_broadcasts b ON b.id = r.broadcast_id AND b.legal_business_id = r.legal_business_id
       WHERE r.legal_business_id = ? AND r.status IN ('QUEUED','SENDING','SENT','UNKNOWN')
         AND (${ids.map(() => "FIND_IN_SET(?, REPLACE(b.event_ids, ' ', ''))").join(" OR ")})`,
     [businessId, ...ids.map(String)]);
   const got = new Set(had.map((r) => Number(r.customer_id)));
+  const gotPhone = new Set(had.map((r) => String(r.phone ?? "").replace(/\D/g, "").slice(-10)).filter((p) => p.length === 10));
   const [rows] = await q.execute<Row[]>(
     `SELECT c.id, c.full_name, c.phone
        FROM acct_customers c
@@ -137,7 +140,7 @@ export async function audienceFor(businessId: number, eventIds: number[], q: Pic
       ORDER BY EXISTS (SELECT 1 FROM acct_sales_headers s WHERE s.legal_business_id = c.legal_business_id AND s.customer_id = c.id) DESC,
                EXISTS (SELECT 1 FROM acct_whatsapp_inbox w WHERE w.legal_business_id = c.legal_business_id AND BINARY RIGHT(w.from_phone, 10) = BINARY c.phone) DESC,
                c.id`, [businessId]);
-  const todo = rows.filter((r) => !got.has(Number(r.id)));
+  const todo = rows.filter((r) => !got.has(Number(r.id)) && !gotPhone.has(String(r.phone)));
   return { todo: todo.map((r) => ({ id: Number(r.id), name: String(r.full_name), phone: String(r.phone) })), alreadyGot: rows.length - todo.length };
 }
 

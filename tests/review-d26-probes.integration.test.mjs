@@ -55,6 +55,8 @@ function draftDb() {
   // from the drafts kept here, as MySQL would) and the request's list of actions (answered as before migration 147).
   if(sql.includes("SELECT id, payload_json FROM acct_ai_drafts"))return [[...saved.values()].filter(d=>d.ref===p[1]).map(d=>({id:d.id,payload_json:d.payload})),[]];
   if(sql.includes("acct_ai_request_actions"))throw Object.assign(Error("Table doesn't exist"),{code:"ER_NO_SUCH_TABLE"});
+  // Changed 22 Dec 2026 (review D29-02 retest): the drawer is read by its number, as MySQL would answer for drawer 1.
+  if(sql.includes("FROM acct_cash_accounts"))return [[{cash_name:"Shop drawer"}],[]];
   throw Error("unexpected SQL");
  }};
 }
