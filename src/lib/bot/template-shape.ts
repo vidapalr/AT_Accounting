@@ -8,9 +8,9 @@
  *
  * Our values, in order of preference: the customer's first name, the product words, the shop link.
  * - 3 fill-ins: name, products, link. 2: name, products. 1: products. More than 3: refused.
- * - Named fill-ins are matched by their words: name/customer -> first name; product/item/arrival/stock -> products;
- *   link/url/shop -> link; any other name is refused (we would not know what to put there).
- * - A link button with a fill-in gets the part of the link after the button's own address (for example "shop").
+ * - Named fill-ins: only the exact names in NAMED_FILL_INS (review D32-01, 22 Dec 2026); others are refused.
+ * - A link button must open the online shop's own address (review D32-02); one with a fill-in gets the rest of the
+ *   shop link after the button's address (for example "shop").
  * - A photo header gets the product photo; a header with text fill-ins, a video or a document is refused.
  */
 
@@ -26,16 +26,29 @@ export type Shape =
 
 const placeholders = (text: string) => [...text.matchAll(/\{\{\s*([^}\s]+)\s*\}\}/g)].map((m) => m[1]);
 
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (22 Dec 2026, review D32-01): Before: a named fill-in was matched by words inside it ("name" first), so
+ * {{product_name}} got the customer's name, and a fourth named fill-in was accepted. Now: only these exact names are
+ * filled; any other name is refused, and at most three named fill-ins.
+ */
+export const NAMED_FILL_INS: Record<string, keyof Values> = {
+  customer_name: "firstName", name: "firstName", first_name: "firstName",
+  products: "products", product: "products", product_name: "products", items: "products", arrivals: "products",
+  link: "link", shop_link: "link", url: "link",
+};
 function keyForName(name: string): keyof Values | null {
-  const n = name.toLowerCase();
-  if (/(name|customer|person)/.test(n)) return "firstName";
-  if (/(product|item|arrival|stock|saree|collection|what)/.test(n)) return "products";
-  if (/(link|url|shop|site|web)/.test(n)) return "link";
-  return null;
+  return Object.hasOwn(NAMED_FILL_INS, name.toLowerCase()) ? NAMED_FILL_INS[name.toLowerCase()] : null;
 }
 
 /** How to fill this template with our values, or why it cannot be filled. */
-export function templateShape(t: TemplateInfo): Shape {
+/*
+ * Change (22 Dec 2026, review D32-02): shopBase (the online shop's address, e.g. https://shop.example.in) is required.
+ * Before: a link button with an old website address passed the check and customers got a wrong link. Now: every link
+ * button must open the shop's own address; a button whose address (with its fill-in) cannot become the shop link is
+ * refused before anything is sent.
+ */
+export function templateShape(t: TemplateInfo, shopBase: string): Shape {
   if (t.status && t.status.toUpperCase() !== "APPROVED") return { ok: false, problem: `The template "${t.name}" is ${t.status.toLowerCase()} in WhatsApp Manager, not approved yet.` };
   const header = t.components.find((c) => String(c.type).toUpperCase() === "HEADER");
   const body = t.components.find((c) => String(c.type).toUpperCase() === "BODY");
@@ -51,10 +64,11 @@ export function templateShape(t: TemplateInfo): Shape {
   let fill: Array<{ key: keyof Values; name: string | null }>;
   if (named) {
     const unique = [...new Set(names)];
+    if (unique.length > 3) return { ok: false, problem: `The template has ${unique.length} named fill-ins; the app fills at most 3 ({{customer_name}}, {{products}}, {{link}}).` };
     fill = [];
     for (const n of unique) {
       const key = keyForName(n);
-      if (!key) return { ok: false, problem: `The template has a fill-in {{${n}}} the app cannot fill. Use {{customer_name}}, {{products}} and {{link}} (any of them).` };
+      if (!key) return { ok: false, problem: `The template has a fill-in {{${n}}} the app cannot fill. Use only {{customer_name}}, {{products}} and {{link}}.` };
       fill.push({ key, name: n });
     }
   } else {
@@ -65,11 +79,19 @@ export function templateShape(t: TemplateInfo): Shape {
   }
   let button: { index: number; base: string } | null = null;
   const btns = t.components.find((c) => String(c.type).toUpperCase() === "BUTTONS")?.buttons ?? [];
+  const shop = shopBase.replace(/\/+$/, "");
+  const opensShop = (url: string) => url === shop || url.startsWith(`${shop}/`);
   for (let i = 0; i < btns.length; i += 1) {
     const b = btns[i];
-    if (String(b.type).toUpperCase() === "URL" && b.url && placeholders(b.url).length > 0) {
+    if (String(b.type).toUpperCase() !== "URL" || !b.url) continue;
+    if (placeholders(b.url).length > 0) {
       if (button) return { ok: false, problem: "The template has two link buttons with fill-ins; use one." };
-      button = { index: i, base: b.url.replace(/\{\{[^}]*\}\}.*$/, "") };
+      const base = b.url.replace(/\{\{[^}]*\}\}.*$/, "");
+      // The part we fill goes after the base; the base must already be the shop's address.
+      if (!(base === `${shop}/` || opensShop(base))) return { ok: false, problem: `The template's link button opens ${base}, not your online shop (${shop}). Change the button in WhatsApp Manager.` };
+      button = { index: i, base };
+    } else if (!opensShop(b.url)) {
+      return { ok: false, problem: `The template's link button opens ${b.url}, not your online shop (${shop}). Change the button in WhatsApp Manager.` };
     }
   }
   const words = [photo ? "photo at the top" : "no photo", `${fill.length} fill-in${fill.length === 1 ? "" : "s"}${named ? " (named)" : ""}`, ...(button ? ["a link button"] : [])];
@@ -78,14 +100,16 @@ export function templateShape(t: TemplateInfo): Shape {
 
 /** The template parts to send for one customer. */
 export function templateComponents(shape: Extract<Shape, { ok: true }>, v: Values, imageUrl: string): Record<string, unknown>[] {
+  // Review D32-02: the link a customer will get must be the shop link we mean, checked before every send.
+  if (shape.button && !v.link.startsWith(shape.button.base)) throw new Error(`The template's link button (${shape.button.base}) cannot open ${v.link}.`);
   const out: Record<string, unknown>[] = [];
   if (shape.photo) out.push({ type: "header", parameters: [{ type: "image", image: { link: imageUrl } }] });
   if (shape.body.length) {
     out.push({ type: "body", parameters: shape.body.map((p) => ({ type: "text", text: v[p.key].replace(/\s+/g, " ").slice(0, 500), ...(p.name ? { parameter_name: p.name } : {}) })) });
   }
   if (shape.button) {
-    const rest = v.link.startsWith(shape.button.base) ? v.link.slice(shape.button.base.length) : v.link.replace(/^https?:\/\/[^/]+\/?/, "");
-    out.push({ type: "button", sub_type: "url", index: String(shape.button.index), parameters: [{ type: "text", text: rest || "shop" }] });
+    const rest = v.link.slice(shape.button.base.length);
+    out.push({ type: "button", sub_type: "url", index: String(shape.button.index), parameters: [{ type: "text", text: rest }] });
   }
   return out;
 }

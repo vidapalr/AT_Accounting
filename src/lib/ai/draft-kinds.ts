@@ -284,8 +284,10 @@ export function draftFacts(kind: string, p: DraftPayload, today = ""): Expected 
   switch (kind) {
     case "SALE": return { amount: paise(total(p.lines)), person: String(p.customerName ?? ""), date: String(p.date ?? "") };
     case "PURCHASE": case "PURCHASE_ORDER": return { amount: paise(total(p.lines)), person: String(p.supplierName ?? ""), date: String(p.date ?? "") };
-    case "SHOP_SPENDING": return { amount: String(p.amount ?? ""), person: String(p.payee ?? ""), date: today, account: `${String(p.drawerName ?? "")} ${p.drawerId ?? ""}`.trim() };
-    case "STAFF_ADVANCE": return { amount: String(p.amount ?? ""), person: String(p.employeeName ?? ""), date: String(p.date ?? ""), account: `${String(p.accountName ?? "")} ${String(p.account ?? "")}`.trim() };
+    // Review D32 round (22 Dec 2026): the account is its real name only (save_draft reads it from the database by the
+    // number); before, the number was added, so "Drawer 2" with number 1 could pass as "Drawer 1".
+    case "SHOP_SPENDING": return { amount: String(p.amount ?? ""), person: String(p.payee ?? ""), date: today, account: String(p.drawerName ?? "") };
+    case "STAFF_ADVANCE": return { amount: String(p.amount ?? ""), person: String(p.employeeName ?? ""), date: String(p.date ?? ""), account: String(p.accountName ?? "") };
     case "ATTENDANCE": return { person: String(p.employeeName ?? ""), date: String(p.date ?? "") };
     case "LETTER": return { person: String(p.employeeName ?? "") };
     default: return {};
