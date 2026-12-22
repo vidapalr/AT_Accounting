@@ -10,6 +10,7 @@ import { loadTemplate } from "@/lib/bot/wa-connection";
 import { templateComponents, templateShape, type Shape } from "@/lib/bot/template-shape";
 import { shopBaseUrl } from "@/lib/shop-url";
 import { audienceFor, getSettings, loadArrival } from "@/lib/broadcast-data";
+import { decide, readTemplates, shopLocation } from "@/lib/broadcast-template";
 import { createBroadcast, sendNext, type BatchResult, type Sender } from "@/lib/broadcast-send";
 export type { BatchResult } from "@/lib/broadcast-send";
 import { eventKey, rupeesToPaise, whatsappDigits } from "@/lib/broadcast-math";
@@ -31,6 +32,9 @@ export async function saveBroadcastSettingsAction(form: FormData) {
   const max = Math.min(1000, Math.max(0, Math.floor(Number(form.get("daily_max")) || 0)));
   const rate = rupeesToPaise(String(form.get("rate") ?? ""));
   await put(user.legal_business_id, "wa_broadcast_template", template, user.id);
+  // Added 22 Dec 2026 (owner: photos as swipeable cards): the swipeable cards template's name.
+  const cardsTemplate = String(form.get("cards_template") ?? "").trim().replace(/[^a-z0-9_]/gi, "").slice(0, 100);
+  await put(user.legal_business_id, "wa_broadcast_cards_template", cardsTemplate, user.id);
   await put(user.legal_business_id, "wa_broadcast_language", language, user.id);
   await put(user.legal_business_id, "wa_broadcast_daily_max", String(max), user.id);
   await put(user.legal_business_id, "wa_broadcast_rate_paise", rate === null ? "" : String(rate), user.id);
@@ -52,13 +56,22 @@ export async function startBroadcastAction(form: FormData) {
   if (form.get("confirm") !== "1") redirect(`${back}&error=confirm`);
   if (!botConfigured()) redirect(`${back}&error=keys`);
   const settings = await getSettings(businessId);
-  const template = settings.wa_broadcast_template ?? "";
-  if (!template) redirect(`${back}&error=template`);
-  // Owner 18:40 (#132012): the template must be readable and fillable before a paid list is made.
-  const tplRead = await loadTemplate(template, settings.wa_broadcast_language || "en");
-  if (!tplRead.ok || !templateShape(tplRead.template, shopBaseUrl()).ok) redirect(`${back}&error=template-shape`);
-  const arrival = await loadArrival(businessId, ids);
-  if ("error" in arrival) redirect(`${back}&error=arrival`);
+  if (!settings.wa_broadcast_template && !settings.wa_broadcast_cards_template) redirect(`${back}&error=template`);
+  const loaded = await loadArrival(businessId, ids);
+  if ("error" in loaded) redirect(`${back}&error=arrival`);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (22 Dec 2026, owner: photos as swipeable cards): the template is chosen as the page chose it (decide):
+   * swipeable cards when there are enough products, else the single-photo template. The page sends its choice (mode);
+   * if the choice differs now (a product changed), nothing is made and the page is shown again.
+   * Before: always the single template (21 Dec: read from WhatsApp and checked first, owner's #132012).
+   */
+  const d = decide(loaded, await readTemplates(settings));
+  const arrival = d.arrival;
+  if (!d.template) redirect(`${back}&error=template`);
+  if (!d.template.shape.ok) redirect(`${back}&error=template-shape`);
+  if (String(form.get("mode") ?? "") !== d.mode) redirect(`${BACK}?events=${encodeURIComponent(arrival.eventIds.join(","))}&error=changed`);
+  const template = d.template.name;
   if (!arrival.imageId) redirect(`${back}&error=photo`);
   if (!arrival.shopOn) redirect(`${back}&error=shop`);
   // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026, one-click new stock): several products in one message.
@@ -69,7 +82,7 @@ export async function startBroadcastAction(form: FormData) {
   // so two presses (or two people) made two paid sends. Now: createBroadcast makes it once, under the company lock;
   // a second press is taken to the send already open for the same arrivals.
   const made = await createBroadcast(db, {
-    businessId, userId: user.id, arrival, template, language: settings.wa_broadcast_language || "en",
+    businessId, userId: user.id, arrival, template, language: settings.wa_broadcast_language || "en", cards: d.mode === "cards",
     expectedCount: Number(form.get("count")), audience: (conn, biz, ids) => audienceFor(biz, ids, conn),
   });
   if (!made.ok && made.why === "open") redirect(`${BACK}/${made.id}?go=1`);
@@ -92,7 +105,7 @@ function templateSender(): Sender {
     const shape = await shapes.get(key)!;
     if (!shape.ok) return { ok: false, stop: true, reason: shape.problem };
     let parts: Record<string, unknown>[];
-    try { parts = templateComponents(shape, values, image); } catch (e) { return { ok: false, stop: true, reason: e instanceof Error ? e.message : "The link could not be made." }; }
+    try { parts = templateComponents(shape, values, image, values.cards ?? []); } catch (e) { return { ok: false, stop: true, reason: e instanceof Error ? e.message : "The link could not be made." }; }
     return sendWhatsAppTemplateParts(digits, template, language, parts);
   };
 }
@@ -105,13 +118,20 @@ export async function sendBroadcastTestAction(form: FormData) {
   const digits = whatsappDigits(String(form.get("phone") ?? "").replace(/\D/g, "").slice(-10));
   if (!digits) redirect(`${back}&test=${encodeURIComponent("Type a 10 digit mobile number.")}`);
   const settings = await getSettings(user.legal_business_id);
-  const arrival = await loadArrival(user.legal_business_id, parseEvents(events));
-  if (!settings.wa_broadcast_template || "error" in arrival || !arrival.imageId) redirect(`${back}&test=${encodeURIComponent("Set the template and make sure the product has a JPEG or PNG photo first.")}`);
-  // Owner 18:40 (#132012): the template is filled the way it was approved, read from WhatsApp first.
+  const loaded = await loadArrival(user.legal_business_id, parseEvents(events));
+  // Change (22 Dec 2026, owner: swipeable cards): the test uses the same template and cards the real send would.
+  const d = "error" in loaded ? null : decide(loaded, await readTemplates(settings));
+  if (!d || !d.template || !d.arrival.imageId) redirect(`${back}&test=${encodeURIComponent("Set the template and make sure the product has a JPEG or PNG photo first.")}`);
+  const arrival = d.arrival;
+  const base = shopBaseUrl();
   const send = templateSender();
-  const r = await send(digits, settings.wa_broadcast_template, settings.wa_broadcast_language || "en",
-    { firstName: "Test", products: arrival.label, link: arrival.many ? `${shopBaseUrl()}/shop` : `${shopBaseUrl()}/shop/${arrival.productId}` },
-    `${shopBaseUrl()}/api/shop/media/${arrival.imageId}`);
+  const r = await send(digits, d.template.name, settings.wa_broadcast_language || "en",
+    {
+      firstName: "Test", products: arrival.label, link: arrival.many ? `${base}/shop` : `${base}/shop/${arrival.productId}`,
+      location: await shopLocation(user.legal_business_id),
+      cards: d.mode === "cards" ? arrival.products.map((x) => ({ productName: x.name, link: `${base}/shop/${x.productId}`, imageUrl: `${base}/api/shop/media/${x.imageId}` })) : undefined,
+    },
+    `${base}/api/shop/media/${arrival.imageId}`);
   redirect(`${back}&test=${encodeURIComponent(r.ok ? "Test sent. Check that phone." : `Not sent: ${r.reason ?? "unknown reason"}`)}`);
 }
 
@@ -128,7 +148,7 @@ export async function sendNextBatchAction(broadcastId: number): Promise<BatchRes
   const settings = await getSettings(businessId);
   const result = await sendNext(db, {
     businessId, broadcastId: Number(broadcastId), dailyMax: Number(settings.wa_broadcast_daily_max ?? 0), shopBase: shopBaseUrl(),
-    send: templateSender(), pauseMs: 250,
+    send: templateSender(), pauseMs: 250, location: await shopLocation(businessId),
   });
   if (result.state === "done") revalidatePath("/accounting/catalogue/new-stock");
   return result;

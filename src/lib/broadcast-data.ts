@@ -24,6 +24,8 @@ export type Arrival = {
   eventIds: number[];
   /** Products left out of a many-product message, and why (no photo, not on the online shop). They stay on New stock. */
   leftOut: { name: string; why: string }[];
+  /** The products in the message, newest first, each with its photo and its arrivals (for swipeable cards, 22 Dec 2026). */
+  products: { productId: number; name: string; imageId: number | null; eventIds: number[] }[];
 };
 
 /**
@@ -58,14 +60,16 @@ export async function loadArrival(businessId: number, ids: number[]): Promise<Ar
   if (productIds.length === 1) {
     const p = byId.get(productIds[0]);
     if (!p) return { error: "Product not found." };
+    const all = ev.map((e) => Number(e.id)).sort((a, b) => a - b);
     return { productId: productIds[0], label: labelOf(p), shopOn: Number(p.show_in_shop) === 1, imageId: cover.get(productIds[0]) ?? null,
-      many: false, eventIds: ev.map((e) => Number(e.id)).sort((a, b) => a - b), leftOut: [] };
+      many: false, eventIds: all, leftOut: [], products: [{ productId: productIds[0], name: String(p.product_name), imageId: cover.get(productIds[0]) ?? null, eventIds: all }] };
   }
 
   // Several products: newest arrival first (events are read newest first).
   const leftOut: { name: string; why: string }[] = [];
   const chosen: number[] = [];
   const eventIds: number[] = [];
+  const perProduct = new Map<number, number[]>();
   for (const pid of productIds) {
     const p = byId.get(pid);
     if (!p) continue;
@@ -76,7 +80,7 @@ export async function loadArrival(businessId: number, ids: number[]): Promise<Ar
     const more = mine.map((e) => Number(e.id));
     // The send keeps at most 100 arrival numbers in 500 characters (the same limit the Send button reads back).
     if ([...eventIds, ...more].join(",").length > 500 || eventIds.length + more.length > 100) { leftOut.push({ name: String(p.product_name), why: "too many for one send: send it next time" }); continue; }
-    chosen.push(pid); eventIds.push(...more);
+    chosen.push(pid); eventIds.push(...more); perProduct.set(pid, more);
   }
   if (chosen.length === 0) return { error: "None of these products can be sent yet: each needs a JPEG or PNG photo and must be on the online shop." };
   const names = chosen.map((pid) => String(byId.get(pid)?.product_name ?? ""));
@@ -84,6 +88,29 @@ export async function loadArrival(businessId: number, ids: number[]): Promise<Ar
     productId: chosen[0], imageId: cover.get(chosen[0]) ?? null, shopOn: true, many: chosen.length > 1,
     label: chosen.length > 1 ? arrivalsLabel(names) : labelOf(byId.get(chosen[0]) as Row),
     eventIds: eventIds.sort((a, b) => a - b), leftOut,
+    products: chosen.map((pid) => ({ productId: pid, name: String(byId.get(pid)?.product_name ?? ""), imageId: cover.get(pid) ?? null, eventIds: (perProduct.get(pid) ?? []).sort((a, b) => a - b) })),
+  };
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (22 Dec 2026, owner: photos as swipeable cards): which template a send uses. With a swipeable cards template
+ * of N cards and at least N products, the newest N products fill the cards (the rest stay on New stock for the next
+ * send, and are named); otherwise the single-photo template is used, as before. The page and the Send button both use
+ * this, so the send is exactly what the page showed.
+ */
+export function planSend(arrival: Arrival, cardCount: number | null): { mode: "cards" | "single"; arrival: Arrival } {
+  if (!cardCount || arrival.products.length < cardCount) return { mode: "single", arrival };
+  const on = arrival.products.slice(0, cardCount);
+  const rest = arrival.products.slice(cardCount);
+  return {
+    mode: "cards",
+    arrival: {
+      ...arrival, many: true, productId: on[0].productId, imageId: on[0].imageId,
+      label: arrivalsLabel(on.map((x) => x.name)), products: on,
+      eventIds: on.flatMap((x) => x.eventIds).sort((a, b) => a - b),
+      leftOut: [...arrival.leftOut, ...rest.map((x) => ({ name: x.name, why: `the ${cardCount} cards are full: it goes in the next send` }))],
+    },
   };
 }
 

@@ -23,11 +23,14 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql
 
 import { eventKey, firstName, isBlockingCode, whatsappDigits } from "./broadcast-math.ts";
 import type { SendResult } from "./bot/send.ts";
+import type { CardValues } from "./bot/template-shape.ts";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 type Queryable = Pool | PoolConnection;
 
 export const ALL_ARRIVALS = "NEW_STOCK_ALL";
+/** A send as swipeable cards: one card per product (owner 22 Dec 2026). */
+export const CARDS = "NEW_STOCK_CARDS";
 export const STALE_MINUTES = 2;
 export const UNKNOWN_REASON = "No answer from WhatsApp: it may have been sent, so it is not sent again";
 
@@ -39,6 +42,8 @@ export type CreateResult = { ok: true; id: number } | { ok: false; why: "nobody"
 /** Makes the list for these arrivals, once. expectedCount: the number the owner saw and confirmed. */
 export async function createBroadcast(pool: Pool, o: {
   businessId: number; userId: number; arrival: Arrival; template: string; language: string; expectedCount: number; audience: Audience;
+  /** true: swipeable cards (kind NEW_STOCK_CARDS). Added 22 Dec 2026. */
+  cards?: boolean;
 }): Promise<CreateResult> {
   const key = eventKey(o.arrival.eventIds);
   const conn = await pool.getConnection();
@@ -54,7 +59,7 @@ export async function createBroadcast(pool: Pool, o: {
     const [res] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_wa_broadcasts (legal_business_id, kind, product_id, event_ids, event_key, template_name, language_code, image_media_id, product_label, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [o.businessId, o.arrival.many ? ALL_ARRIVALS : "NEW_STOCK", o.arrival.productId, o.arrival.eventIds.join(","), key, o.template, o.language,
+      [o.businessId, o.cards ? CARDS : o.arrival.many ? ALL_ARRIVALS : "NEW_STOCK", o.arrival.productId, o.arrival.eventIds.join(","), key, o.template, o.language,
         o.arrival.imageId, o.arrival.label.slice(0, 200), o.userId]);
     const id = res.insertId;
     for (let i = 0; i < aud.todo.length; i += 300) {
@@ -83,7 +88,28 @@ export type BatchResult = { state: "more" | "done" | "limit" | "stopped"; sent: 
  * template-shape.ts). stop: nothing was sent and the list must stop (for example the template cannot be read or filled):
  * the person goes back to waiting, not "Not sent". (21 Dec 2026, owner's error #132012.)
  */
-export type Sender = (digits: string, template: string, language: string, values: { firstName: string; products: string; link: string }, imageUrl: string) => Promise<SendResult & { stop?: boolean }>;
+export type Sender = (digits: string, template: string, language: string, values: { firstName: string; products: string; link: string; location?: string; cards?: CardValues[] }, imageUrl: string) => Promise<SendResult & { stop?: boolean }>;
+
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Created (22 Dec 2026, owner: photos as swipeable cards): the products of a send's arrivals, newest first, each with
+ * its photo and its own shop link; only products on the online shop with a JPEG or PNG photo (the same rule as when the
+ * send was made). Read once per batch so every customer of the batch gets the same cards.
+ */
+export async function arrivalCards(q: Queryable, businessId: number, eventIds: number[], shopBase: string): Promise<CardValues[]> {
+  if (eventIds.length === 0) return [];
+  const [rows] = await q.execute<Row[]>(
+    `SELECT p.id, p.product_name,
+            (SELECT m.id FROM acct_product_media m WHERE m.legal_business_id = p.legal_business_id AND m.product_id = p.id AND m.status = 'ACTIVE'
+                AND m.media_type = 'IMAGE' AND m.mime_type IN ('image/jpeg','image/png') ORDER BY m.is_cover DESC, m.sort_order, m.id LIMIT 1) AS image_id,
+            MAX(e.id) AS newest
+       FROM acct_stock_events e JOIN acct_products p ON p.legal_business_id = e.legal_business_id AND p.id = e.product_id
+      WHERE e.legal_business_id = ? AND e.id IN (${eventIds.map(() => "?").join(",")}) AND p.show_in_shop = 1
+      GROUP BY p.id, p.product_name ORDER BY newest DESC`, [businessId, ...eventIds]);
+  return rows.filter((r) => r.image_id != null).map((r) => ({
+    productName: String(r.product_name), link: `${shopBase}/shop/${Number(r.id)}`, imageUrl: `${shopBase}/api/shop/media/${Number(r.image_id)}`,
+  }));
+}
 
 /** Gives a time to "May have been sent" rows that have none (made by release 2026-12-21-g), so they count today. */
 async function giveTimes(q: Queryable, businessId: number): Promise<void> {
@@ -136,6 +162,8 @@ async function claim(pool: Pool, businessId: number, broadcastId: number, dailyM
 /** Sends up to `batch` messages of one list. The page calls it again while the state is "more". */
 export async function sendNext(pool: Pool, o: {
   businessId: number; broadcastId: number; dailyMax: number; shopBase: string; send: Sender; batch?: number; pauseMs?: number;
+  /** The shop's place and map link (Set-up > Brand), for a template's location fill-in. Added 22 Dec 2026. */
+  location?: string;
 }): Promise<BatchResult> {
   const [bc] = await pool.execute<Row[]>(
     `SELECT id, kind, product_id, event_ids, template_name, language_code, image_media_id, product_label, status
@@ -151,8 +179,11 @@ export async function sendNext(pool: Pool, o: {
   // interrupted send now becomes "May have been sent" too (above: sent_at IS NULL), never sent again by itself.
 
   const b = bc[0];
-  const link = String(b.kind) === ALL_ARRIVALS ? `${o.shopBase}/shop` : `${o.shopBase}/shop/${Number(b.product_id)}`;
+  const link = String(b.kind) === ALL_ARRIVALS || String(b.kind) === CARDS ? `${o.shopBase}/shop` : `${o.shopBase}/shop/${Number(b.product_id)}`;
   const image = `${o.shopBase}/api/shop/media/${Number(b.image_media_id)}`;
+  const cards = String(b.kind) === CARDS
+    ? await arrivalCards(pool, o.businessId, String(b.event_ids).split(",").map(Number).filter((n) => n > 0), o.shopBase)
+    : undefined;
   let sent = 0, failed = 0, unknown = 0;
   const skip = (id: number, why: string) =>
     pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'SKIPPED', error_reason = ? WHERE id = ? AND status = 'SENDING'`, [why, id]);
@@ -173,7 +204,7 @@ export async function sendNext(pool: Pool, o: {
     if (Number(who.whatsapp_opt_in) !== 1) { await skip(c.id, "No longer agreed to messages"); continue; }
     if (String(who.phone) !== c.phone || !digits) { await skip(c.id, "Mobile number changed since the list was made"); continue; }
 
-    const r = await o.send(digits, String(b.template_name), String(b.language_code), { firstName: firstName(String(who.full_name)), products: String(b.product_label), link }, image);
+    const r = await o.send(digits, String(b.template_name), String(b.language_code), { firstName: firstName(String(who.full_name)), products: String(b.product_label), link, location: o.location, cards }, image);
     if (r.stop) {
       await pool.execute(`UPDATE acct_wa_broadcast_recipients SET status = 'QUEUED', sent_at = NULL WHERE id = ? AND status = 'SENDING'`, [c.id]);
       return { state: "stopped", sent, failed, unknown, left: await leftOf(pool, o.broadcastId), message: `Nothing more was sent: ${r.reason ?? "the template could not be used"}` };

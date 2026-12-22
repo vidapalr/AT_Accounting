@@ -5,9 +5,7 @@ import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { audienceFor, getSettings, loadArrival, sentToday } from "@/lib/broadcast-data";
-import { loadTemplate } from "@/lib/bot/wa-connection";
-import { templateShape } from "@/lib/bot/template-shape";
-import { shopBaseUrl } from "@/lib/shop-url";
+import { decide, readTemplates } from "@/lib/broadcast-template";
 import { estimatePaise, roomLeft } from "@/lib/broadcast-math";
 import { startBroadcastAction, sendBroadcastTestAction } from "@/lib/broadcast-actions";
 import { card as box } from "@/lib/ui/styles";
@@ -45,14 +43,20 @@ async function Content({ searchParams }: Props) {
          FROM acct_wa_broadcasts b WHERE b.legal_business_id = ? ORDER BY b.id DESC LIMIT 10`, [businessId]);
   } catch { ready = false; }
 
-  const arrival = ready && ids.length ? await loadArrival(businessId, ids) : null;
-  // Author: Ravi Shanker Vidapalapati. Change (21 Dec 2026, one-click new stock): the arrivals that can go (several
-  // products make one message); Before: the arrivals asked for, one product only.
+  const loaded = ready && ids.length ? await loadArrival(businessId, ids) : null;
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (22 Dec 2026, owner: photos as swipeable cards): the templates are read from WhatsApp and checked, and the
+   * send uses swipeable cards when there are enough products for its cards (else the single-photo template); the
+   * Send button decides the same way (decide). Before: always the single template (21 Dec: checked first, #132012).
+   */
+  const templates = loaded && !("error" in loaded) ? await readTemplates(settings) : null;
+  const decision = loaded && !("error" in loaded) && templates ? decide(loaded, templates) : null;
+  const arrival = decision ? decision.arrival : loaded;
+  // Change (21 Dec 2026, one-click new stock): the arrivals that can go (several products make one message).
   const sendIds = arrival && !("error" in arrival) ? arrival.eventIds : ids;
   const aud = ready && arrival && !("error" in arrival) ? await audienceFor(businessId, sendIds) : null;
-  // Owner 18:40 (#132012): the approved template is read from WhatsApp and checked before anything is sent.
-  const tplRead = ready && arrival && !("error" in arrival) && settings.wa_broadcast_template ? await loadTemplate(settings.wa_broadcast_template, settings.wa_broadcast_language || "en") : null;
-  const tpl = tplRead ? (tplRead.ok ? templateShape(tplRead.template, shopBaseUrl()) : { ok: false as const, problem: tplRead.problem }) : null;
+  const tpl = decision?.template?.shape ?? null;
   const max = Number(settings.wa_broadcast_daily_max ?? 0);
   const today = ready ? await sentToday(businessId) : 0;
   const rate = settings.wa_broadcast_rate_paise ? Number(settings.wa_broadcast_rate_paise) : null;
@@ -79,7 +83,17 @@ async function Content({ searchParams }: Props) {
           <section style={box}>
             <h2 style={{ marginTop: 0 }}>{arrival.label}</h2>
             <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
-              {arrival.imageId ? (
+              {decision?.mode === "cards" ? (
+                <div style={{ display: "flex", gap: 8, overflowX: "auto", maxWidth: "100%" }}>
+                  {arrival.products.map((x) => (
+                    <figure key={x.productId} style={{ margin: 0, width: 110, flexShrink: 0 }}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={`/api/catalogue/media/${x.imageId}`} alt={x.name} style={{ width: 110, aspectRatio: "4 / 5", objectFit: "cover", borderRadius: 8 }} />
+                      <figcaption style={{ fontSize: 13, color: "#334155" }}>{x.name}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              ) : arrival.imageId ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={`/api/catalogue/media/${arrival.imageId}`} alt={arrival.label} style={{ width: 120, aspectRatio: "4 / 5", objectFit: "cover", borderRadius: 8 }} />
               ) : <p style={{ color: "#b91c1c" }}>No JPEG or PNG photo yet.</p>}
@@ -87,12 +101,22 @@ async function Content({ searchParams }: Props) {
                 <li><strong>{aud.todo.length}</strong> customers will get it{aud.alreadyGot > 0 ? ` (${aud.alreadyGot} left out: they already have some of these arrivals, sent or waiting in an earlier send)` : ""}</li>
                 <li>Cost: {cost === null ? "set the rate per message on the Chatbot page to see an estimate" : `about ₹${(cost / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</li>
                 <li>Daily limit: {max > 0 ? `${max} messages, ${today} sent today, ${room} left` : "not set on the Chatbot page, so nothing can be sent"}</li>
-                <li>Template: {settings.wa_broadcast_template ? <code>{settings.wa_broadcast_template}</code> : "not set on the Chatbot page"}</li>
+                <li>
+                  {decision?.mode === "cards" ? "Sent as swipeable cards" : "Sent as one photo"}: {decision?.template ? <code>{decision.template.name}</code> : "no template set on the Chatbot page"}
+                </li>
+                {decision?.mode === "cards" && (
+                  <li>Cards, in this order: {arrival.products.map((x) => x.name).join(", ")}</li>
+                )}
+                {decision?.mode === "single" && templates?.cards && (
+                  templates.cards.shape.ok && templates.cards.shape.cards
+                    ? <li style={{ color: "#92400e" }}>Not as cards: the cards template has {templates.cards.shape.cards.count} cards and there {arrival.products.length === 1 ? "is 1 product" : `are ${arrival.products.length} products`}.</li>
+                    : <li style={{ color: "#92400e" }}>Cards template: {templates.cards.shape.ok ? "" : templates.cards.shape.problem} Using the single-photo template.</li>
+                )}
                 {tpl && (tpl.ok
                   ? <li style={{ color: "#166534" }}>Template check: {tpl.summary}. It will be filled as approved.</li>
                   : <li style={{ color: "#b91c1c" }}>Template check: {tpl.problem} Nothing can be sent until this is fixed.</li>)}
                 {!arrival.shopOn && <li style={{ color: "#b91c1c" }}>Product is not on the online shop: switch it on so WhatsApp can fetch the photo.</li>}
-                {arrival.many && <li>One message with this photo; the link opens your online shop, which shows all the new photos.</li>}
+                {arrival.many && decision?.mode !== "cards" && <li>One message with this photo; the link opens your online shop, which shows all the new photos.</li>}
                 {arrival.leftOut.length > 0 && (
                   <li style={{ color: "#92400e" }}>Not in this message (they stay on New stock):{" "}
                     {arrival.leftOut.map((x) => `${x.name} (${x.why})`).join("; ")}</li>
@@ -115,6 +139,7 @@ async function Content({ searchParams }: Props) {
             <form action={startBroadcastAction} style={{ display: "grid", gap: 12 }}>
               <input type="hidden" name="events" value={sendIds.join(",")} />
               <input type="hidden" name="count" value={aud.todo.length} />
+              <input type="hidden" name="mode" value={decision?.mode ?? "single"} />
               <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
                 <input type="checkbox" name="confirm" value="1" style={{ width: 22, height: 22, flexShrink: 0 }} />
                 <span>Send to {aud.todo.length} customers{cost !== null ? `, about ₹${(cost / 100).toFixed(2)}` : ""}. I checked the test message.</span>
