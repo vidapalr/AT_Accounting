@@ -2,6 +2,11 @@
 
 Written 23 Oct 2026. This is the plan the application is being built to. Update it when decisions change.
 
+> **How to read this file (clean-up 23 Dec 2026, tracker 4.11, Ravi Shanker Vidapalapati).** This is the technical
+> record: what was built, where, and why. The one list of what is pending, in priority order, is the Master Tracker
+> (Claude Docs, see CLAUDE.md). Sections 3, 6 and 8 below were written in October 2026 and are kept as history; each
+> now says what has changed since. No merge markers remain (removed in c17f456; checked again 23 Dec 2026).
+
 ## 1. What the owner wants (the six targets)
 
 1. **Financial transparency**: every number traceable to a record, one version of the truth.
@@ -24,6 +29,12 @@ Decisions given: customers buy both on credit and paid; wholesale GST invoices a
 7. **Ready for GST without turning it on.** Fields (GSTIN, HSN, tax rate, place of supply) are designed in; calculation switches on when wholesale starts.
 
 ## 3. Module map
+
+*History (Oct 2026). Since then nearly every "Missing" item has been built: scoped access per division and branch,
+stock on hand in one view with reorder levels, the purchase workspace, the customer master with dues and statements,
+customer ledgers, GST (built, switched off), budgets (and forecasts from release 2026-12-24-a), investor statements,
+manager and employee roles, the WhatsApp broadcast and employee stock updates, the catalogue feed, online shop and
+Instagram posting. What is still open is on the Master Tracker.*
 
 | Area | Exists today | Missing |
 |---|---|---|
@@ -174,6 +185,9 @@ Prices and limits change; check Meta's current rules before committing.
 
 ## 6. Page audit (46 pages)
 
+*History (Oct 2026). The menu has since been rebuilt in `src/lib/navigation.ts` (one header per module, each module
+switchable in Set-up > Brand and modules); the duplicate pages listed below were merged or moved under their area.*
+
 Proposed menu, grouped by how the work is done:
 
 - **Home**: Dashboard
@@ -214,6 +228,12 @@ The hosting service builds and publishes whenever the connected branch changes, 
 The full list of database files, with what each is for, is **docs/MIGRATIONS.md** (the one register).
 
 ## 8. Known open items
+
+*History (23 Oct 2026); current open items are on the Master Tracker. Checked against the code on 23 Dec 2026: no
+private uploads are committed (`private_uploads/` is ignored), the base schema is `db/base_schema_2026-10-28.sql`,
+login attempts are limited and expired sessions are cleaned (`src/lib/login-guard.ts`), and
+settings screens exist for the owner minimum, funding limit and low-stock level. The money items below (opening
+balance, investor deposits, the ₹1,41,525 payment) were the owner's to enter in the books.*
 
 - Opening balance: post it, then close October.
 - Investor deposits not yet entered (the investor bank shows a negative balance until they are).
