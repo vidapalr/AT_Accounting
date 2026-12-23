@@ -37,8 +37,8 @@ test("a plan cannot be more than is still owed and not yet planned; unreadable o
 });
 
 test("a payment settles a plan only while it is scheduled, for the same expense or supplier, division and amount", () => {
-  const row = { status: "SCHEDULED", kind: "EXPENSE", expense_id: 5, supplier_id: null, division_id: 2, amount: 500000n, paid_on: null };
-  const pay = { kind: "EXPENSE", targetId: 5, divisionId: null, amount: 500000n };
+  const row = { status: "SCHEDULED", kind: "EXPENSE", expense_id: 5, supplier_id: null, division_id: 2, amount: 500000n, paid_on: null, version: 3, due_date: "2026-12-28" };
+  const pay = { kind: "EXPENSE", targetId: 5, divisionId: null, amount: 500000n, version: 3 };
   assert.equal(payProblem(row, pay), null);
   assert.match(payProblem({ ...row, status: "PAID", paid_on: "2026-12-20" }, pay), /already paid on 2026-12-20/);
   assert.match(payProblem({ ...row, status: "CANCELLED" }, pay), /cancelled/);
@@ -46,8 +46,11 @@ test("a payment settles a plan only while it is scheduled, for the same expense 
   assert.match(payProblem(row, { ...pay, kind: "SUPPLIER" }), /different expense or supplier/);
   assert.match(payProblem(row, { ...pay, amount: 400000n }), /scheduled amount is ₹5,000/);
   const sup = { ...row, kind: "SUPPLIER", expense_id: null, supplier_id: 9 };
-  assert.equal(payProblem(sup, { kind: "SUPPLIER", targetId: 9, divisionId: 2, amount: 500000n }), null);
-  assert.match(payProblem(sup, { kind: "SUPPLIER", targetId: 9, divisionId: 3, amount: 500000n }), /another division/);
+  assert.equal(payProblem(sup, { kind: "SUPPLIER", targetId: 9, divisionId: 2, amount: 500000n, version: 3 }), null);
+  assert.match(payProblem(sup, { kind: "SUPPLIER", targetId: 9, divisionId: 3, amount: 500000n, version: 3 }), /another division/);
+  // Review D33-07 (23 Dec 2026): a form opened before the plan was changed, or with no version, settles nothing.
+  assert.match(payProblem(row, { ...pay, version: 2 }), /changed after this screen was opened \(now ₹5,000.00, due 2026-12-28\)/);
+  assert.match(payProblem(row, { ...pay, version: null }), /changed after this screen was opened/);
 });
 
 test("due days: overdue, today, this week, later; month and year ends", () => {

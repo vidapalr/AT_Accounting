@@ -160,6 +160,7 @@ async function Content({ searchParams }: Props) {
           <p style={{ padding: 10, borderRadius: 8, background: "#eff6ff" }}>
             Paying the planned payment of <strong>{rupees(plan.amount)}</strong> due {dmy(plan.dueDate)}, planned from {plan.accountName || (plan.source === "OWNER_PERSONAL" ? "your own pocket" : plan.source)}. Choose where it is paid from below; it is dated today and checked again now.
             <input type="hidden" name="scheduled_id" value={plan.id} />
+            <input type="hidden" name="scheduled_version" value={plan.version} />
           </p>
         )}
         {!plan && <p><Link href={`/accounting/due-to-pay?add=SUPPLIER&target=${supplier.id}`}>Pay on a later day instead</Link></p>}

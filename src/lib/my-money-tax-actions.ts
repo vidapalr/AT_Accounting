@@ -19,7 +19,7 @@ import { readForm16Pdf } from "@/lib/ai/form16-reader";
 const PAGE = "/accounting/my-money";
 
 /** What the client shows in the form: rupees as text ("" when the assistant found nothing). */
-export type Form16Text = { employerName: string; employerTan: string; periodFrom: string; periodTo: string; grossSalary: string; exemptions: string; standardDeduction: string; taxableSalary: string; tds: string };
+export type Form16Text = { employerName: string; employerTan: string; periodFrom: string; periodTo: string; grossSalary: string; exemptions: string; standardDeduction: string; otherDeductions: string; taxableSalary: string; tds: string };
 const rupeeText = (p: bigint) => (p === 0n ? "" : `${p / 100n}${p % 100n ? `.${String(p % 100n).padStart(2, "0")}` : ""}`);
 
 /**
@@ -37,7 +37,7 @@ export async function readForm16Action(form: FormData): Promise<{ ok: true; figu
   const f = r.figures;
   return { ok: true, year: form16Year(f), figures: {
     employerName: f.employerName, employerTan: f.employerTan ?? "", periodFrom: f.periodFrom ?? "", periodTo: f.periodTo ?? "",
-    grossSalary: rupeeText(f.grossSalary), exemptions: rupeeText(f.exemptions), standardDeduction: rupeeText(f.standardDeduction),
+    grossSalary: rupeeText(f.grossSalary), exemptions: rupeeText(f.exemptions), standardDeduction: rupeeText(f.standardDeduction), otherDeductions: rupeeText(f.otherDeductions),
     taxableSalary: rupeeText(f.taxableSalary), tds: rupeeText(f.tds),
   } };
 }
@@ -52,13 +52,13 @@ export async function saveForm16Action(form: FormData): Promise<void> {
   // Missing is never zero: the three figures every Form 16 has must be typed (0 if truly nil).
   const blank = ["gross_salary", "taxable_salary", "tds"].filter((k) => text(k, 20) === "");
   if (blank.length) redirect(`${back}&f16=${encodeURIComponent("Fill in gross salary, taxable salary and tax deducted (type 0 if there was none).")}`);
-  const amounts = ["gross_salary", "exemptions", "standard_deduction", "taxable_salary", "tds"].map(money);
+  const amounts = ["gross_salary", "exemptions", "standard_deduction", "other_deductions", "taxable_salary", "tds"].map(money);
   if (amounts.some((a) => a === null)) redirect(`${back}&f16=${encodeURIComponent("Amounts must be numbers, like 850000 or 8,50,000.")}`);
-  const [grossSalary, exemptions, standardDeduction, taxableSalary, tds] = amounts as bigint[];
+  const [grossSalary, exemptions, standardDeduction, otherDeductions, taxableSalary, tds] = amounts as bigint[];
   const f: Form16Figures = {
     employerName: text("employer_name"), employerTan: text("employer_tan", 10).toUpperCase() || null,
     periodFrom: text("period_from", 10) || null, periodTo: text("period_to", 10) || null,
-    grossSalary, exemptions, standardDeduction, taxableSalary, tds,
+    grossSalary, exemptions, standardDeduction, otherDeductions, taxableSalary, tds,
   };
   /*
    * Author: Ravi Shanker Vidapalapati

@@ -17,7 +17,7 @@ import { Field } from "@/components/ui";
 import { readForm16Action, saveForm16Action, type Form16Text } from "@/lib/my-money-tax-actions";
 import { fieldFull as field, formGrid, muted } from "@/lib/ui/styles";
 
-const EMPTY: Form16Text = { employerName: "", employerTan: "", periodFrom: "", periodTo: "", grossSalary: "", exemptions: "", standardDeduction: "", taxableSalary: "", tds: "" };
+const EMPTY: Form16Text = { employerName: "", employerTan: "", periodFrom: "", periodTo: "", grossSalary: "", exemptions: "", standardDeduction: "", otherDeductions: "", taxableSalary: "", tds: "" };
 
 export default function Form16Form({ taxYear, id, start }: { taxYear: number; id?: number; start?: Form16Text }) {
   const [v, setV] = useState<Form16Text>(start ?? EMPTY);
@@ -38,7 +38,9 @@ export default function Form16Form({ taxYear, id, start }: { taxYear: number; id
         setV(r.figures); setRead(true);
         const where = !id && r.year !== null && r.year !== taxYear
           ? ` This Form 16 is for ${taxYearLabel(r.year)} (from its period), so it will be saved under ${taxYearLabel(r.year)}.` : "";
-        setMessage({ tone: "ok", text: `Read. Check every figure against the PDF and change any that are wrong, then press Save.${where}` });
+        // Review D33-03 (23 Dec 2026): tax deducted comes only from Part A; when it is not found the box stays empty.
+        const noTds = r.figures.tds === "" ? " Tax deducted was not found (it is in Part A): type it from Part A." : "";
+        setMessage({ tone: "ok", text: `Read. Check every figure against the PDF and change any that are wrong, then press Save.${where}${noTds}` });
       } else setMessage({ tone: "error", text: r.problem });
     } catch {
       setMessage({ tone: "error", text: "Could not read it just now. Try again, or type the figures." });
@@ -67,10 +69,11 @@ export default function Form16Form({ taxYear, id, start }: { taxYear: number; id
         <Field label="Gross salary (₹)"><input name="gross_salary" required inputMode="decimal" value={v.grossSalary} onChange={set("grossSalary")} style={field} /></Field>
         <Field label="Exempt allowances (₹)"><input name="exemptions" inputMode="decimal" value={v.exemptions} onChange={set("exemptions")} style={field} /></Field>
         <Field label="Standard deduction (₹)"><input name="standard_deduction" inputMode="decimal" value={v.standardDeduction} onChange={set("standardDeduction")} style={field} /></Field>
+        <Field label="Other deductions (₹)" hint="Section 16, besides the standard deduction: professional tax"><input name="other_deductions" inputMode="decimal" value={v.otherDeductions} onChange={set("otherDeductions")} style={field} /></Field>
         <Field label="Taxable salary (₹)" hint="Income under the head Salaries"><input name="taxable_salary" required inputMode="decimal" value={v.taxableSalary} onChange={set("taxableSalary")} style={field} /></Field>
         <Field label="Tax deducted (TDS) (₹)" hint="Part A total"><input name="tds" required inputMode="decimal" value={v.tds} onChange={set("tds")} style={field} /></Field>
       </div>
-      <p style={{ ...muted, margin: 0 }}>Gross salary − exempt allowances − standard deduction should equal taxable salary. If it does not, the save stops and says so.</p>
+      <p style={{ ...muted, margin: 0 }}>Gross salary − exempt allowances − standard deduction − other deductions should equal taxable salary. If it does not, the save stops and says so.</p>
       <div><SubmitButton label={id ? "Save changes" : "Save Form 16"} /></div>
     </form>
   );

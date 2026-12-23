@@ -44,11 +44,18 @@ export function scheduleProblems(i: ScheduleInput, today: string, open: bigint |
 }
 
 /** What a scheduled payment must still be for this payment to settle it; null = it may be paid now. */
-export function payProblem(row: { status: string; kind: string; expense_id: number | null; supplier_id: number | null; division_id: number | null; amount: bigint; paid_on: string | null },
-  pay: { kind: ScheduleKind; targetId: number; divisionId: number | null; amount: bigint }): string | null {
+/**
+ * Change (23 Dec 2026, review D33-07), Ravi Shanker Vidapalapati: the payment form carries the plan's version.
+ * Before: a form opened before the plan was changed (another day, another amount, another account) could still settle
+ * it. Now: the version must be given and be the plan's current one; otherwise nothing is paid and the plan's current
+ * amount and day are said, to open it again from Due to pay.
+ */
+export function payProblem(row: { status: string; kind: string; expense_id: number | null; supplier_id: number | null; division_id: number | null; amount: bigint; paid_on: string | null; version: number; due_date: string },
+  pay: { kind: ScheduleKind; targetId: number; divisionId: number | null; amount: bigint; version: number | null }): string | null {
   if (row.status === "PAID") return `This scheduled payment was already paid${row.paid_on ? ` on ${row.paid_on}` : ""}. Nothing was paid again.`;
   if (row.status === "CANCELLED") return "This scheduled payment was cancelled. Nothing was paid.";
   if (row.status !== "SCHEDULED") return "This scheduled payment cannot be paid now. Nothing was paid.";
+  if (pay.version === null || pay.version !== row.version) return `This scheduled payment was changed after this screen was opened (now ${rupees(row.amount)}, due ${row.due_date}). Open it again from Due to pay. Nothing was paid.`;
   const target = row.kind === "EXPENSE" ? row.expense_id : row.supplier_id;
   if (row.kind !== pay.kind || target !== pay.targetId) return "This form is for a different expense or supplier than the scheduled payment. Nothing was paid.";
   if (pay.kind === "SUPPLIER" && row.division_id !== null && pay.divisionId !== null && row.division_id !== pay.divisionId) return "This scheduled payment belongs to another division. Switch division and pay it there. Nothing was paid.";

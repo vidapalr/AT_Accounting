@@ -104,7 +104,7 @@ async function doWork(BUSINESS_ID: number, message: IncomingMessage & { from: st
     const staffReply = await staffMessageToDraft(BUSINESS_ID, message.from, text, message.id ?? null, attempt);
     if (staffReply) return { reply: staffReply };
   }
-  await handleIncoming(BUSINESS_ID, { from: message.from, text, id: message.id ?? null, name: contactName });
+  await handleIncoming(BUSINESS_ID, { from: message.from, text, id: message.id ?? null, name: contactName, attempt });
   return "chatbot";
 }
 

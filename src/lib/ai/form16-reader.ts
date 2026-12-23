@@ -13,14 +13,19 @@ import "server-only";
 import { AI_API_KEY, AI_DOCUMENT_MODEL } from "@/lib/app-config";
 import { aiRefusalReason as refusalReason, form16FromReading, type Form16Figures } from "@/lib/my-money-tax";
 
+// Change (23 Dec 2026, review D33-03/04): tds is Part A's total tax deducted only (Part B's tax payable is a different
+// figure and is never used for it); otherDeductions added (section 16 besides the standard deduction).
 const ASK = `These are pages of one Indian Form 16 (salary TDS certificate). Part A and Part B may be in separate files;
 read them together. Answer with ONLY one JSON object, no other words:
 {"employerName": string, "employerTan": string, "periodFrom": "YYYY-MM-DD", "periodTo": "YYYY-MM-DD",
- "grossSalary": number, "exemptions": number, "standardDeduction": number, "taxableSalary": number, "tds": number}
+ "grossSalary": number, "exemptions": number, "standardDeduction": number, "otherDeductions": number,
+ "taxableSalary": number, "tds": number}
 periodFrom / periodTo: "Period with the Employer" (not the assessment year). grossSalary: Part B item 1(d) total gross
-salary. exemptions: total exemption claimed under section 10 (item 2). standardDeduction: standard deduction under
-section 16(ia). taxableSalary: income chargeable under the head "Salaries". tds: total tax deducted (Part A total, or
-Part B net tax payable if Part A is not given). Amounts in rupees as plain numbers. Use null for anything not shown.`;
+salary. exemptions: total exemption claimed under section 10 (item 2). standardDeduction: the standard deduction under
+section 16(ia). otherDeductions: other deductions under section 16 (entertainment allowance 16(ii), tax on employment /
+professional tax 16(iii)), 0 if none. taxableSalary: income chargeable under the head "Salaries". tds: the total amount
+of tax deducted in Part A only; if Part A is not among these pages, use null (never the tax payable from Part B).
+Amounts in rupees as plain numbers. Use null for anything not shown.`;
 
 export async function readForm16Pdf(pdfs: Buffer[]): Promise<{ ok: true; figures: Form16Figures } | { ok: false; problem: string }> {
   if (!AI_API_KEY) return { ok: false, problem: "The assistant is not set up on the server; type the figures from Form 16 instead." };

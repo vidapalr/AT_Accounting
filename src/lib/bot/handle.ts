@@ -188,7 +188,7 @@ async function forCompany<T>(businessId: number, work: () => Promise<T>): Promis
   return withShopBusiness(businessId, () => company.run({ id: businessId, text: botText(brand.shopName, brand.tagline) }, work));
 }
 
-export async function handleIncoming(businessId: number, m: { from: string; text: string | null; id: string | null; name: string | null }): Promise<void> {
+export async function handleIncoming(businessId: number, m: { from: string; text: string | null; id: string | null; name: string | null; attempt?: number | null }): Promise<void> {
   return forCompany(businessId, () => incoming(m));
 }
 
@@ -206,7 +206,7 @@ type Planned = { body: string; kind: string; mediaUrl?: string };
  * A refused reply stops the rest (they keep their order) and fails the message, so it shows on Incoming WhatsApp
  * messages with Send again. Before database file 149: as before.
  */
-async function incoming(m: { from: string; text: string | null; id: string | null; name: string | null }): Promise<void> {
+async function incoming(m: { from: string; text: string | null; id: string | null; name: string | null; attempt?: number | null }): Promise<void> {
   if (!(await botEnabled())) return;
   const number = m.from.replace(/\D/g, "");
   if (!number) return;
@@ -215,7 +215,7 @@ async function incoming(m: { from: string; text: string | null; id: string | nul
   if (m.id) {
     const [dup] = await db.execute<Row[]>(`SELECT id FROM acct_bot_messages WHERE wa_message_id = ?`, [m.id]);
     if (dup.length) {
-      if (states) await deliver(number, m.id);
+      if (states) await deliver(number, m.id, m.attempt ?? null);
       return;
     }
   }
@@ -305,8 +305,8 @@ async function incoming(m: { from: string; text: string | null; id: string | nul
   } finally {
     conn.release();
   }
-  if (already || ref) await deliver(number, ref as string);
-  else await deliverRows(number, outIds);
+  if (already || ref) await deliver(number, ref as string, m.attempt ?? null);
+  else await deliverRows(number, outIds, null, null);
 }
 
 /** Whether database file 149 is in (the reply states). */
@@ -321,22 +321,45 @@ async function replyStates(): Promise<boolean> {
 }
 
 /** Sends the replies to one customer message that are waiting or were clearly refused, in order. */
-async function deliver(number: string, ref: string): Promise<void> {
+async function deliver(number: string, ref: string, attempt: number | null): Promise<void> {
   // A reply left "sending" for over two minutes: the app stopped while sending; it may have gone, so never again.
   await db.execute(
     `UPDATE acct_bot_messages SET send_status = 'UNKNOWN' WHERE legal_business_id = ? AND reply_to = ? AND send_status = 'SENDING' AND sending_at < NOW() - INTERVAL 2 MINUTE`,
     [BIZ(), ref]);
   const [rows] = await db.execute<Row[]>(
     `SELECT id FROM acct_bot_messages WHERE legal_business_id = ? AND reply_to = ? AND direction = 'OUT' ORDER BY id`, [BIZ(), ref]);
-  await deliverRows(number, rows.map((r) => Number(r.id)));
+  await deliverRows(number, rows.map((r) => Number(r.id)), ref, attempt);
 }
 
-async function deliverRows(number: string, ids: number[]): Promise<void> {
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (23 Dec 2026, review D33-01): Before: a reply was taken for sending whatever happened to the customer's
+ * message meanwhile, so after a person pressed Close (or a newer attempt took the message over) an older attempt, or a
+ * later "send again", could still send it. Now: a reply is taken only while the customer's message in the inbox is
+ * still open (RECEIVED) and, when known, still this attempt's; the check is part of the same update that takes it.
+ * Once the message is closed, its unsent replies are marked STOPPED (shown as "not sent: closed by a person") and are
+ * never sent. A message that is not in the inbox (older ones) is sent as before.
+ */
+async function deliverRows(number: string, ids: number[], ref: string | null, attempt: number | null): Promise<void> {
+  const open = ref === null ? "" : `
+       AND NOT EXISTS (SELECT 1 FROM acct_whatsapp_inbox i WHERE i.provider_message_id = ? AND i.legal_business_id = ?
+                         AND (i.status <> 'RECEIVED' OR (? IS NOT NULL AND i.attempts <> ?)))`;
   for (const id of ids) {
     // Taken only if still waiting or refused before; anything else (sent, may have been sent, being sent) is left.
     const [take] = await db.execute<import("mysql2").ResultSetHeader>(
-      `UPDATE acct_bot_messages SET send_status = 'SENDING', sending_at = NOW() WHERE id = ? AND legal_business_id = ? AND send_status IN ('WAITING','REFUSED')`, [id, BIZ()]);
+      `UPDATE acct_bot_messages SET send_status = 'SENDING', sending_at = NOW() WHERE id = ? AND legal_business_id = ? AND send_status IN ('WAITING','REFUSED')${open}`,
+      ref === null ? [id, BIZ()] : [id, BIZ(), ref.slice(0, 128), BIZ(), attempt, attempt]);
     if (take.affectedRows !== 1) {
+      if (ref !== null) {
+        const [inbox] = await db.execute<Row[]>(`SELECT status, attempts FROM acct_whatsapp_inbox WHERE provider_message_id = ? AND legal_business_id = ?`, [ref.slice(0, 128), BIZ()]);
+        const msg = inbox[0];
+        if (msg && String(msg.status) === "CLOSED") {
+          await db.execute(`UPDATE acct_bot_messages SET send_status = 'STOPPED', send_error = 'The message was closed by a person; not sent.' WHERE legal_business_id = ? AND reply_to = ? AND send_status IN ('WAITING','REFUSED')`, [BIZ(), ref]);
+          return;
+        }
+        // A newer attempt owns the message (or it is done): this attempt sends nothing more.
+        if (msg && (String(msg.status) !== "RECEIVED" || (attempt !== null && Number(msg.attempts) !== attempt))) return;
+      }
       const [now] = await db.execute<Row[]>(`SELECT send_status FROM acct_bot_messages WHERE id = ?`, [id]);
       // Another attempt is sending this one right now: stop here, so the order is kept and nothing is doubled.
       if (now[0] && String(now[0].send_status) === "SENDING") return;

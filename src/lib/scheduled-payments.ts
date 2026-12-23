@@ -183,16 +183,17 @@ export async function cancelSchedule(db: Pool, user: ScheduleUser, o: { id: numb
  * Called by the expense and supplier payment routines inside their own transaction, after they lock the company row:
  * locks the plan and says why it cannot be paid now (already paid, cancelled, another expense or amount), or null.
  */
-export async function settleSchedule(conn: PoolConnection, businessId: number, scheduledId: number, pay: { kind: ScheduleKind; targetId: number; divisionId: number | null; amount: bigint }): Promise<string | null> {
+export async function settleSchedule(conn: PoolConnection, businessId: number, scheduledId: number, pay: { kind: ScheduleKind; targetId: number; divisionId: number | null; amount: bigint; version: number | null }): Promise<string | null> {
   const [r] = await conn.execute<Row[]>(
-    `SELECT status, kind, expense_id, supplier_id, division_id, amount, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on FROM acct_scheduled_payments WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
+    `SELECT status, kind, expense_id, supplier_id, division_id, amount, version, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, DATE_FORMAT(due_date, '%Y-%m-%d') AS due
+       FROM acct_scheduled_payments WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
     [businessId, scheduledId]);
   if (!r[0]) return "That scheduled payment was not found. Nothing was paid.";
   const row = r[0];
   return payProblem({
     status: String(row.status), kind: String(row.kind), expense_id: row.expense_id == null ? null : Number(row.expense_id),
     supplier_id: row.supplier_id == null ? null : Number(row.supplier_id), division_id: row.division_id == null ? null : Number(row.division_id),
-    amount: p(row.amount), paid_on: row.paid_on ? String(row.paid_on) : null,
+    amount: p(row.amount), paid_on: row.paid_on ? String(row.paid_on) : null, version: Number(row.version), due_date: String(row.due),
   }, pay);
 }
 
@@ -213,9 +214,27 @@ export type ScheduleRow = {
   id: number; version: number; kind: ScheduleKind; targetId: number; targetName: string; detail: string; divisionId: number | null;
   amount: bigint; dueDate: string; source: string; method: string; bankAccountId: number | null; cashAccountId: number | null; accountName: string;
   note: string; status: string; paidOn: string | null; paidRecordId: number | null; paidRecordNo: string | null; cancelReason: string | null; createdAt: string;
+  /** Review D33-06: for a PAID plan, its payment's real state; "GONE" = the payment is no longer recorded (voided or missing). */
+  paymentState: "RECORDED" | "WAITING_CHECK" | "CHECKED" | "GONE" | null;
+  /** Review D33-06: for a waiting plan, what is still owed now (less than the plan when part was paid another way); null = unknown. */
+  owedNow: bigint | null;
 };
 
-/** Plans of the kinds the login may see, in its divisions and branches: "due" = still scheduled, soonest first; "done" = paid or cancelled, newest first. */
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (23 Dec 2026, review D33-06): Before: a plan marked PAID showed "Paid" whatever then happened to its payment,
+ * a supplier plan showed paid while its payment was still a draft waiting to be checked, and a plan partly paid another
+ * way kept its old amount silently. Now: the state of the payment is read with the plan (recorded; waiting for check;
+ * checked; gone), a plan whose payment is gone is listed again under To pay for a person to put it back
+ * (reopenSchedule), and what is owed now is shown beside each waiting plan. The supplier payment number is compared
+ * byte for byte (BINARY): its column and the plan's copy are kept in different text collations.
+ */
+const PAYMENT_GONE = `(s.status = 'PAID' AND (
+    (s.kind = 'EXPENSE' AND NOT EXISTS (SELECT 1 FROM acct_expense_payments ep WHERE ep.legal_business_id = s.legal_business_id AND ep.id = s.paid_record_id AND ep.status = 'RECORDED'))
+ OR (s.kind = 'SUPPLIER' AND NOT EXISTS (SELECT 1 FROM acct_purchase_payments pp WHERE pp.legal_business_id = s.legal_business_id AND BINARY pp.batch_no = BINARY s.paid_record_no AND pp.status IN ('DRAFT','VERIFIED')))))`;
+
+/** Plans of the kinds the login may see, in its divisions and branches: "due" = still scheduled, or paid but its
+ * payment is gone, soonest first; "done" = paid (payment there) or cancelled, newest first. */
 export async function loadSchedules(db: Pool, user: ScheduleUser, show: "due" | "done", kinds: ScheduleKind[], onlyId?: number): Promise<ScheduleRow[] | "needs-151"> {
   if (!kinds.length) return [];
   const scope = scopeSql(user, "s.division_id", "s.branch_id");
@@ -224,16 +243,20 @@ export async function loadSchedules(db: Pool, user: ScheduleUser, show: "due" | 
       `SELECT s.*, DATE_FORMAT(s.due_date, '%Y-%m-%d') AS due, DATE_FORMAT(s.paid_on, '%Y-%m-%d') AS paid, DATE_FORMAT(s.created_at, '%Y-%m-%d') AS made,
               COALESCE(su.supplier_name, e.payee_name, '') AS target_name,
               CASE WHEN s.kind = 'EXPENSE' THEN CONCAT(COALESCE(e.expense_no, ''), ' · ', COALESCE(e.description, e.category, '')) ELSE '' END AS detail,
-              COALESCE(CONCAT(b.bank_name, ' ••', b.account_number_last4), c.cash_name, '') AS account_name
+              COALESCE(CONCAT(b.bank_name, ' ••', b.account_number_last4), c.cash_name, '') AS account_name,
+              ${PAYMENT_GONE} AS gone,
+              (s.kind = 'SUPPLIER' AND s.status = 'PAID' AND EXISTS (SELECT 1 FROM acct_purchase_payments pd WHERE pd.legal_business_id = s.legal_business_id AND BINARY pd.batch_no = BINARY s.paid_record_no AND pd.status = 'DRAFT')) AS waiting_check,
+              CASE WHEN s.kind = 'EXPENSE' AND e.id IS NOT NULL THEN CAST(e.amount - COALESCE((SELECT SUM(x.amount) FROM acct_expense_payments x WHERE x.legal_business_id = e.legal_business_id AND x.expense_id = e.id AND x.status = 'RECORDED'), 0) AS CHAR) END AS owed_now
          FROM acct_scheduled_payments s
          LEFT JOIN acct_expenses e ON e.legal_business_id = s.legal_business_id AND e.id = s.expense_id
          LEFT JOIN acct_suppliers su ON su.legal_business_id = s.legal_business_id AND su.id = s.supplier_id
          LEFT JOIN acct_bank_accounts b ON b.legal_business_id = s.legal_business_id AND b.id = s.bank_account_id
          LEFT JOIN acct_cash_accounts c ON c.legal_business_id = s.legal_business_id AND c.id = s.cash_account_id
-        WHERE s.legal_business_id = ?${scope.sql} AND s.kind IN (${kinds.map(() => "?").join(",")}) AND ${onlyId ? "s.id = ?" : show === "due" ? "s.status = 'SCHEDULED'" : "s.status IN ('PAID','CANCELLED')"}
+        WHERE s.legal_business_id = ?${scope.sql} AND s.kind IN (${kinds.map(() => "?").join(",")})
+          AND ${onlyId ? "s.id = ?" : show === "due" ? `(s.status = 'SCHEDULED' OR ${PAYMENT_GONE})` : `s.status IN ('PAID','CANCELLED') AND NOT ${PAYMENT_GONE}`}
         ORDER BY ${show === "due" ? "s.due_date, s.id" : "s.updated_at DESC, s.id DESC"}`,
       [user.legal_business_id, ...scope.params, ...kinds, ...(onlyId ? [onlyId] : [])]);
-    return rows.map((r) => ({
+    const out: ScheduleRow[] = rows.map((r) => ({
       id: Number(r.id), version: Number(r.version), kind: r.kind as ScheduleKind, targetId: Number(r.kind === "EXPENSE" ? r.expense_id : r.supplier_id),
       targetName: String(r.target_name), detail: String(r.detail ?? "").replace(/^ · | · $/g, ""), divisionId: r.division_id == null ? null : Number(r.division_id),
       amount: p(r.amount), dueDate: String(r.due), source: String(r.payment_source), method: String(r.payment_method),
@@ -241,9 +264,54 @@ export async function loadSchedules(db: Pool, user: ScheduleUser, show: "due" | 
       accountName: String(r.account_name ?? ""), note: String(r.note ?? ""), status: String(r.status), paidOn: r.paid ? String(r.paid) : null,
       paidRecordId: r.paid_record_id == null ? null : Number(r.paid_record_id), paidRecordNo: r.paid_record_no ? String(r.paid_record_no) : null,
       cancelReason: r.cancel_reason ? String(r.cancel_reason) : null, createdAt: String(r.made),
+      paymentState: r.status !== "PAID" ? null : Number(r.gone) === 1 ? "GONE" : r.kind === "EXPENSE" ? "RECORDED" : Number(r.waiting_check) === 1 ? "WAITING_CHECK" : "CHECKED",
+      owedNow: r.status === "SCHEDULED" && r.owed_now != null ? p(r.owed_now) : null,
     }));
+    // Supplier plans: what the supplier's open bills in the plan's division come to now (the same reading as paying).
+    const sup = out.filter((r) => r.kind === "SUPPLIER" && r.status === "SCHEDULED" && r.divisionId !== null);
+    if (sup.length) {
+      const conn = await db.getConnection();
+      try {
+        const seen = new Map<string, bigint>();
+        for (const r of sup) {
+          const k = `${r.divisionId}:${r.targetId}`;
+          if (!seen.has(k)) seen.set(k, (await supplierOpenBills(conn, user.legal_business_id, r.divisionId as number, r.targetId, false)).reduce((t, x) => t + x.due, 0n));
+          r.owedNow = seen.get(k) as bigint;
+        }
+      } finally {
+        conn.release();
+      }
+    }
+    return out;
   } catch (e) {
     if (isMissingTable(e)) return "needs-151";
+    throw e;
+  }
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D33-06): puts a PAID plan back to To pay when its payment is no longer recorded (voided
+ * or missing). Checked again inside the locked transaction: a plan whose payment is there is never reopened. History
+ * kept; the old payment's reference is kept in the history line.
+ */
+export async function reopenSchedule(db: Pool, user: ScheduleUser, o: { id: number; version: number }): Promise<{ ok: true } | { ok: false; problem: string }> {
+  try {
+    return await inTransaction(db, async (conn) => {
+      await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [user.legal_business_id]);
+      const [r] = await conn.execute<Row[]>(`SELECT s.*, ${PAYMENT_GONE} AS gone FROM acct_scheduled_payments s WHERE s.legal_business_id = ? AND s.id = ? FOR UPDATE`, [user.legal_business_id, o.id]);
+      const row = r[0];
+      if (!row || !canUseBranch(user, row.division_id as number | null, row.branch_id as number | null)) throw new ScheduleRefused("That scheduled payment was not found.");
+      if (Number(row.version) !== o.version) throw new ScheduleRefused("Someone changed it after you opened the page. Nothing was changed; look at it again.");
+      if (row.status !== "PAID" || Number(row.gone) !== 1) throw new ScheduleRefused("Its payment is still recorded, so it stays paid. Nothing was changed.");
+      await conn.execute(
+        `UPDATE acct_scheduled_payments SET status = 'SCHEDULED', paid_record_type = NULL, paid_record_id = NULL, paid_record_no = NULL, paid_on = NULL, paid_by = NULL, version = version + 1
+          WHERE id = ? AND status = 'PAID'`, [o.id]);
+      await history(conn, user, "SCHEDULED_PAYMENT_REOPENED", o.id, { reason: "its payment is no longer recorded", oldPayment: { type: row.paid_record_type, id: row.paid_record_id, no: row.paid_record_no, paidOn: row.paid_on } });
+      return { ok: true as const };
+    });
+  } catch (e) {
+    if (e instanceof ScheduleRefused) return { ok: false, problem: e.message };
     throw e;
   }
 }

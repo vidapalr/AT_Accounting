@@ -85,6 +85,7 @@ export async function paySupplierCore(
   // Tracker 1.71 (22 Dec 2026), Ravi Shanker Vidapalapati: the scheduled payment (Due to pay) this form settles, if any.
   // It travels in the form, so a payment sent for approval or made by a transfer settles it when it is really saved.
   const scheduledId = id(field(form, "scheduled_id"));
+  const scheduledVersion = id(field(form, "scheduled_version")); // review D33-07: the plan's version shown on the form
 
   let treatment = "NONE";
   if (source === "INVESTOR_BANK" || source === "INVESTOR_CASH") {
@@ -170,7 +171,7 @@ export async function paySupplierCore(
      * nothing is saved and the reason is shown. It is marked PAID below in this same transaction.
      */
     if (scheduledId !== null && supplierId !== null && amount !== null) {
-      const sp = await settleSchedule(conn, businessId, scheduledId, { kind: "SUPPLIER", targetId: supplierId, divisionId, amount });
+      const sp = await settleSchedule(conn, businessId, scheduledId, { kind: "SUPPLIER", targetId: supplierId, divisionId, amount, version: scheduledVersion });
       if (sp) { why = sp; throw SCHEDULE; }
     }
 
