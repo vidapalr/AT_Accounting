@@ -66,9 +66,11 @@ const plan = (kind, targetId, rupees, x = {}) => sched.createSchedule(pool, owne
   kind, targetId, divisionId: kind === "SUPPLIER" ? DIV : null, opKey: `form-${randomUUID()}`, today: TODAY,
   input: { amount: BigInt(rupees) * 100n, dueDate: later(5), source: "BUSINESS_BANK", method: "UPI", bankAccountId: BANK, cashAccountId: null, note: "", ...x },
 });
-const payExpense = (expenseId, rupees, scheduledId) => payCore.saveExpensePaymentCore(pool, owner, {
+// Review D33-07 (23 Dec 2026): the form carries the plan's version as shown; by default the plan's current one.
+const payExpense = async (expenseId, rupees, scheduledId, version) => payCore.saveExpensePaymentCore(pool, owner, {
   expenseId, source: "BUSINESS_BANK", method: "UPI", date: TODAY, amount: BigInt(rupees) * 100n, accountKind: "BANK", accountId: BANK,
-  partyId: 0, reference: "", ownerAccountId: null, cashNotes: "", opKey: `form-${randomUUID()}`, scheduledId });
+  partyId: 0, reference: "", ownerAccountId: null, cashNotes: "", opKey: `form-${randomUUID()}`, scheduledId,
+  scheduledVersion: version !== undefined ? version : scheduledId ? Number((await pool.query("SELECT version FROM acct_scheduled_payments WHERE id = ?", [scheduledId]))[0][0]?.version ?? 0) || null : null });
 const row = async (id) => (await pool.query("SELECT status, version, paid_record_type, paid_record_id, paid_record_no, DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on FROM acct_scheduled_payments WHERE id = ?", [id]))[0][0];
 const pays = async (expenseId) => (await pool.query("SELECT id, amount, status FROM acct_expense_payments WHERE legal_business_id = ? AND expense_id = ?", [P, expenseId]))[0];
 const historyOf = async (id) => (await pool.query("SELECT action FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'SCHEDULED_PAYMENT' AND subject_id = ? ORDER BY id", [P, id]))[0].map((r) => r.action);
@@ -186,10 +188,11 @@ test("1.71: an old screen cannot change a plan someone else already changed", { 
 test("1.71: a supplier plan is paid by the real supplier payment, once; another division cannot settle it", { skip: !enabled }, async () => {
   const a = await plan("SUPPLIER", SUP, 200);
   assert.equal(a.ok, true, a.problem);
+  const version = Number((await row(a.id)).version);
   const form = (division) => {
     const f = new FormData();
     for (const [k, v] of Object.entries({ submit_token: randomUUID(), supplier_id: String(SUP), amount: "200", payment_date: TODAY, payment_method: "UPI",
-      payment_source: "BUSINESS_BANK", source_bank_account_id: String(BANK), scheduled_id: String(a.id) })) f.set(k, v);
+      payment_source: "BUSINESS_BANK", source_bank_account_id: String(BANK), scheduled_id: String(a.id), scheduled_version: String(version) })) f.set(k, v);
     return supplierPay.paySupplierCore(owner, f, { activeDivisionId: division }).then(() => "", (e) => (e instanceof supplierPay.SupplierPayOutcome ? e.url : `threw ${e.message}`));
   };
   const elsewhere = await form(DIV2);

@@ -104,10 +104,12 @@ export async function recordExpensePaymentAction(
   // from Due to pay. Before: none. Checked and marked paid inside the save (expense-payment-save.ts).
   const scheduledRaw = String(form.get("scheduled_id") ?? "");
   const scheduledId = /^[1-9]\d{0,15}$/.test(scheduledRaw) ? Number(scheduledRaw) : null;
+  const versionRaw = String(form.get("scheduled_version") ?? "");
+  const scheduledVersion = /^[1-9]\d{0,8}$/.test(versionRaw) ? Number(versionRaw) : null; // review D33-07
   const { result, why } = await saveExpensePaymentCore(db, user, {
     expenseId, source, method, date, amount: amount!, accountKind, accountId, partyId, reference,
     ownerAccountId: /^[1-9]\d*$/.test(ownerRaw) ? Number(ownerRaw) : null, cashNotes: String(form.get("cash_notes") ?? ""),
-    opKey: moneyFormKey(form), scheduledId,
+    opKey: moneyFormKey(form), scheduledId, scheduledVersion,
   });
 
   if (result === "recorded") {

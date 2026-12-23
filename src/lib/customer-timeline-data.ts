@@ -53,7 +53,7 @@ export async function loadCustomerTimeline(q: Q, businessId: number, customerId:
     const replyWords = (r: RowDataPacket) => {
       if (String(r.direction).toUpperCase().startsWith("IN")) return "They wrote";
       const st = r.send_status == null ? "SENT" : String(r.send_status);
-      return st === "SENT" ? "We replied" : st === "UNKNOWN" ? "Reply may have been sent" : "Reply not sent yet";
+      return st === "SENT" ? "We replied" : st === "UNKNOWN" ? "Reply may have been sent" : st === "STOPPED" ? "Not sent: closed by a person" : "Reply not sent yet";
     };
     const chatSql = (cols: string) => `SELECT m.direction, m.body${cols}, DATE_FORMAT(m.created_at, '%Y-%m-%d %H:%i:%s') AS at
                  FROM acct_bot_messages m JOIN acct_bot_conversations c ON c.id = m.conversation_id

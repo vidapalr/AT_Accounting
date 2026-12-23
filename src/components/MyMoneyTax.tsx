@@ -24,7 +24,7 @@ const pretty = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString(
 const text = (p: bigint) => (p === 0n ? "" : `${p / 100n}${p % 100n ? `.${String(p % 100n).padStart(2, "0")}` : ""}`);
 const asText = (f: Form16Row): Form16Text => ({
   employerName: f.employerName, employerTan: f.employerTan ?? "", periodFrom: f.periodFrom ?? "", periodTo: f.periodTo ?? "",
-  grossSalary: text(f.grossSalary), exemptions: text(f.exemptions), standardDeduction: text(f.standardDeduction), taxableSalary: text(f.taxableSalary), tds: text(f.tds),
+  grossSalary: text(f.grossSalary), exemptions: text(f.exemptions), standardDeduction: text(f.standardDeduction), otherDeductions: text(f.otherDeductions), taxableSalary: text(f.taxableSalary), tds: text(f.tds),
 });
 
 export default function MyMoneyTax({ year, thisYear, b, form16s, tax, editId, message }: {
@@ -104,12 +104,16 @@ export default function MyMoneyTax({ year, thisYear, b, form16s, tax, editId, me
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", maxWidth: 640 }}>
               <tbody>
-                <tr><td style={cell}>Salary (taxable, from Form 16)</td><td style={right}>{inr(tax.salary)}</td></tr>
+                {/* Review D33-02 (23 Dec 2026): salary for the year from every Form 16 together, one standard deduction. */}
+                <tr><td style={cell}>Salary for the year (less exempt allowances), every Form 16 together</td><td style={right}>{inr(tax.salaryDetail.income)}</td></tr>
+                <tr><td style={cell}>Less: standard deduction, once for the year</td><td style={right}>−{inr(tax.salaryDetail.standardDeduction)}</td></tr>
+                {tax.salaryDetail.otherDeductions > 0n && <tr><td style={cell}>Less: professional tax and other salary deductions (old regime)</td><td style={right}>−{inr(tax.salaryDetail.otherDeductions)}</td></tr>}
+                <tr><td style={cell}>Taxable salary{tax.salaryDetail.byCertificates !== tax.salary ? <div style={muted}>Your Form 16s add up to {inr(tax.salaryDetail.byCertificates)} on their own: each employer took its own standard deduction{tax.salaryDetail.otherDeductions === 0n ? " or other deductions" : ""}. Only one is allowed for the year.</div> : null}</td><td style={right}>{inr(tax.salary)}</td></tr>
                 <tr><td style={cell}>Business profit, your share for the year{tax.proprietor ? "" : " (not yours to add: see below)"}</td><td style={right}>{inr(tax.business)}</td></tr>
                 <tr><td style={cell}>Other income in My money (rent, interest, other)</td><td style={right}>{inr(tax.other)}</td></tr>
                 <tr><td style={{ ...cell, fontWeight: 700 }}>Total income</td><td style={{ ...right, fontWeight: 700 }}>{inr(tax.total)}</td></tr>
                 <tr><td style={cell}>Tax on it <div style={muted}>{tax.estimate.basis}</div></td><td style={right}>{inr(tax.estimate.total)}</td></tr>
-                <tr><td style={cell}>Less: TDS on salary (Form 16)</td><td style={right}>−{inr(tax.paid.salaryTds)}</td></tr>
+                <tr><td style={cell}>Less: TDS on salary{tax.tdsChecks.filter((c) => c.note).map((c, i) => <div key={i} style={{ color: "#92400e" }}>{c.employer}: {c.note}</div>)}</td><td style={right}>−{inr(tax.paid.salaryTds)}</td></tr>
                 <tr><td style={cell}>Less: other TDS in the tax statement{tax.proprietor && !tax.statementRead ? <div style={muted}>No tax statement read yet (Accounting &gt; Income tax)</div> : null}</td><td style={right}>−{inr(tax.paid.businessTds)}</td></tr>
                 <tr><td style={cell}>Less: tax paid (challans on Income tax)</td><td style={right}>−{inr(tax.paid.challans)}</td></tr>
                 <tr><td style={{ ...cell, fontWeight: 700 }}>{tax.balance >= 0n ? "Still to pay" : "Paid more than the tax"}</td><td style={{ ...right, fontWeight: 700, color: tax.balance > 0n ? "#b91c1c" : "#166534" }}>{inr(tax.balance >= 0n ? tax.balance : -tax.balance)}</td></tr>

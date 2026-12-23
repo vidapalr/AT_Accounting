@@ -64,7 +64,10 @@ export function description(sql) {
 
 /** What the file does to the database, read from its SQL (comments removed). */
 export function changeKinds(sql) {
-  const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "").toUpperCase();
+  // Change (23 Dec 2026, review D33-08), Ravi Shanker Vidapalapati: a comment at the end of a code line is removed too.
+  // Before: only whole comment lines were, so 151's column note "raised on every change" read as a CHANGE statement and
+  // the file was wrongly listed as changing structure ("check by hand").
+  const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).map((l) => l.replace(/\s--\s.*$/, "")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "").toUpperCase();
   const kinds = [];
   if (/\bCREATE TABLE\b|\bADD COLUMN\b|\bADD (UNIQUE )?(KEY|INDEX)\b|\bCREATE (UNIQUE )?INDEX\b/.test(code)) kinds.push("adds structure");
   if (/\bDROP (TABLE|COLUMN|INDEX|KEY|CONSTRAINT|FOREIGN KEY|CHECK)\b|\bMODIFY( COLUMN)?\b|\bCHANGE( COLUMN)?\b|\bRENAME\b/.test(code)) kinds.push("changes or drops structure");
@@ -144,7 +147,8 @@ export function markers(sql) {
 
 const colList = (cols) => cols.map((c) => c.sub ? `${c.name}(${c.sub})` : c.name).join(",");
 export const markerText = (ms) => ms.length === 0 ? "nothing to look for" : ms.map((m) =>
-  m.loose ? `${m.type === "key" ? "key" : ""}${m.type === "key" ? " " : ""}${m.table}.${m.name} (exists; a later file changes it)`
+  m.extra ? `${m.type === "key" ? "key " : ""}${m.table}.${m.name} (must exist)`
+  : m.loose ? `${m.type === "key" ? "key" : ""}${m.type === "key" ? " " : ""}${m.table}.${m.name} (exists; a later file changes it)`
   : m.type === "table" ? `table ${m.table}`
     : m.type === "column" ? `${m.table}.${m.name}${m.def ? ` ${m.def.columnType ?? m.def.dataType}${m.def.unsigned ? " unsigned" : ""}${m.def.notNull ? " not null" : ""}${m.def.defaultNumber !== undefined ? ` default ${m.def.defaultNumber}` : ""}` : ""}`
       : `${m.unique ? "unique key" : "key"} ${m.table}.${m.name}(${colList(m.cols)})`).join(", ");
@@ -212,12 +216,29 @@ export function defaultStatus(n, sql) {
   return "Unknown";
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D33-08): more for the live check to look for in files whose tables are made with
+ * columns and keys the parser does not list (it lists a new table and its unique keys only). Each is checked for being
+ * there (not its exact type). Kept here, not in the files, so files already run on live are never edited.
+ */
+const EXTRA_CHECKS = {
+  "150_personal_form16.sql": [
+    ...["owner_user_id", "tax_year", "taxable_salary", "tds", "file_key", "file_sha256", "status"].map((name) => ({ type: "column", table: "acct_personal_form16", name, loose: true, extra: true })),
+    { type: "key", table: "acct_personal_form16", name: "idx_form16_owner", loose: true, extra: true },
+  ],
+  "151_scheduled_payments.sql": [
+    ...["kind", "expense_id", "supplier_id", "amount", "due_date", "status", "paid_record_no", "version"].map((name) => ({ type: "column", table: "acct_scheduled_payments", name, loose: true, extra: true })),
+    { type: "key", table: "acct_scheduled_payments", name: "idx_sched_due", loose: true, extra: true },
+  ],
+};
+
 export function buildRows() {
   const rows = migrationFiles().map((f) => {
     const n = Number(f.slice(0, 3));
     const sql = readFileSync(join(ROOT, "migrations", f), "utf8");
     const kinds = changeKinds(sql);
-    return { n, file: f, ...introducedBy(f), desc: description(sql), kinds, undo: undoNote(kinds), markers: markers(sql), sql };
+    return { n, file: f, ...introducedBy(f), desc: description(sql), kinds, undo: undoNote(kinds), markers: [...markers(sql), ...(EXTRA_CHECKS[f] ?? [])], sql };
   });
   // A column or key that a LATER file changes again is checked exactly only for that later file; the earlier file
   // only needs it to exist (for example 044 makes payment_method an ENUM that later files extend). Tracker 1.59 part 5.

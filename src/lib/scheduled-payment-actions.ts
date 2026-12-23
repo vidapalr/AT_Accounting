@@ -16,7 +16,7 @@ import { getActiveDivisionId } from "@/lib/division-context";
 import { moneyFormKey } from "@/lib/operation-keys";
 import { parseRupees } from "@/lib/reports/money";
 import { todayInIndia } from "@/lib/format";
-import { cancelSchedule, changeSchedule, createSchedule, loadSchedules, type ScheduleUser } from "@/lib/scheduled-payments";
+import { cancelSchedule, changeSchedule, createSchedule, loadSchedules, reopenSchedule, type ScheduleUser } from "@/lib/scheduled-payments";
 import type { ScheduleInput, ScheduleKind } from "@/lib/scheduled-payment-rules";
 
 const PAGE = "/accounting/due-to-pay";
@@ -86,4 +86,13 @@ export async function cancelScheduleAction(form: FormData): Promise<void> {
   if (!r.ok) return go(`error=${encodeURIComponent(r.problem)}`);
   revalidatePath(PAGE);
   go(`saved=cancelled&id=${id}`);
+}
+
+/** Review D33-06 (23 Dec 2026): put back to To pay a plan whose payment is no longer recorded. */
+export async function reopenScheduleAction(form: FormData): Promise<void> {
+  const { user, id, version } = await planFor(form);
+  const r = await reopenSchedule(db, user, { id, version });
+  if (!r.ok) return go(`error=${encodeURIComponent(r.problem)}`);
+  revalidatePath(PAGE);
+  go(`saved=reopened&id=${id}`);
 }

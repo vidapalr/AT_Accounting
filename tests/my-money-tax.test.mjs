@@ -3,13 +3,13 @@
 // assistant's reading made safe, the profit share, salary TDS not counted twice, and the tax worked out.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkForm16, form16FromReading, ownerShare, personalTax, statementTdsOutsideForm16 } from "../src/lib/my-money-tax.ts";
+import { annualSalary, checkForm16, form16FromReading, ownerShare, personalTax, reconcileTds } from "../src/lib/my-money-tax.ts";
 import { estimateTax } from "../src/lib/tax/advance-tax.ts";
 
 const R = (r) => BigInt(Math.round(r * 100));
 const good = {
   employerName: "Acme Software Pvt Ltd", employerTan: "HYDA12345B", periodFrom: "2026-04-01", periodTo: "2026-09-30",
-  grossSalary: R(900000), exemptions: R(50000), standardDeduction: R(75000), taxableSalary: R(775000), tds: R(40000),
+  grossSalary: R(900000), exemptions: R(50000), standardDeduction: R(75000), otherDeductions: 0n, taxableSalary: R(775000), tds: R(40000),
 };
 
 test("a correct Form 16 passes; each wrong figure is named in plain words", () => {
@@ -54,15 +54,18 @@ test("your share of the profit is the net profit less the investors' shares; a l
   assert.equal(ownerShare(R(-50000), 0n), R(-50000));
 });
 
-test("salary TDS already in the tax statement (same TAN as a Form 16) is not counted twice", () => {
+test("salary TDS already in the tax statement (same TAN as a Form 16) is counted once, from the statement", () => {
   const lines = [{ tan: "HYDA12345B", tds: R(40000) }, { tan: "MUMB54321C", tds: R(2500) }, { tan: "", tds: R(100) }, { tan: "x", tds: R(-5) }];
-  assert.equal(statementTdsOutsideForm16(lines, [good]), R(2600));
-  assert.equal(statementTdsOutsideForm16(lines, []), R(42600), "with no Form 16 every line counts");
-  assert.equal(statementTdsOutsideForm16([{ tan: " hyda12345b ", tds: R(1) }], [good]), 0n, "TAN compared without case or spaces");
+  const r = reconcileTds(lines, [good], true);
+  assert.equal(r.salaryTds, R(40000));
+  assert.equal(r.otherTds, R(2500), "a line with no TAN, or below zero, is not counted");
+  assert.equal(r.checks[0].note, null, "they agree: nothing to flag");
+  assert.equal(reconcileTds(lines, [], true).otherTds, R(42500), "with no Form 16 every TAN line is other tax deducted");
+  assert.equal(reconcileTds([{ tan: " hyda12345b ", tds: R(1) }], [good], true).otherTds, 0n, "TAN compared without case or spaces");
 });
 
 test("the tax: salary + business share + other income, at the proprietor's slabs, less everything already paid", () => {
-  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [good], businessShare: R(1200000), otherIncome: R(60000), businessTds: R(2500), challansPaid: R(50000) });
+  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [good], businessShare: R(1200000), otherIncome: R(60000), statementTds: [{ tan: "MUMB54321C", tds: R(2500) }], statementRead: true, challansPaid: R(50000) });
   assert.equal(t.salary, R(775000));
   assert.equal(t.business, R(1200000));
   assert.equal(t.total, R(2035000));
@@ -73,14 +76,14 @@ test("the tax: salary + business share + other income, at the proprietor's slabs
 });
 
 test("a business loss is not set against salary here; more paid than due shows as a negative balance", () => {
-  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [good], businessShare: R(-400000), otherIncome: 0n, businessTds: 0n, challansPaid: R(500000) });
+  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [good], businessShare: R(-400000), otherIncome: 0n, statementTds: [], statementRead: false, challansPaid: R(500000) });
   assert.equal(t.business, 0n);
   assert.equal(t.total, R(775000));
   assert.ok(t.balance < 0n);
 });
 
 test("nothing at all: no income, no tax, nothing paid", () => {
-  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [], businessShare: 0n, otherIncome: 0n, businessTds: 0n, challansPaid: 0n });
+  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [], businessShare: 0n, otherIncome: 0n, statementTds: [], statementRead: false, challansPaid: 0n });
   assert.equal(t.total, 0n);
   assert.equal(t.estimate.total, 0n);
   assert.equal(t.balance, 0n);
@@ -102,4 +105,50 @@ test("a refusal from the assistant service gives its own reason, short and on on
   assert.equal(aiRefusalReason({ error: { message: "a".repeat(500) } }).length, 200);
   assert.equal(aiRefusalReason(null), "");
   assert.equal(aiRefusalReason({ error: "text" }), "");
+});
+
+// Added 23 Dec 2026 (review D33-02/03/04).
+test("D33-02: two employers in a year: one standard deduction for the year, not one per certificate", () => {
+  const a = { ...good, employerName: "Employer A", employerTan: "HYDA11111A", grossSalary: R(800000), exemptions: 0n, standardDeduction: R(75000), taxableSalary: R(725000), tds: R(20000) };
+  const b = { ...a, employerName: "Employer B", employerTan: "HYDB22222B", periodFrom: "2026-10-01", periodTo: "2027-03-31" };
+  const y = annualSalary([a, b], "NEW");
+  assert.equal(y.byCertificates, R(1450000), "what the certificates add up to on their own");
+  assert.equal(y.income, R(1600000));
+  assert.equal(y.standardDeduction, R(75000));
+  assert.equal(y.taxable, R(1525000), "the review's figure: ₹75,000 more than before");
+  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [a, b], businessShare: 0n, otherIncome: 0n, statementTds: [], statementRead: false, challansPaid: 0n });
+  assert.equal(t.salary, R(1525000));
+  assert.equal(annualSalary([{ ...a, grossSalary: R(40000), taxableSalary: 0n, standardDeduction: R(40000) }], "NEW").standardDeduction, R(40000), "never more than the salary");
+  assert.equal(annualSalary([], "NEW").taxable, 0n);
+});
+
+test("D33-04: professional tax is part of a genuine Form 16; it counts only under the old regime", () => {
+  const pt = { ...good, otherDeductions: R(2500), taxableSalary: R(772500) };
+  assert.deepEqual(checkForm16(pt, 2026), [], "a certificate with professional tax adds up");
+  assert.match(checkForm16({ ...pt, otherDeductions: 0n }, 2026).join(), /other deductions is ₹7,75,000, not ₹7,72,500/);
+  assert.match(checkForm16({ ...pt, otherDeductions: R(-1) }, 2026).join(), /Other deductions cannot be below zero/);
+  assert.equal(annualSalary([pt], "OLD").taxable, R(900000 - 50000 - 50000 - 2500), "old regime: ₹50,000 standard deduction and professional tax");
+  assert.equal(annualSalary([pt], "NEW").taxable, R(900000 - 50000 - 75000), "new regime: standard deduction only");
+});
+
+test("D33-03: Form 16 and the tax statement disagree for the same TAN: the difference is flagged, the statement's figure counted", () => {
+  const r = reconcileTds([{ tan: "HYDA12345B", tds: R(50000) }], [good], true);
+  assert.equal(r.salaryTds, R(50000));
+  assert.match(r.checks[0].note, /Form 16 says ₹40,000, your tax statement says ₹50,000 \(a difference of ₹10,000\)/);
+  const lower = reconcileTds([{ tan: "HYDA12345B", tds: R(30000) }], [good], true);
+  assert.equal(lower.salaryTds, R(30000), "credit is what the department shows");
+  assert.match(lower.checks[0].note, /difference of ₹10,000/);
+  const missing = reconcileTds([{ tan: "MUMB54321C", tds: R(2500) }], [good], true);
+  assert.equal(missing.salaryTds, R(40000));
+  assert.match(missing.checks[0].note, /Not in your tax statement yet/);
+  const notRead = reconcileTds([], [good], false);
+  assert.equal(notRead.salaryTds, R(40000));
+  assert.equal(notRead.checks[0].note, null, "no statement read: nothing to compare yet");
+  assert.match(reconcileTds([], [{ ...good, employerTan: null }], true).checks[0].note, /No TAN/);
+});
+
+test("D33-03: the assistant's tax payable is never taken as tax deducted: a missing TDS stays empty", () => {
+  const f = form16FromReading({ employerName: "Acme", grossSalary: 900000, taxableSalary: 775000, tds: null, otherDeductions: 2500 });
+  assert.equal(f.tds, 0n);
+  assert.equal(f.otherDeductions, R(2500));
 });

@@ -23,7 +23,7 @@ import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
 import { loadChallans, loadStatement, loadTaxSettings } from "@/lib/tax/data";
 import { planInstalments, projectYearProfit } from "@/lib/tax/advance-tax";
 import { taxYearRange } from "@/lib/tax/tax-year";
-import { ownerShare, personalTax, statementTdsOutsideForm16, type Form16Figures } from "@/lib/my-money-tax";
+import { ownerShare, personalTax, type Form16Figures } from "@/lib/my-money-tax";
 
 type Row = RowDataPacket & Record<string, unknown>;
 const p = (v: unknown) => toPaise(v == null ? "0" : String(v));
@@ -33,14 +33,14 @@ export type Form16Row = Form16Figures & { id: number; fileName: string | null; h
 export async function loadForm16s(db: Pool, businessId: number, ownerId: number, taxYear: number): Promise<Form16Row[] | "needs-150"> {
   try {
     const [rows] = await db.execute<Row[]>(
-      `SELECT id, employer_name, employer_tan, DATE_FORMAT(period_from, '%Y-%m-%d') AS pf, DATE_FORMAT(period_to, '%Y-%m-%d') AS pt,
-              gross_salary, exemptions, standard_deduction, taxable_salary, tds, file_name, file_key, read_by_assistant
+      // SELECT * so a company without database file 152 still reads (other_deductions then counts as none).
+      `SELECT *, DATE_FORMAT(period_from, '%Y-%m-%d') AS pf, DATE_FORMAT(period_to, '%Y-%m-%d') AS pt
          FROM acct_personal_form16 WHERE legal_business_id = ? AND owner_user_id = ? AND tax_year = ? AND status = 'ACTIVE' ORDER BY id`,
       [businessId, ownerId, taxYear]);
     return rows.map((r) => ({
       id: Number(r.id), employerName: String(r.employer_name), employerTan: r.employer_tan ? String(r.employer_tan) : null,
       periodFrom: r.pf ? String(r.pf) : null, periodTo: r.pt ? String(r.pt) : null,
-      grossSalary: p(r.gross_salary), exemptions: p(r.exemptions), standardDeduction: p(r.standard_deduction), taxableSalary: p(r.taxable_salary), tds: p(r.tds),
+      grossSalary: p(r.gross_salary), exemptions: p(r.exemptions), standardDeduction: p(r.standard_deduction), otherDeductions: p(r.other_deductions), taxableSalary: p(r.taxable_salary), tds: p(r.tds),
       fileName: r.file_name ? String(r.file_name) : null, hasFile: Boolean(r.file_key), readByAssistant: Number(r.read_by_assistant) === 1,
     }));
   } catch (e) {
@@ -140,7 +140,7 @@ export async function ownerTax(businessId: number, taxYear: number, today: strin
   const challans = proprietor ? await loadChallans(businessId, taxYear) : [];
   const t = personalTax({
     taxYear, regime: settings.regime, form16s, businessShare: proprietor ? b.projectedShare : 0n, otherIncome: b.otherIncome,
-    businessTds: statementTdsOutsideForm16(statement.tds, form16s),
+    statementTds: statement.tds, statementRead: statement.readAt !== null,
     challansPaid: challans.reduce((s, c) => s + c.amount, 0n),
   });
   const plan = planInstalments({
@@ -169,8 +169,14 @@ export async function saveForm16(db: Pool, o: {
   }
   let id = o.id;
   const problem = await withOwnerLock(db, o.businessId, o.ownerId, async (conn) => {
+    // Review D33-04 (23 Dec 2026): other section 16 deductions are saved when database file 152 is in; before it,
+    // a Form 16 with other deductions is refused with the reason (never saved as if there were none).
+    const [col] = await conn.query<Row[]>(`SHOW COLUMNS FROM acct_personal_form16 LIKE 'other_deductions'`);
+    const has152 = col.length > 0;
+    if (!has152 && o.f.otherDeductions > 0n) return "Saving other deductions needs the database step 152_form16_other_deductions. Paste it in the phpMyAdmin SQL tab, then save again.";
     const values = [o.f.employerName.trim(), o.f.employerTan, o.f.periodFrom, o.f.periodTo,
       money(o.f.grossSalary), money(o.f.exemptions), money(o.f.standardDeduction), money(o.f.taxableSalary), money(o.f.tds), o.readByAssistant ? 1 : 0];
+    const other = has152 ? { set: ", other_deductions = ?", col: ", other_deductions", mark: ", ?", value: [money(o.f.otherDeductions)] } : { set: "", col: "", mark: "", value: [] as string[] };
     const fileCols = fileKey && o.file ? [fileKey, o.file.name.slice(0, 200), o.file.buffer.length, createHash("sha256").update(o.file.buffer).digest("hex")] : null;
     if (id) {
       const [mine] = await conn.execute<Row[]>(
@@ -179,8 +185,8 @@ export async function saveForm16(db: Pool, o: {
       if (!mine[0]) return "That Form 16 is not one of yours, or was removed.";
       await conn.execute(
         `UPDATE acct_personal_form16 SET employer_name = ?, employer_tan = ?, period_from = ?, period_to = ?, gross_salary = ?, exemptions = ?,
-                standard_deduction = ?, taxable_salary = ?, tds = ?, read_by_assistant = ?${fileCols ? ", file_key = ?, file_name = ?, file_size = ?, file_sha256 = ?" : ""}
-          WHERE id = ?`, [...values, ...(fileCols ?? []), id]);
+                standard_deduction = ?, taxable_salary = ?, tds = ?, read_by_assistant = ?${other.set}${fileCols ? ", file_key = ?, file_name = ?, file_size = ?, file_sha256 = ?" : ""}
+          WHERE id = ?`, [...values, ...other.value, ...(fileCols ?? []), id]);
     } else {
       // A second press of Save (or the same certificate saved twice) must not add it again: the same employer, period
       // and figures already kept for this owner and year is refused.
@@ -191,9 +197,9 @@ export async function saveForm16(db: Pool, o: {
       if (same[0]) return "This Form 16 is already saved for this year.";
       const [ins] = await conn.execute<ResultSetHeader>(
         `INSERT INTO acct_personal_form16 (employer_name, employer_tan, period_from, period_to, gross_salary, exemptions, standard_deduction, taxable_salary, tds,
-                read_by_assistant, file_key, file_name, file_size, file_sha256, legal_business_id, owner_user_id, tax_year)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [...values, ...(fileCols ?? [null, null, null, null]), o.businessId, o.ownerId, o.taxYear]);
+                read_by_assistant${other.col}, file_key, file_name, file_size, file_sha256, legal_business_id, owner_user_id, tax_year)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${other.mark}, ?, ?, ?, ?, ?, ?, ?)`,
+        [...values, ...other.value, ...(fileCols ?? [null, null, null, null]), o.businessId, o.ownerId, o.taxYear]);
       id = ins.insertId;
     }
     if (fileKey && o.file) await savePrivateDocument(o.file.buffer, "application/pdf", fileKey);

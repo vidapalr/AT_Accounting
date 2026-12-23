@@ -30,6 +30,8 @@ export type ExpensePaymentInput = {
   partyId: number; reference: string; ownerAccountId: number | null; cashNotes: string; opKey: string | null;
   /** The scheduled payment (Due to pay) this payment settles, if any (tracker 1.71). */
   scheduledId?: number | null;
+  /** The plan's version shown on the form (review D33-07): a plan changed since is not settled. */
+  scheduledVersion?: number | null;
 };
 
 export async function saveExpensePaymentCore(pool: Pool, user: { id: number; legal_business_id: number }, i: ExpensePaymentInput): Promise<{ result: string; why?: string }> {
@@ -112,7 +114,7 @@ export async function saveExpensePaymentCore(pool: Pool, user: { id: number; leg
      * so the payment and the plan's status are saved together or not at all.
      */
     if (expense && expense.status === "CONFIRMED" && i.scheduledId) {
-      refusal = await settleSchedule(conn, businessId, i.scheduledId, { kind: "EXPENSE", targetId: expenseId, divisionId: null, amount });
+      refusal = await settleSchedule(conn, businessId, i.scheduledId, { kind: "EXPENSE", targetId: expenseId, divisionId: null, amount, version: i.scheduledVersion ?? null });
       if (refusal) result = "schedule";
     }
 

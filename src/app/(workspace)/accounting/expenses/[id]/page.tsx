@@ -239,6 +239,7 @@ async function Content({ params, searchParams }: Props) {
             <p style={{ margin: 0, padding: 10, borderRadius: 8, background: "#eff6ff" }}>
               Paying the planned payment of <strong>{inrPaise(plan.amount)}</strong> due {dmy(plan.dueDate)}. It is dated today and checked again now; Due to pay marks it paid.
               <input type="hidden" name="scheduled_id" value={plan.id} />
+              <input type="hidden" name="scheduled_version" value={plan.version} />
             </p>
           )}
           {!plan && <p style={{ margin: 0 }}><Link href={`/accounting/due-to-pay?add=EXPENSE&target=${expenseId}`}>Pay on a later day instead</Link></p>}

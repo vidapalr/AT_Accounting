@@ -23,7 +23,7 @@ let pool, data, tax, adv, MINE, THEIRS, DRAWER;
 const PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
 const form = {
   employerName: "Acme Software Pvt Ltd", employerTan: "HYDA12345B", periodFrom: "2026-04-01", periodTo: "2026-09-30",
-  grossSalary: R(900000), exemptions: R(50000), standardDeduction: R(75000), taxableSalary: R(775000), tds: R(40000),
+  grossSalary: R(900000), exemptions: R(50000), standardDeduction: R(75000), otherDeductions: 0n, taxableSalary: R(775000), tds: R(40000),
 };
 
 before(async () => {
@@ -183,6 +183,7 @@ test("1.76: the tax adds salary, the projected profit share and other income; sa
   assert.equal(t.estimate.total, expected.total);
   assert.equal(t.paid.salaryTds, R(40000));
   assert.equal(t.paid.businessTds, R(2500), "the employer's TDS in the statement is the Form 16's, not added again");
+  assert.equal(t.tdsChecks[0].note, null, "Form 16 and the statement agree for that TAN");
   assert.equal(t.paid.challans, R(50000), "the cancelled challan and the company's are left out");
   assert.equal(t.balance, expected.total - R(92500));
   assert.ok(t.next && t.next.due > TODAY, "the next advance tax date is ahead of today");

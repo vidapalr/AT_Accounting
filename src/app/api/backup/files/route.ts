@@ -8,6 +8,8 @@ import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { companyCount } from "@/lib/backup-dump";
+import { filesBackupArgs, otherOwnersFiles } from "@/lib/backup-private-files";
+import { unlink } from "node:fs/promises";
 
 /** Owner only: a compressed copy of uploaded documents and product photos/videos (the database backup does not hold these). */
 export async function GET() {
@@ -33,7 +35,21 @@ export async function GET() {
   const present = folders.filter((f) => existsSync(f));
   if (present.length === 0) return new Response("There are no uploaded files to back up yet.", { status: 404 });
 
-  const tar = spawn("tar", ["-czf", "-", ...present.map((f) => `-C${path.dirname(f)}`).flatMap((c, i) => [c, path.basename(present[i])])], { stdio: ["ignore", "pipe", "pipe"] });
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (23 Dec 2026, review D33-05): Before: the whole private folder, so with two owners in one company one could
+   * receive the other's Form 16 PDFs. Now: other owners' private papers are left out by name; if their list cannot
+   * be read, no backup is given.
+   */
+  let leaveOut: string[];
+  try {
+    leaveOut = await otherOwnersFiles(db, user.legal_business_id, user.id);
+  } catch {
+    return new Response("The files backup could not check which papers are private to other owners, so it was not given. Try again.", { status: 503 });
+  }
+  const { args, listFile } = await filesBackupArgs(present, PRIVATE_BASE, leaveOut);
+  const tar = spawn("tar", args, { stdio: ["ignore", "pipe", "pipe"] });
+  if (listFile) tar.on("close", () => { void unlink(listFile).catch(() => undefined); });
   const failed = new Promise<boolean>((resolve) => { tar.on("error", () => resolve(true)); });
   const first = await Promise.race([failed, new Promise<boolean>((r) => setTimeout(() => r(false), 300))]);
   if (first) return new Response("This server cannot make a file backup. Download the files from Hostinger File Manager instead.", { status: 501 });
@@ -41,7 +57,7 @@ export async function GET() {
   await db.execute(
     `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
      VALUES (?, ?, 'FILES_BACKUP_DOWNLOADED', 'BACKUP', 0, ?)`,
-    [user.legal_business_id, user.id, JSON.stringify({ folders: present.map((f) => path.basename(f)) })]
+    [user.legal_business_id, user.id, JSON.stringify({ folders: present.map((f) => path.basename(f)), privateLeftOut: leaveOut.length })]
   ).catch(() => undefined);
 
   const stamp = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 16).replace("T", "_").replace(":", "");
