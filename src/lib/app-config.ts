@@ -38,3 +38,20 @@ export const AI_MODEL = env("AI_MODEL") || "claude-sonnet-5-5";
  * else AI_MODEL. Why: a model set for chat may not read PDFs; this one can be set apart without changing the chat.
  */
 export const AI_DOCUMENT_MODEL = env("AI_DOCUMENT_MODEL") || AI_MODEL;
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, tracker 1.84, owner 23 Dec 14:01: free models for internal use, Claude when selling): which
+ * service answers the assistant, reads Form 16 and turns staff WhatsApp messages into drafts.
+ * AI_PROVIDER: "claude" (default: the Anthropic API, ANTHROPIC_API_KEY) or "ollama" (an Ollama server the business
+ * runs, OLLAMA_URL such as https://ai.example.com, with OLLAMA_KEY sent as a Bearer token when the server is behind a
+ * protecting proxy). Models per job on Ollama: OLLAMA_MODEL_ASK (questions with lookups; default granite4:micro),
+ * OLLAMA_MODEL_STAFF (staff WhatsApp messages; default gemma4:e2b), OLLAMA_MODEL_PAPER (Form 16 and photos; default
+ * gemma4:e2b). Nothing else in the app changes with the choice.
+ */
+export const AI_PROVIDER: "claude" | "ollama" = env("AI_PROVIDER").toLowerCase() === "ollama" ? "ollama" : "claude";
+export const OLLAMA_URL = env("OLLAMA_URL").replace(/\/+$/, "");
+export const OLLAMA_KEY = env("OLLAMA_KEY");
+export const OLLAMA_MODEL_ASK = env("OLLAMA_MODEL_ASK") || "granite4:micro";
+export const OLLAMA_MODEL_STAFF = env("OLLAMA_MODEL_STAFF") || "gemma4:e2b";
+export const OLLAMA_MODEL_PAPER = env("OLLAMA_MODEL_PAPER") || "gemma4:e2b";
