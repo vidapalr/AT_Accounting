@@ -40,15 +40,23 @@ let bad = missing.length > 0;
 for (const name of found) {
   const args = PLAIN.has(name) ? ["--experimental-strip-types", "--test", "--test-reporter=tap", `tests/${name}.integration.test.mjs`]
     : ["--import", "tsx", "--test", "--test-reporter=tap", `tests/${name}.integration.test.mjs`];
-  const r = spawnSync(process.execPath, args, { encoding: "utf8", env: { ...process.env, NODE_PATH: "tests/stubs" }, maxBuffer: 64 * 1024 * 1024 });
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (23 Dec 2026, release 2026-12-24-a): each suite is named as it starts and stopped after 10 minutes.
+   * Before: no limit and no output until the end, so one suite that never finished held the GitHub check for an hour
+   * with nothing in the log. Now: a suite that does not finish fails with its name and its output so far.
+   */
+  console.log(`Running ${name} ...`);
+  const r = spawnSync(process.execPath, args, { encoding: "utf8", env: { ...process.env, NODE_PATH: "tests/stubs" }, maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000, killSignal: "SIGKILL" });
+  const timedOut = r.error?.code === "ETIMEDOUT" || (r.status === null && r.signal === "SIGKILL");
   const out = `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
   const n = (k) => Number(out.match(new RegExp(`^# ${k} (\\d+)$`, "m"))?.[1] ?? NaN);
   const row = { suite: name, tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), required: REQUIRED.includes(name) };
-  const problem = r.status !== 0 ? "failed" : !(row.tests > 0) ? "ran no tests" : row.fail > 0 ? "failed" : row.skipped >= row.tests ? "skipped entirely" : "";
+  const problem = timedOut ? "did not finish in 10 minutes" : r.status !== 0 ? "failed" : !(row.tests > 0) ? "ran no tests" : row.fail > 0 ? "failed" : row.skipped >= row.tests ? "skipped entirely" : "";
   rows.push({ ...row, result: problem || "ok" });
   if (problem) {
     bad = true;
-    console.log(out.split("\n").filter((l) => /^not ok|^\s+error:|^#/.test(l)).slice(0, 60).join("\n"));
+    console.log(out.split("\n").filter((l) => /^not ok|^\s+error:|^#|^ok /.test(l)).slice(0, 80).join("\n"));
   }
 }
 console.log("\nDatabase test suites (executed, passed, failed, skipped):");

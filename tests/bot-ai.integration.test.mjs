@@ -57,11 +57,15 @@ before(async () => {
 after(async () => {
   globalThis.fetch = realFetch;
   if (!enabled) return;
-  for (const t of ["acct_bot_messages", "acct_bot_conversations", "acct_whatsapp_inbox", "acct_business_settings", "acct_product_variants", "acct_products", "acct_audit_events"])
-    await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
-  await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
-  await pool.end();
-  await (await import("../src/lib/db.ts")).db.end();
+  // Clean-up may fail (posted journals keep their user); the connections are closed either way, so the suite ends.
+  try {
+    for (const t of ["acct_bot_messages", "acct_bot_conversations", "acct_whatsapp_inbox", "acct_business_settings", "acct_product_variants", "acct_products", "acct_audit_events"])
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
+    await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
+  } finally {
+    await pool.end();
+    await (await import("../src/lib/db.ts")).db.end();
+  }
 });
 
 test("off by default: a question the bot cannot answer goes to a person; nothing goes to the AI", { skip: !enabled }, async () => {

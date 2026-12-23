@@ -79,12 +79,16 @@ before(async () => {
 
 after(async () => {
   if (!enabled) return;
-  for (const t of ["acct_budgets", "acct_place_budgets", "acct_purchase_payments", "acct_purchase_lines", "acct_purchase_headers", "acct_supplier_returns",
-    "acct_suppliers", "acct_branches", "acct_divisions", "acct_audit_events"])
-    await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
-  await pool.query("DELETE FROM acct_app_users WHERE id = ?", [USER]);
-  await pool.end();
-  await (await import("../src/lib/db.ts")).db.end();
+  // Clean-up may fail (posted journals keep their user); the connections are closed either way, so the suite ends.
+  try {
+    for (const t of ["acct_budgets", "acct_place_budgets", "acct_purchase_payments", "acct_purchase_lines", "acct_purchase_headers", "acct_supplier_returns",
+      "acct_suppliers", "acct_branches", "acct_divisions", "acct_audit_events"])
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
+    await pool.query("DELETE FROM acct_app_users WHERE id = ?", [USER]).catch(() => undefined); // kept when posted journals name it
+  } finally {
+    await pool.end();
+    await (await import("../src/lib/db.ts")).db.end();
+  }
 });
 
 test("the entries behind every budget figure add up to it, also past 500 entries", { skip: !enabled }, async () => {

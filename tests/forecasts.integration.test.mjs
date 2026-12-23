@@ -90,11 +90,15 @@ before(async () => {
 
 after(async () => {
   if (!enabled) return;
-  // Posted journals cannot be deleted (the database refuses, as in the app); the company id is random and unused again.
-  for (const t of ["acct_bank_accounts", "acct_cash_accounts", "acct_stock_movements", "acct_product_variants", "acct_products", "acct_inventory_locations"])
-    await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
-  await pool.end();
-  await (await import("../src/lib/db.ts")).db.end();
+  // Clean-up may fail (posted journals keep their user); the connections are closed either way, so the suite ends.
+  try {
+    // Posted journals cannot be deleted (the database refuses, as in the app); the company id is random and unused again.
+    for (const t of ["acct_bank_accounts", "acct_cash_accounts", "acct_stock_movements", "acct_product_variants", "acct_products", "acct_inventory_locations"])
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
+  } finally {
+    await pool.end();
+    await (await import("../src/lib/db.ts")).db.end();
+  }
 });
 
 test("forecasts read posted sales, own money without opening or investor banks, and items in the person's places", { skip: !enabled }, async () => {

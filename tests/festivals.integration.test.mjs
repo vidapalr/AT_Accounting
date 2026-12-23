@@ -54,12 +54,16 @@ before(async () => {
 
 after(async () => {
   if (!enabled) return;
-  for (const t of ["acct_stock_movements", "acct_product_variants", "acct_products", "acct_inventory_locations", "acct_festivals", "acct_audit_events"])
-    await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
-  await pool.query("DELETE FROM acct_app_users WHERE id = ?", [USER]);
-  await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
-  await pool.end();
-  await (await import("../src/lib/db.ts")).db.end();
+  // Clean-up may fail (posted journals keep their user); the connections are closed either way, so the suite ends.
+  try {
+    for (const t of ["acct_stock_movements", "acct_product_variants", "acct_products", "acct_inventory_locations", "acct_festivals", "acct_audit_events"])
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
+    await pool.query("DELETE FROM acct_app_users WHERE id = ?", [USER]).catch(() => undefined); // kept when posted journals name it
+    await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
+  } finally {
+    await pool.end();
+    await (await import("../src/lib/db.ts")).db.end();
+  }
 });
 
 test("a double press saves one festival; a wrong date is refused; removing keeps history", { skip: !enabled }, async () => {

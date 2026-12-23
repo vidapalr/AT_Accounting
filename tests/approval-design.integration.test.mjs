@@ -37,11 +37,15 @@ before(async () => {
 
 after(async () => {
   if (!enabled) return;
-  for (const t of ["acct_approval_request_history", "acct_approval_requests", "acct_operation_keys", "acct_business_settings", "acct_audit_events"])
-    await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
-  await pool.query("DELETE FROM acct_app_users WHERE id IN (?, ?, ?)", [CASHIER, MANAGER, OWNER]);
-  await pool.end();
-  await appDb.end();
+  // Clean-up may fail (posted journals keep their user); the connections are closed either way, so the suite ends.
+  try {
+    for (const t of ["acct_approval_request_history", "acct_approval_requests", "acct_operation_keys", "acct_business_settings", "acct_audit_events"])
+      await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
+    await pool.query("DELETE FROM acct_app_users WHERE id IN (?, ?, ?)", [CASHIER, MANAGER, OWNER]).catch(() => undefined);
+  } finally {
+    await pool.end();
+    await appDb.end();
+  }
 });
 
 test("no design saved: as before (cashier → accountant first; manager may approve)", { skip: !enabled }, async () => {
