@@ -37,6 +37,8 @@ before(async () => {
   const c = await pool.getConnection();
   await c.query("SET FOREIGN_KEY_CHECKS = 0");
   await c.query("INSERT INTO acct_legal_businesses (id, legal_name, legal_form) VALUES (?, ?, 'PROPRIETORSHIP'), (?, ?, 'COMPANY')", [B, `Tax ${B}`, CO, `Co ${CO}`]);
+  // Review D34 (23 Dec 2026): Form 16 saves keep a history line by the owner, so the owners are real app users here.
+  for (const uid of [OWNER, OTHER]) await c.query("INSERT INTO acct_app_users (id, full_name, email, password_hash, status) VALUES (?, ?, ?, 'x', 'ACTIVE')", [uid, `Owner ${uid}`, `mmt-${uid}@t.test`]);
   // Books: sales 10,00,000 and running costs 2,00,000 in this tax year; last year's sale and a draft do not count.
   const acc = { cash: B * 10 + 1, sales: B * 10 + 2, rent: B * 10 + 3 };
   for (const [id, code, type, bal] of [[acc.cash, "1100", "ASSET", "DEBIT"], [acc.sales, "4000", "REVENUE", "CREDIT"], [acc.rent, "6100", "EXPENSE", "DEBIT"]])
@@ -106,8 +108,9 @@ after(async () => {
   // Posted journals cannot be deleted (the database refuses), so the books and the company stay; a fresh random
   // company id is used each run.
   for (const t of ["acct_personal_form16", "acct_tax_challans", "acct_tax_statement_lines", "acct_personal_entries", "acct_purchase_payments", "acct_expense_payments",
-    "acct_cash_closings", "acct_cash_accounts", "acct_owner_money", "acct_owner_accounts"])
+    "acct_cash_closings", "acct_cash_accounts", "acct_owner_money", "acct_owner_accounts", "acct_audit_events"])
     await c.query(`DELETE FROM ${t} WHERE legal_business_id IN (?, ?)`, [B, CO]);
+  await c.query("DELETE FROM acct_app_users WHERE id IN (?, ?)", [OWNER, OTHER]);
   await c.query("SET FOREIGN_KEY_CHECKS = 1");
   c.release();
   await pool.end(); (await import("../src/lib/db.ts")).db.end?.();
@@ -152,8 +155,9 @@ test("1.76: a Form 16 is saved with its PDF; a second press adds nothing; anothe
   assert.equal(list[0].readByAssistant, true);
   const [[row]] = await pool.query("SELECT file_key, file_size, file_sha256 FROM acct_personal_form16 WHERE id = ?", [list[0].id]);
   assert.equal(Number(row.file_size), PDF.length);
-  const { readPrivateDocument } = await import("../src/lib/document-storage.ts");
-  assert.deepEqual(await readPrivateDocument(String(row.file_key)), PDF, "the PDF kept is the one uploaded");
+  const { readStoredFile } = await import("../src/lib/document-storage.ts");
+  assert.match(String(row.file_key), new RegExp(`^personal/${B}/${OWNER}/`), "kept in the owner's own folder (review D34)");
+  assert.deepEqual(await readStoredFile(String(row.file_key)), PDF, "the PDF kept is the one uploaded");
 
   assert.deepEqual(await data.loadForm16s(pool, B, OTHER, YEAR), [], "another owner sees nothing");
   assert.deepEqual(await data.loadForm16s(pool, B, OWNER, YEAR - 1), [], "another tax year sees nothing");

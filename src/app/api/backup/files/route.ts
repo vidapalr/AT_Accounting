@@ -8,7 +8,7 @@ import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getBrand } from "@/lib/brand";
 import { companyCount } from "@/lib/backup-dump";
-import { filesBackupArgs, otherOwnersFiles } from "@/lib/backup-private-files";
+import { filesBackupArgs, otherOwnersFiles, otherOwnersFolders } from "@/lib/backup-private-files";
 import { unlink } from "node:fs/promises";
 
 /** Owner only: a compressed copy of uploaded documents and product photos/videos (the database backup does not hold these). */
@@ -43,7 +43,8 @@ export async function GET() {
    */
   let leaveOut: string[];
   try {
-    leaveOut = await otherOwnersFiles(db, user.legal_business_id, user.id);
+    // Review D34 (23 Dec 2026): also every other owner's personal folder, whatever is in it.
+    leaveOut = [...await otherOwnersFiles(db, user.legal_business_id, user.id), ...await otherOwnersFolders(PRIVATE_BASE, user.legal_business_id, user.id)];
   } catch {
     return new Response("The files backup could not check which papers are private to other owners, so it was not given. Try again.", { status: 503 });
   }

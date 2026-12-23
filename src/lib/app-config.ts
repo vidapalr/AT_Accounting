@@ -49,7 +49,14 @@ export const AI_DOCUMENT_MODEL = env("AI_DOCUMENT_MODEL") || AI_MODEL;
  * OLLAMA_MODEL_STAFF (staff WhatsApp messages; default gemma4:e2b), OLLAMA_MODEL_PAPER (Form 16 and photos; default
  * gemma4:e2b). Nothing else in the app changes with the choice.
  */
-export const AI_PROVIDER: "claude" | "ollama" = env("AI_PROVIDER").toLowerCase() === "ollama" ? "ollama" : "claude";
+/**
+ * Change (23 Dec 2026, review D34-01): Before: any value other than "ollama" (a typing mistake too) meant Claude, so
+ * business data could go to a service nobody chose. Now: empty or "claude" is Claude, "ollama" is Ollama, anything else
+ * is "invalid" and the assistant stays off with the reason (never sent anywhere).
+ */
+const providerSetting = env("AI_PROVIDER").toLowerCase();
+export const AI_PROVIDER: "claude" | "ollama" | "invalid" = providerSetting === "" || providerSetting === "claude" ? "claude" : providerSetting === "ollama" ? "ollama" : "invalid";
+export const AI_PROVIDER_SETTING = env("AI_PROVIDER");
 export const OLLAMA_URL = env("OLLAMA_URL").replace(/\/+$/, "");
 export const OLLAMA_KEY = env("OLLAMA_KEY");
 export const OLLAMA_MODEL_ASK = env("OLLAMA_MODEL_ASK") || "granite4:micro";

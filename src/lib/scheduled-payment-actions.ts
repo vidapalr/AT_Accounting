@@ -16,7 +16,7 @@ import { getActiveDivisionId } from "@/lib/division-context";
 import { moneyFormKey } from "@/lib/operation-keys";
 import { parseRupees } from "@/lib/reports/money";
 import { todayInIndia } from "@/lib/format";
-import { cancelSchedule, changeSchedule, createSchedule, loadSchedules, reopenSchedule, type ScheduleUser } from "@/lib/scheduled-payments";
+import { cancelSchedule, changeSchedule, createSchedule, loadSchedules, planRemainder, reopenSchedule, type ScheduleUser } from "@/lib/scheduled-payments";
 import type { ScheduleInput, ScheduleKind } from "@/lib/scheduled-payment-rules";
 
 const PAGE = "/accounting/due-to-pay";
@@ -95,4 +95,13 @@ export async function reopenScheduleAction(form: FormData): Promise<void> {
   if (!r.ok) return go(`error=${encodeURIComponent(r.problem)}`);
   revalidatePath(PAGE);
   go(`saved=reopened&id=${id}`);
+}
+
+/** Review D34 on D33-06 (23 Dec 2026): plan again the part of a paid plan its payment no longer covers, once. */
+export async function planRemainderAction(form: FormData): Promise<void> {
+  const { user, id, version } = await planFor(form);
+  const r = await planRemainder(db, user, { id, version, dueDate: text(form, "due_date", 10), today: todayInIndia(), opKey: moneyFormKey(form) });
+  if (!r.ok) return go(`error=${encodeURIComponent(r.problem)}`);
+  revalidatePath(PAGE);
+  go(`saved=${r.already ? "already" : "rest"}&id=${r.id}`);
 }

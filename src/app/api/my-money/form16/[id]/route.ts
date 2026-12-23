@@ -7,7 +7,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { readPrivateDocument } from "@/lib/document-storage";
+import { readStoredFile } from "@/lib/document-storage";
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
@@ -20,7 +20,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     [Number(id), user.legal_business_id, user.id]);
   const doc = rows[0];
   if (!doc) return new Response("Not found.", { status: 404 });
-  const buffer = await readPrivateDocument(String(doc.file_key));
+  const buffer = await readStoredFile(String(doc.file_key)); // review D34: personal folder or the older shared place
   const name = String(doc.file_name ?? "Form16.pdf").replace(/[^A-Za-z0-9 ._-]+/g, "_").slice(0, 80);
   return new Response(new Uint8Array(buffer), {
     headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${name}"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" },
