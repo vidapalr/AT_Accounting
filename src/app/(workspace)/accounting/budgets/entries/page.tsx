@@ -5,53 +5,49 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
-import { inr, toPaise } from "@/lib/reports/money";
+import { inr } from "@/lib/reports/money";
 import { monthRange, sourceLink } from "@/lib/budget-math";
 import { cellTop as cell } from "@/lib/ui/styles";
-import { loadStandardCoder } from "@/lib/ledger/account-map";
-import { ACCOUNT } from "@/lib/ledger/posting-rules";
+import { budgetEntries, ENTRY_LIST_LIMIT, type BudgetPlace } from "@/lib/budget-entries";
 
-type Props = { searchParams: Promise<{ month?: string; kind?: string; branch?: string; division?: string }> };
+type Props = { searchParams: Promise<{ month?: string; from?: string; to?: string; kind?: string; branch?: string; division?: string; own?: string }> };
+const isDay = (v: string | undefined): v is string => /^\d{4}-\d{2}-\d{2}$/.test(v ?? "") && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
 const num = (v: string | undefined) => (/^[1-9]\d*$/.test(v ?? "") ? Number(v) : null);
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (23 Dec 2026, tracker 4.10): reads through budgetEntries. Before: the total was of the first 500 entries
+ * only and a division matched only lines naming it. Now: the total and count are of every entry (the list shows the
+ * newest 500 and says so), places follow the profit report, and own=1 lists a division's or the group's own entries.
+ */
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("reports");
   const biz = user.legal_business_id;
   const q = await searchParams;
-  const range = monthRange(q.month ?? "");
+  // 4.10: a day range (from the Dashboard tiles) or a month (from the budget page).
+  const range = isDay(q.from) && isDay(q.to) && q.from <= q.to ? { from: q.from, to: q.to } : monthRange(q.month ?? "");
+  const period = isDay(q.from) && isDay(q.to) && q.from <= q.to ? (q.from === q.to ? q.from : `${q.from} to ${q.to}`) : `Month ${q.month}`;
   const kind = q.kind === "expenses" ? "expenses" : "sales";
   if (!range) return <main style={{ padding: 16 }}><p>Pick a month on the <Link href="/accounting/budgets">budget page</Link>.</p></main>;
   const branch = num(q.branch);
   const division = num(q.division);
-
-  // The company's own account codes for sales or running expenses (account mapping, migration 085).
-  const std = await loadStandardCoder(db, biz);
-  const [chart] = await db.execute<RowDataPacket[]>(`SELECT account_code FROM acct_chart_of_accounts WHERE legal_business_id = ?`, [biz]);
-  const wanted = chart.map((c) => String(c.account_code)).filter((code) => {
-    const s = std(code);
-    return kind === "sales" ? s === ACCOUNT.SALES || s === ACCOUNT.DELIVERY_INCOME : s.startsWith("6") && s !== ACCOUNT.SETUP_COSTS;
-  });
-  const codeTest = wanted.length > 0 ? `a.account_code IN (${wanted.map(() => "?").join(",")})` : "1 = 0";
-  const scope = branch ? `AND l.branch_id = ${branch}` : division ? `AND l.division_id = ${division}` : "";
-  const [rows] = await db.execute<RowDataPacket[]>(
-    `SELECT j.id, j.journal_no, DATE_FORMAT(j.entry_date, '%Y-%m-%d') AS day, j.description, j.source_type, j.source_id,
-            a.account_code, a.account_name, SUM(l.debit) AS debit, SUM(l.credit) AS credit
-       FROM acct_journal_lines l
-       JOIN acct_journal_entries j ON j.id = l.journal_entry_id AND j.legal_business_id = l.legal_business_id
-       JOIN acct_chart_of_accounts a ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
-      WHERE l.legal_business_id = ? AND j.status = 'POSTED' AND j.entry_date BETWEEN ? AND ? AND ${codeTest} ${scope}
-      GROUP BY j.id, a.account_code, a.account_name
-      ORDER BY j.entry_date DESC, j.id DESC LIMIT 500`,
-    [biz, range.from, range.to, ...wanted]);
-
-  const list = rows.map((r) => ({ r, amount: kind === "sales" ? toPaise(r.credit) - toPaise(r.debit) : toPaise(r.debit) - toPaise(r.credit) }));
-  const total = list.reduce((t, x) => t + x.amount, 0n);
+  const own = q.own === "1";
+  const place: BudgetPlace = branch ? { kind: "branch", id: branch }
+    : division ? (own ? { kind: "divisionOwn", id: division } : { kind: "division", id: division })
+    : own ? { kind: "groupOwn" } : { kind: "group" };
+  const [names] = await db.execute<RowDataPacket[]>(
+    branch ? `SELECT branch_name AS n FROM acct_branches WHERE id = ? AND legal_business_id = ?` : `SELECT name AS n FROM acct_divisions WHERE id = ? AND legal_business_id = ?`,
+    [branch ?? division ?? 0, biz]);
+  const placeName = branch || division ? String(names[0]?.n ?? (branch ? `branch ${branch}` : `division ${division}`)) : "";
+  const where = branch ? placeName : division ? `${placeName}${own ? " (own, not at a branch)" : ""}` : own ? "group office (not in a division)" : "whole group";
+  const { rows: list, total, count } = await budgetEntries(db, biz, range, kind, place);
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>
       <h1>{kind === "sales" ? "Sales" : "Running expenses"} behind the figure</h1>
-      <p style={{ color: "#64748b" }}>Month {q.month}{branch ? `, branch ${branch}` : division ? `, division ${division}` : ", whole group"}. Posted ledger entries only. Total {inr(total)}{rows.length === 500 ? " (first 500 entries shown)" : ""}.</p>
-      <p><Link className="btn-link" href={`/accounting/budgets?month=${q.month}`}>&larr; Back to budgets</Link></p>
+      <p style={{ color: "#64748b" }}>{period}, {where}. Posted ledger entries only. Total {inr(total)} from {count} {count === 1 ? "entry" : "entries"}{count > ENTRY_LIST_LIMIT ? `; the newest ${ENTRY_LIST_LIMIT} are listed` : ""}.</p>
+      <p><Link className="btn-link" href={q.month ? `/accounting/budgets?month=${q.month}` : "/dashboard"}>&larr; Back</Link></p>
       {list.length === 0 ? <p style={{ fontSize: 18 }}>No entries.</p> : (
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 620 }}>

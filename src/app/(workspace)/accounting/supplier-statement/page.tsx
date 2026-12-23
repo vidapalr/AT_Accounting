@@ -11,7 +11,7 @@ import PrintButton from "@/components/PrintButton";
 import PrintHeader from "@/components/PrintHeader";
 import { todayInIndia } from "@/lib/reports/money";
 import { normalizePhone } from "@/lib/customer-phone";
-import { loadBillTrails, loadSupplierBalances, loadSupplierEvents } from "@/lib/supplier-ledger";
+import { loadBillTrails, loadSupplierAgeing, loadSupplierBalances, loadSupplierEvents } from "@/lib/supplier-ledger";
 import { ageDues, buildStatement } from "@/lib/supplier-statement";
 import { canAccess } from "@/lib/access";
 import { loadCustomerEntries, loadOtherSide } from "@/lib/party-link";
@@ -210,14 +210,22 @@ async function StatementContent({ searchParams }: Props) {
     );
   }
 
-  const balances = await loadSupplierBalances(db, businessId);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (23 Dec 2026, tracker 4.10): the list also shows how old what we owe is, with the oldest at the top. Before:
+   * only bills, paid, returned and balance; the age was on each supplier's own page only.
+   */
+  const [balances, ageing] = await Promise.all([loadSupplierBalances(db, businessId), loadSupplierAgeing(db, businessId, today)]);
   const [suppliers] = await db.execute<Row[]>(
     `SELECT id, supplier_name FROM acct_suppliers WHERE legal_business_id = ? ORDER BY supplier_name`,
     [businessId]
   );
   const list = suppliers
     .map((s) => ({ id: Number(s.id), name: String(s.supplier_name), b: balances.get(Number(s.id)) }))
-    .filter((s) => s.b !== undefined);
+    .filter((s) => s.b !== undefined)
+    .map((s) => ({ ...s, a: ageing.get(s.id) }))
+    .sort((x, y) => Number((y.a?.over90 ?? 0n) - (x.a?.over90 ?? 0n)) || Number((y.a?.from61to90 ?? 0n) - (x.a?.from61to90 ?? 0n)) || x.name.localeCompare(y.name));
+  const age = (pick: (a: NonNullable<(typeof list)[number]["a"]>) => bigint) => list.reduce((t, s) => t + (s.a ? pick(s.a) : 0n), 0n);
   const totalOwe = list.reduce((sum, s) => (s.b!.balance > 0n ? sum + s.b!.balance : sum), 0n);
   const totalOwed = list.reduce((sum, s) => (s.b!.balance < 0n ? sum - s.b!.balance : sum), 0n);
 
@@ -230,11 +238,12 @@ async function StatementContent({ searchParams }: Props) {
       </p>
       <section style={box}>
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 560 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 900 }}>
             <thead>
               <tr>
                 <th style={cell}>Supplier</th><th style={right}>Bills</th><th style={right}>Paid</th>
-                <th style={right}>Returned</th><th style={right}>Balance</th><th style={cell}></th>
+                <th style={right}>Returned</th><th style={right}>Balance</th>
+                <th style={right}>Up to 30 days</th><th style={right}>31–60</th><th style={right}>61–90</th><th style={right}>Over 90</th><th style={cell}></th>
               </tr>
             </thead>
             <tbody>
@@ -245,11 +254,24 @@ async function StatementContent({ searchParams }: Props) {
                   <td style={right}>{rupees(s.b!.paid)}</td>
                   <td style={right}>{rupees(s.b!.returned)}</td>
                   <td style={right}>{balanceWords(s.b!.balance)}</td>
+                  <td style={right}>{s.a && s.a.upTo30 > 0n ? rupees(s.a.upTo30) : "—"}</td>
+                  <td style={right}>{s.a && s.a.from31to60 > 0n ? rupees(s.a.from31to60) : "—"}</td>
+                  <td style={right}>{s.a && s.a.from61to90 > 0n ? rupees(s.a.from61to90) : "—"}</td>
+                  <td style={{ ...right, color: s.a && s.a.over90 > 0n ? "#b91c1c" : undefined }}>{s.a && s.a.over90 > 0n ? rupees(s.a.over90) : "—"}</td>
                   <td style={cell}><Link className="btn-link btn-link-small" href={`/accounting/supplier-statement?supplier=${s.id}`}>Open</Link></td>
                 </tr>
               ))}
-              {list.length === 0 && <tr><td style={cell} colSpan={6}>No supplier bills yet.</td></tr>}
+              {list.length === 0 && <tr><td style={cell} colSpan={10}>No supplier bills yet.</td></tr>}
             </tbody>
+            {list.length > 0 && (
+              <tfoot>
+                <tr style={{ fontWeight: 700 }}>
+                  <td style={cell} colSpan={5}>Owed, by age (payments and returns against the oldest bills first)</td>
+                  <td style={right}>{rupees(age((a) => a.upTo30))}</td><td style={right}>{rupees(age((a) => a.from31to60))}</td>
+                  <td style={right}>{rupees(age((a) => a.from61to90))}</td><td style={right}>{rupees(age((a) => a.over90))}</td><td style={cell}></td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </section>
