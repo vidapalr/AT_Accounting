@@ -38,6 +38,8 @@ before(async () => {
     password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE, connectionLimit: 6 });
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [B, `D33 ${B}`]);
+  // Review D34 (23 Dec 2026): Form 16 saves keep a history line by the owner, so the owners are real app users here.
+  for (const uid of [OWNER, OTHER]) await pool.query("INSERT INTO acct_app_users (id, full_name, email, password_hash, status) VALUES (?, ?, ?, 'x', 'ACTIVE')", [uid, `Owner ${uid}`, `d33-${uid}@t.test`]);
   await pool.query("INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value) VALUES (?, 'bot_enabled', '1'), (?, 'bot_welcome_on', '1'), (?, 'bot_shop_details', 'Open 10am to 9pm')", [B, B, B]);
   await pool.query("INSERT INTO acct_divisions (id, legal_business_id, code, name) VALUES (?, ?, 'DA', 'Division A')", [DIV, B]);
   await pool.query(`INSERT INTO acct_bank_accounts (id, legal_business_id, ownership_type, account_label, account_holder_name, bank_name, ifsc_code, account_type,
@@ -58,6 +60,7 @@ after(async () => {
     "acct_bot_messages", "acct_bot_conversations", "acct_whatsapp_inbox", "acct_business_settings"])
     await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
   await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
+  await pool.query("DELETE FROM acct_app_users WHERE id IN (?, ?)", [OWNER, OTHER]);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   await pool.end();
   (await import("../src/lib/db.ts")).db.end?.();

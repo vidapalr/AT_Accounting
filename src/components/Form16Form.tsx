@@ -39,8 +39,9 @@ export default function Form16Form({ taxYear, id, start }: { taxYear: number; id
         const where = !id && r.year !== null && r.year !== taxYear
           ? ` This Form 16 is for ${taxYearLabel(r.year)} (from its period), so it will be saved under ${taxYearLabel(r.year)}.` : "";
         // Review D33-03 (23 Dec 2026): tax deducted comes only from Part A; when it is not found the box stays empty.
-        const noTds = r.figures.tds === "" ? " Tax deducted was not found (it is in Part A): type it from Part A." : "";
-        setMessage({ tone: "ok", text: `Read. Check every figure against the PDF and change any that are wrong, then press Save.${where}${noTds}` });
+        // Review D34-03 (23 Dec 2026): every figure not found is named, so nothing missing passes unnoticed.
+        const notFound = r.missing.length ? ` Not found, so type them from the PDF: ${r.missing.join(", ")}.` : "";
+        setMessage({ tone: r.missing.length ? "error" : "ok", text: `Read. Check every figure against the PDF and change any that are wrong, then press Save.${where}${notFound}` });
       } else setMessage({ tone: "error", text: r.problem });
     } catch {
       setMessage({ tone: "error", text: "Could not read it just now. Try again, or type the figures." });

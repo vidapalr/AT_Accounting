@@ -23,7 +23,7 @@ import { loadShares, shareAllocation } from "@/lib/investor-shares/data";
 import { loadChallans, loadStatement, loadTaxSettings } from "@/lib/tax/data";
 import { planInstalments, projectYearProfit } from "@/lib/tax/advance-tax";
 import { taxYearRange } from "@/lib/tax/tax-year";
-import { ownerShare, personalTax, type Form16Figures } from "@/lib/my-money-tax";
+import { ownerShare, personalTax, sameCertificate, type Form16Figures } from "@/lib/my-money-tax";
 
 type Row = RowDataPacket & Record<string, unknown>;
 const p = (v: unknown) => toPaise(v == null ? "0" : String(v));
@@ -156,63 +156,105 @@ export async function ownerTax(businessId: number, taxYear: number, today: strin
  * With a PDF, the row and the file's name are saved in the same transaction and the file is written before the commit:
  * if writing the file fails, nothing is saved. Owner only; a row of another owner or company is never changed.
  */
+/**
+ * Change (23 Dec 2026, review D34 on D33-05 and D33-02), Ravi Shanker Vidapalapati:
+ * - The PDF is kept in the owner's own folder (personal/<company>/<owner>/, document-storage.ts), never the shared one,
+ *   and a replaced PDF is deleted once the new one is saved. Before: shared folder, old PDF left behind with no record.
+ * - A second Form 16 from the same employer (same TAN, or the same name where there is no TAN) for overlapping dates
+ *   is refused: a corrected certificate replaces the first one through Change. Before: both could be saved and their
+ *   salary counted twice.
+ * - Every save, change and removal is kept in history with the figures before and after (acct_audit_events).
+ */
 export async function saveForm16(db: Pool, o: {
   businessId: number; ownerId: number; taxYear: number; id: number | null; f: Form16Figures; readByAssistant: boolean;
   file: { buffer: Buffer; name: string } | null;
 }): Promise<{ ok: true; id: number } | { ok: false; problem: string }> {
-  const { newDocumentKey, savePrivateDocument, detectDocumentType } = await import("@/lib/document-storage");
+  const { newPersonalKey, savePersonalFile, deleteStoredFile, detectDocumentType } = await import("@/lib/document-storage");
   const { createHash } = await import("node:crypto");
   let fileKey: string | null = null;
   if (o.file) {
     if (detectDocumentType(o.file.buffer) !== "application/pdf") return { ok: false, problem: "The Form 16 file must be a PDF." };
-    fileKey = newDocumentKey("application/pdf");
+    fileKey = newPersonalKey(o.businessId, o.ownerId);
   }
   let id = o.id;
+  let replacedFile: string | null = null;
   const problem = await withOwnerLock(db, o.businessId, o.ownerId, async (conn) => {
     // Review D33-04 (23 Dec 2026): other section 16 deductions are saved when database file 152 is in; before it,
     // a Form 16 with other deductions is refused with the reason (never saved as if there were none).
     const [col] = await conn.query<Row[]>(`SHOW COLUMNS FROM acct_personal_form16 LIKE 'other_deductions'`);
     const has152 = col.length > 0;
     if (!has152 && o.f.otherDeductions > 0n) return "Saving other deductions needs the database step 152_form16_other_deductions. Paste it in the phpMyAdmin SQL tab, then save again.";
+    if (fileKey) {
+      const [len] = await conn.query<Row[]>(`SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_personal_form16' AND COLUMN_NAME = 'file_key'`);
+      if (Number(len[0]?.n ?? 0) < fileKey.length) return "Keeping this PDF needs the database step 153_due_to_pay_remainders_and_form16_files. Paste it in the phpMyAdmin SQL tab, then save again.";
+    }
+    // Review D34 on D33-02: one certificate per employer and dates; a corrected one replaces the first through Change.
+    const [others] = await conn.execute<Row[]>(
+      `SELECT id, employer_name, employer_tan, DATE_FORMAT(period_from, '%Y-%m-%d') AS pf, DATE_FORMAT(period_to, '%Y-%m-%d') AS pt, taxable_salary, tds
+         FROM acct_personal_form16 WHERE legal_business_id = ? AND owner_user_id = ? AND tax_year = ? AND status = 'ACTIVE' AND id <> ?`,
+      [o.businessId, o.ownerId, o.taxYear, id ?? 0]);
+    const clash = others.find((r) => sameCertificate(
+      { tan: r.employer_tan ? String(r.employer_tan) : null, name: String(r.employer_name), from: r.pf ? String(r.pf) : null, to: r.pt ? String(r.pt) : null },
+      { tan: o.f.employerTan, name: o.f.employerName, from: o.f.periodFrom, to: o.f.periodTo }));
+    if (clash) {
+      const exact = p(clash.taxable_salary) === o.f.taxableSalary && p(clash.tds) === o.f.tds;
+      return exact ? "This Form 16 is already saved for this year."
+        : `A Form 16 from ${String(clash.employer_name)} for these dates is already saved. If this is a corrected certificate, press Change on that one instead (the old figures are kept in history).`;
+    }
     const values = [o.f.employerName.trim(), o.f.employerTan, o.f.periodFrom, o.f.periodTo,
       money(o.f.grossSalary), money(o.f.exemptions), money(o.f.standardDeduction), money(o.f.taxableSalary), money(o.f.tds), o.readByAssistant ? 1 : 0];
     const other = has152 ? { set: ", other_deductions = ?", col: ", other_deductions", mark: ", ?", value: [money(o.f.otherDeductions)] } : { set: "", col: "", mark: "", value: [] as string[] };
     const fileCols = fileKey && o.file ? [fileKey, o.file.name.slice(0, 200), o.file.buffer.length, createHash("sha256").update(o.file.buffer).digest("hex")] : null;
+    const after = { employer: o.f.employerName.trim(), tan: o.f.employerTan, from: o.f.periodFrom, to: o.f.periodTo, gross: money(o.f.grossSalary), taxable: money(o.f.taxableSalary), tds: money(o.f.tds), otherDeductions: money(o.f.otherDeductions), newFile: Boolean(fileCols) };
     if (id) {
       const [mine] = await conn.execute<Row[]>(
-        `SELECT id FROM acct_personal_form16 WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? AND tax_year = ? AND status = 'ACTIVE' FOR UPDATE`,
+        `SELECT * FROM acct_personal_form16 WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? AND tax_year = ? AND status = 'ACTIVE' FOR UPDATE`,
         [id, o.businessId, o.ownerId, o.taxYear]);
       if (!mine[0]) return "That Form 16 is not one of yours, or was removed.";
+      const b = mine[0];
+      if (fileCols && b.file_key) replacedFile = String(b.file_key);
       await conn.execute(
         `UPDATE acct_personal_form16 SET employer_name = ?, employer_tan = ?, period_from = ?, period_to = ?, gross_salary = ?, exemptions = ?,
                 standard_deduction = ?, taxable_salary = ?, tds = ?, read_by_assistant = ?${other.set}${fileCols ? ", file_key = ?, file_name = ?, file_size = ?, file_sha256 = ?" : ""}
           WHERE id = ?`, [...values, ...other.value, ...(fileCols ?? []), id]);
+      await form16History(conn, o.businessId, o.ownerId, "FORM16_CHANGED", id, {
+        before: { employer: b.employer_name, tan: b.employer_tan, gross: String(b.gross_salary), taxable: String(b.taxable_salary), tds: String(b.tds), otherDeductions: String(b.other_deductions ?? "0.00"), file: b.file_name ?? null },
+        after });
     } else {
-      // A second press of Save (or the same certificate saved twice) must not add it again: the same employer, period
-      // and figures already kept for this owner and year is refused.
-      const [same] = await conn.execute<Row[]>(
-        `SELECT id FROM acct_personal_form16 WHERE legal_business_id = ? AND owner_user_id = ? AND tax_year = ? AND status = 'ACTIVE'
-            AND employer_name = ? AND taxable_salary = ? AND tds = ? AND (period_from <=> ?) AND (period_to <=> ?)`,
-        [o.businessId, o.ownerId, o.taxYear, values[0], values[7], values[8], o.f.periodFrom, o.f.periodTo]);
-      if (same[0]) return "This Form 16 is already saved for this year.";
       const [ins] = await conn.execute<ResultSetHeader>(
         `INSERT INTO acct_personal_form16 (employer_name, employer_tan, period_from, period_to, gross_salary, exemptions, standard_deduction, taxable_salary, tds,
                 read_by_assistant${other.col}, file_key, file_name, file_size, file_sha256, legal_business_id, owner_user_id, tax_year)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${other.mark}, ?, ?, ?, ?, ?, ?, ?)`,
         [...values, ...other.value, ...(fileCols ?? [null, null, null, null]), o.businessId, o.ownerId, o.taxYear]);
       id = ins.insertId;
+      await form16History(conn, o.businessId, o.ownerId, "FORM16_SAVED", id, { after });
     }
-    if (fileKey && o.file) await savePrivateDocument(o.file.buffer, "application/pdf", fileKey);
+    if (fileKey && o.file) await savePersonalFile(fileKey, o.file.buffer);
     return null;
   });
-  return problem ? { ok: false, problem } : { ok: true, id: id as number };
+  if (problem) return { ok: false, problem };
+  // The replaced PDF is deleted only once the new one is saved with its record; a failure is logged, not hidden.
+  if (replacedFile) await deleteStoredFile(replacedFile).catch((e) => console.error("Form 16: the replaced PDF could not be deleted", replacedFile, e));
+  return { ok: true, id: id as number };
 }
 
-/** Takes a Form 16 off the year (kept, status REMOVED). Only this owner's own. */
+async function form16History(conn: import("mysql2/promise").PoolConnection, businessId: number, ownerId: number, action: string, id: number, details: Record<string, unknown>) {
+  await conn.execute(
+    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, ?, 'PERSONAL_FORM16', ?, ?)`,
+    [businessId, ownerId, action, id, JSON.stringify(details)]);
+}
+
+/** Takes a Form 16 off the year (kept, status REMOVED, with a history line). Only this owner's own. */
 export async function removeForm16(db: Pool, businessId: number, ownerId: number, id: number): Promise<boolean> {
-  const [r] = await db.execute<ResultSetHeader>(
-    `UPDATE acct_personal_form16 SET status = 'REMOVED' WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? AND status = 'ACTIVE'`, [id, businessId, ownerId]);
-  return r.affectedRows === 1;
+  let done = false;
+  await withOwnerLock(db, businessId, ownerId, async (conn) => {
+    const [r] = await conn.execute<ResultSetHeader>(
+      `UPDATE acct_personal_form16 SET status = 'REMOVED' WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? AND status = 'ACTIVE'`, [id, businessId, ownerId]);
+    done = r.affectedRows === 1;
+    if (done) await form16History(conn, businessId, ownerId, "FORM16_REMOVED", id, {});
+    return null;
+  });
+  return done;
 }
 
 const money = (p: bigint) => `${p < 0n ? "-" : ""}${(p < 0n ? -p : p) / 100n}.${String((p < 0n ? -p : p) % 100n).padStart(2, "0")}`;

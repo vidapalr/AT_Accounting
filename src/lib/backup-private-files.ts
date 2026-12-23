@@ -8,7 +8,7 @@
  * them stops the backup (never given unfiltered).
  */
 import "server-only";
-import { writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -46,4 +46,29 @@ export async function filesBackupArgs(folders: string[], privateFolder: string, 
   }
   for (const f of folders) args.push(`-C${path.dirname(f)}`, path.basename(f));
   return { args, listFile };
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D34 on D33-05): the personal folders the taker may not have: every
+ * personal/<company>/<owner> folder on disk except the taker's own, found by looking at the disk itself, so a paper
+ * that no record points to any more (a replaced Form 16) is left out too. A folder that cannot be read stops the
+ * backup (never given unfiltered); no personal folder yet is not an error.
+ */
+export async function otherOwnersFolders(privateFolder: string, businessId: number, userId: number): Promise<string[]> {
+  const base = path.join(privateFolder, "personal");
+  const list = async (dir: string) => {
+    try { return await readdir(dir, { withFileTypes: true }); }
+    catch (e) { if ((e as { code?: string }).code === "ENOENT") return []; throw e; }
+  };
+  const out: string[] = [];
+  for (const company of await list(base)) {
+    const companyPath = path.join(base, company.name);
+    if (!company.isDirectory()) { out.push(`personal/${company.name}`); continue; }
+    for (const owner of await list(companyPath)) {
+      if (company.name === String(businessId) && owner.name === String(userId) && owner.isDirectory()) continue;
+      out.push(`personal/${company.name}/${owner.name}`);
+    }
+  }
+  return out;
 }

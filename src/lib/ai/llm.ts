@@ -9,7 +9,7 @@
  */
 import "server-only";
 
-import { AI_API_KEY, AI_DOCUMENT_MODEL, AI_MODEL, AI_PROVIDER, OLLAMA_KEY, OLLAMA_MODEL_ASK, OLLAMA_MODEL_PAPER, OLLAMA_MODEL_STAFF, OLLAMA_URL } from "@/lib/app-config";
+import { AI_API_KEY, AI_DOCUMENT_MODEL, AI_MODEL, AI_PROVIDER, AI_PROVIDER_SETTING, OLLAMA_KEY, OLLAMA_MODEL_ASK, OLLAMA_MODEL_PAPER, OLLAMA_MODEL_STAFF, OLLAMA_URL } from "@/lib/app-config";
 import { aiRefusalReason } from "@/lib/my-money-tax";
 
 /** What the AI is used for: questions with lookups, staff WhatsApp messages, reading papers (Form 16, photos). */
@@ -23,10 +23,32 @@ export type AiTurn =
   | { ok: false; status: number; reason: string; unreachable: boolean };
 
 export const aiProvider = () => AI_PROVIDER;
+
+/**
+ * Change (23 Dec 2026, review D34-01), Ravi Shanker Vidapalapati: what is wrong with the Ollama setting, or null.
+ * Before: any http(s) address was accepted, plain http to another machine and no key included. Now: an address on
+ * this machine (localhost, 127.x, ::1) may use http and no key; any other must use https and have OLLAMA_KEY, so
+ * business data never crosses the internet unencrypted or to a server anyone can use.
+ */
+export function ollamaProblem(url: string, key: string): string | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return "OLLAMA_URL is missing or is not a web address."; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "OLLAMA_URL must start with https://.";
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  const local = host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+  if (local) return null;
+  if (u.protocol !== "https:") return "OLLAMA_URL must use https:// (business data must not cross the internet unencrypted).";
+  if (!key) return "OLLAMA_KEY is missing: the AI server must be protected with a key (docs/AI_SERVER.md, step 3).";
+  return null;
+}
+
 /** Whether the chosen service is set up on this server. */
-export const aiReady = () => (AI_PROVIDER === "ollama" ? /^https?:\/\/[^\s]+$/.test(OLLAMA_URL) : AI_API_KEY !== "");
+export const aiReady = () => (AI_PROVIDER === "ollama" ? ollamaProblem(OLLAMA_URL, OLLAMA_KEY) === null : AI_PROVIDER === "claude" && AI_API_KEY !== "");
 /** Plain words for the screen when it is not. */
-export const aiNotReadyWords = () => (AI_PROVIDER === "ollama" ? "The assistant is not switched on yet (no OLLAMA_URL on the server)." : "The assistant is not switched on yet (no API key on the server).");
+export const aiNotReadyWords = () => AI_PROVIDER === "invalid"
+  ? `The assistant is off: AI_PROVIDER is set to "${AI_PROVIDER_SETTING.slice(0, 30)}", which is not known. Use claude or ollama.`
+  : AI_PROVIDER === "ollama" ? `The assistant is off: ${ollamaProblem(OLLAMA_URL, OLLAMA_KEY) ?? "the AI server setting is incomplete."}`
+  : "The assistant is not switched on yet (no API key on the server).";
 
 const hasImage = (messages: AiMessage[]) => messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "image"));
 
@@ -39,8 +61,18 @@ export function modelFor(job: AiJob, messages: AiMessage[]): string {
 
 /** One round: the service reads the conversation and answers with text and/or tool calls. */
 export async function aiTurn(o: { job: AiJob; system?: string; messages: AiMessage[]; tools?: AiTool[]; maxTokens: number; json?: boolean; timeoutMs: number }): Promise<AiTurn> {
+  // Review D34-01: nothing is sent while the setting is not valid and complete.
+  if (!aiReady()) return { ok: false, status: 0, reason: aiNotReadyWords(), unreachable: false };
   return AI_PROVIDER === "ollama" ? ollamaTurn(o) : claudeTurn(o);
 }
+
+/**
+ * Change (23 Dec 2026, review D34-02), Ravi Shanker Vidapalapati: an answer counts only when it is complete. Before: a
+ * reply that was not JSON (a proxy's error page), had no message, was cut off at the length limit, or was empty was
+ * taken as a successful empty answer, so the work could be closed as done. Now each is a failure with its reason, and
+ * the work stays open to be tried again.
+ */
+const incomplete = (reason: string): AiTurn => ({ ok: false, status: 200, reason, unreachable: false });
 
 async function claudeTurn(o: { job: AiJob; system?: string; messages: AiMessage[]; tools?: AiTool[]; maxTokens: number; timeoutMs: number }): Promise<AiTurn> {
   let res: Response;
@@ -56,8 +88,11 @@ async function claudeTurn(o: { job: AiJob; system?: string; messages: AiMessage[
     return { ok: false, status: 0, reason: e instanceof Error ? e.message.slice(0, 200) : "no answer", unreachable: true };
   }
   if (!res.ok) return { ok: false, status: res.status, reason: aiRefusalReason(await res.json().catch(() => null)), unreachable: false };
-  const data = (await res.json().catch(() => null)) as { content?: AiBlock[] } | null;
-  const content = data?.content ?? [];
+  const data = (await res.json().catch(() => null)) as { content?: AiBlock[]; stop_reason?: string } | null;
+  if (!data || !Array.isArray(data.content)) return incomplete("the answer could not be read");
+  if (data.stop_reason === "max_tokens") return incomplete("the answer was cut off at its length limit");
+  const content = data.content;
+  if (!content.some((b) => (b.type === "text" && String(b.text ?? "").trim() !== "") || b.type === "tool_use")) return incomplete("the answer was empty");
   return {
     ok: true,
     text: content.filter((b) => b.type === "text").map((b) => String(b.text ?? "")).join("\n").trim(),
@@ -115,13 +150,18 @@ async function ollamaTurn(o: { job: AiJob; system?: string; messages: AiMessage[
     const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
     return { ok: false, status: res.status, reason: typeof body?.error === "string" ? body.error.replace(/\s+/g, " ").slice(0, 200) : "", unreachable: false };
   }
-  const data = (await res.json().catch(() => null)) as { message?: { content?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> } } | null;
-  const text = String(data?.message?.content ?? "").trim();
+  const data = (await res.json().catch(() => null)) as { done?: boolean; done_reason?: string; message?: { content?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> } } | null;
+  if (!data || typeof data !== "object" || !data.message || typeof data.message !== "object") return incomplete("the answer could not be read");
+  if (data.done === false) return incomplete("the answer was not finished");
+  if (data.done_reason === "length") return incomplete("the answer was cut off at its length limit");
+  const text = String(data.message.content ?? "").trim();
   const calls: AiCall[] = (data?.message?.tool_calls ?? []).map((c) => {
     let input: unknown = c.function?.arguments ?? {};
     if (typeof input === "string") { try { input = JSON.parse(input); } catch { input = {}; } }
     return { id: `ollama-${Date.now().toString(36)}-${++callSeq}`, name: String(c.function?.name ?? ""), input: (input && typeof input === "object" ? input : {}) as Record<string, unknown> };
   });
+  if (calls.some((c) => !c.name)) return incomplete("the answer asked for a tool without a name");
+  if (!text && calls.length === 0) return incomplete("the answer was empty");
   const assistant: AiBlock[] = [...(text ? [{ type: "text", text }] : []), ...calls.map((c) => ({ type: "tool_use", id: c.id, name: c.name, input: c.input }))];
   return { ok: true, text, calls, assistant };
 }

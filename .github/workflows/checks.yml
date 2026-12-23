@@ -38,6 +38,12 @@ jobs:
           cache: npm
       - run: npm ci
 
+      # Author: Ravi Shanker Vidapalapati (23 Dec 2026, review D34): a release gate. Before: npm ci printed the audit and
+      # the check went on whatever it found. Now: a known high or critical vulnerability in any package stops the check,
+      # so it can never reach main green. (Moderate ones are printed by npm ci above and fixed with the next update.)
+      - name: Security gate (no high or critical vulnerabilities)
+        run: npm audit --audit-level=high
+
       - name: Build a fresh database (base schema, then migrations above 040, twice)
         run: |
           M="mysql -h127.0.0.1 -uroot -pci-root acct_ci_test"

@@ -34,11 +34,35 @@ export type Form16Figures = {
  */
 export const STANDARD_DEDUCTION: Record<Regime, bigint> = { NEW: 7500000n, OLD: 5000000n };
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D34 on D33-02): the same certificate, or a corrected one, from one employer: the same TAN (or, where either has no TAN, the same
+ * employer name), with dates that overlap; when a date is missing they cannot be told apart, so they count as the same.
+ */
+export function sameCertificate(a: { tan: string | null; name: string; from: string | null; to: string | null }, b: { tan: string | null; name: string; from: string | null; to: string | null }): boolean {
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(privatelimited|pvtltd|limited|ltd)$/, "");
+  const sameEmployer = a.tan && b.tan ? a.tan.toUpperCase() === b.tan.toUpperCase() : norm(a.name) !== "" && norm(a.name) === norm(b.name);
+  if (!sameEmployer) return false;
+  if (!a.from || !a.to || !b.from || !b.to) return true;
+  return a.from <= b.to && b.from <= a.to;
+}
+
+/** Certificates that count: of two for the same employer and overlapping dates, only the later one (a corrected
+ * certificate replaces the earlier); the list is in the order they were saved. */
+export function countedCertificates<T extends Form16Figures>(form16s: T[]): { counted: T[]; replaced: T[] } {
+  const key = (f: Form16Figures) => ({ tan: f.employerTan, name: f.employerName, from: f.periodFrom, to: f.periodTo });
+  const counted: T[] = [], replaced: T[] = [];
+  form16s.forEach((f, i) => (form16s.slice(i + 1).some((later) => sameCertificate(key(f), key(later))) ? replaced : counted).push(f));
+  return { counted, replaced };
+}
+
 export type AnnualSalary = {
   /** Salary less exempt allowances, every Form 16 added up. */
   income: bigint; standardDeduction: bigint; otherDeductions: bigint; taxable: bigint;
   /** What the employers' certificates add up to on their own (each took its own standard deduction). */
   byCertificates: bigint;
+  /** Earlier certificates left out because a later one from the same employer covers the same dates (review D34). */
+  replaced: number;
 };
 
 /**
@@ -49,29 +73,39 @@ export type AnnualSalary = {
  * then one standard deduction for the year; professional tax and other section 16 deductions only under the old
  * regime (the new regime allows only the standard deduction).
  */
-export function annualSalary(form16s: Form16Figures[], regime: Regime): AnnualSalary {
+export function annualSalary(all: Form16Figures[], regime: Regime): AnnualSalary {
+  // Review D34 on D33-02 (23 Dec 2026): an earlier certificate replaced by a corrected one is not counted.
+  const { counted: form16s, replaced } = countedCertificates(all);
   const pos = (v: bigint) => (v > 0n ? v : 0n);
   const income = form16s.reduce((t, f) => t + pos(f.grossSalary - f.exemptions), 0n);
   const standardDeduction = income < STANDARD_DEDUCTION[regime] ? income : STANDARD_DEDUCTION[regime];
   const otherDeductions = regime === "OLD" ? form16s.reduce((t, f) => t + pos(f.otherDeductions), 0n) : 0n;
   const taxable = pos(income - standardDeduction - otherDeductions);
-  return { income, standardDeduction, otherDeductions, taxable, byCertificates: form16s.reduce((t, f) => t + pos(f.taxableSalary), 0n) };
+  return { income, standardDeduction, otherDeductions, taxable, byCertificates: form16s.reduce((t, f) => t + pos(f.taxableSalary), 0n), replaced: replaced.length };
 }
 
-export type TdsCheck = { employer: string; tan: string | null; form16: bigint; statement: bigint | null; counted: bigint; note: string | null };
+export type TdsCheck = { kind: "EMPLOYER" | "STATEMENT_NO_TAN"; employer: string; tan: string | null; form16: bigint; statement: bigint | null; counted: bigint; note: string | null; confirmed: boolean };
 
 /**
  * Author: Ravi Shanker Vidapalapati
  * Created (23 Dec 2026, review D33-03): tax deducted on salary checked employer by employer (TAN) against the tax
- * statement. Before: a statement line with a Form 16's TAN was dropped whatever its amount, so a ₹10,000 difference
- * went unseen. Now: for each employer, when the statement has been read, the statement's figure is counted (it is what
- * the department gives credit for) and any difference with Form 16 is shown; an employer missing from a read
- * statement, or a Form 16 with no TAN, is shown too. Statement lines of other TANs are other tax deducted.
+ * statement. For each employer, when the statement has been read, the statement's figure is counted (it is what the
+ * department gives credit for) and any difference with Form 16 is shown.
+ * Change (23 Dec 2026, review D34 on D33-03): Before: a statement line with no TAN was dropped (its credit lost), and a
+ * Form 16 with no TAN was counted on top of the whole statement (the same credit could count twice). Now: a statement
+ * line with no TAN is counted and flagged; a Form 16 with no TAN is not counted while the read statement holds tax not
+ * matched to any Form 16 (it may be the same tax), and says to add the TAN; every figure that is not matched both ways
+ * is marked unconfirmed, and the total of those is given apart.
  */
-export function reconcileTds(lines: Array<{ tan: string; tds: bigint }>, form16s: Form16Figures[], statementRead: boolean): { salaryTds: bigint; otherTds: bigint; checks: TdsCheck[] } {
+export function reconcileTds(lines: Array<{ tan: string; tds: bigint }>, form16s: Form16Figures[], statementRead: boolean): { salaryTds: bigint; otherTds: bigint; unconfirmed: bigint; checks: TdsCheck[] } {
   const key = (t: string | null) => (t ?? "").trim().toUpperCase();
   const byTan = new Map<string, bigint>();
-  for (const l of lines) if (l.tds > 0n && key(l.tan)) byTan.set(key(l.tan), (byTan.get(key(l.tan)) ?? 0n) + l.tds);
+  let noTan = 0n;
+  for (const l of lines) {
+    if (l.tds <= 0n) continue;
+    if (key(l.tan)) byTan.set(key(l.tan), (byTan.get(key(l.tan)) ?? 0n) + l.tds);
+    else noTan += l.tds;
+  }
   const groups = new Map<string, { employer: string; tan: string | null; form16: bigint }>();
   form16s.forEach((f, i) => {
     const k = key(f.employerTan) || `#${i}`;
@@ -79,23 +113,36 @@ export function reconcileTds(lines: Array<{ tan: string; tds: bigint }>, form16s
     g.form16 += f.tds > 0n ? f.tds : 0n;
     groups.set(k, g);
   });
+  const form16Tans = new Set([...groups.values()].map((g) => g.tan).filter(Boolean));
+  const unmatchedStatement = noTan + [...byTan].reduce((t, [tan, amt]) => (form16Tans.has(tan) ? t : t + amt), 0n);
   const checks: TdsCheck[] = [];
-  let salaryTds = 0n;
+  let salaryTds = 0n, unconfirmed = 0n;
   for (const g of groups.values()) {
     const statement = g.tan && statementRead ? byTan.get(g.tan) ?? null : null;
-    let counted = g.form16, note: string | null = null;
-    if (!g.tan) note = "No TAN on this Form 16, so it cannot be checked against your tax statement.";
-    else if (statementRead && statement === null) note = "Not in your tax statement yet: the department may not give credit for it until the employer files it.";
+    let counted = g.form16, note: string | null = null, confirmed = false;
+    if (!g.tan) {
+      if (statementRead && unmatchedStatement > 0n && g.form16 > 0n) {
+        counted = 0n;
+        note = `No TAN on this Form 16, so its ${rupeesShort(g.form16)} is not counted: your tax statement already has tax deducted that may be the same. Add the employer's TAN to check it.`;
+      } else note = "No TAN on this Form 16, so it cannot be checked against your tax statement.";
+    } else if (statementRead && statement === null) note = "Not in your tax statement yet: the department may not give credit for it until the employer files it.";
     else if (statement !== null) {
       counted = statement;
       if (statement !== g.form16) note = `Form 16 says ${rupeesShort(g.form16)}, your tax statement says ${rupeesShort(statement)} (a difference of ${rupeesShort(statement > g.form16 ? statement - g.form16 : g.form16 - statement)}). The statement's figure is counted; ask the employer or your accountant.`;
+      else confirmed = true;
     }
+    if (!confirmed) unconfirmed += counted;
     salaryTds += counted;
-    checks.push({ employer: g.employer, tan: g.tan, form16: g.form16, statement, counted, note });
+    checks.push({ kind: "EMPLOYER", employer: g.employer, tan: g.tan, form16: g.form16, statement, counted, note, confirmed });
   }
   let otherTds = 0n;
-  for (const [tan, amt] of byTan) if (![...groups.values()].some((g) => g.tan === tan)) otherTds += amt;
-  return { salaryTds, otherTds, checks };
+  for (const [tan, amt] of byTan) if (!form16Tans.has(tan)) otherTds += amt;
+  if (noTan > 0n) {
+    otherTds += noTan;
+    unconfirmed += noTan;
+    checks.push({ kind: "STATEMENT_NO_TAN", employer: "Tax statement", tan: null, form16: 0n, statement: noTan, counted: noTan, note: `${rupeesShort(noTan)} of tax deducted has no TAN in your tax statement: counted, but check who deducted it.`, confirmed: false });
+  }
+  return { salaryTds, otherTds, unconfirmed, checks };
 }
 
 export type PersonalTax = {
@@ -103,6 +150,8 @@ export type PersonalTax = {
   estimate: TaxEstimate;
   paid: { salaryTds: bigint; businessTds: bigint; challans: bigint; total: bigint };
   tdsChecks: TdsCheck[];
+  /** Tax deducted counted above that is not matched both ways (Form 16 and statement): check before relying on it. */
+  tdsUnconfirmed: bigint;
   /** Positive: still to pay; negative: paid more than the tax (a refund, if the return agrees). */
   balance: bigint;
 };
@@ -123,10 +172,10 @@ export function personalTax(i: {
   const other = i.otherIncome > 0n ? i.otherIncome : 0n;
   const total = salary + business + other;
   const estimate = estimateTax({ legalForm: "PROPRIETORSHIP", income: total, taxYear: i.taxYear, regime: i.regime });
-  const tds = reconcileTds(i.statementTds, i.form16s, i.statementRead);
+  const tds = reconcileTds(i.statementTds, countedCertificates(i.form16s).counted, i.statementRead);
   const paidTotal = tds.salaryTds + tds.otherTds + i.challansPaid;
   return {
-    salary, salaryDetail, business, other, total, estimate, tdsChecks: tds.checks,
+    salary, salaryDetail, business, other, total, estimate, tdsChecks: tds.checks, tdsUnconfirmed: tds.unconfirmed,
     paid: { salaryTds: tds.salaryTds, businessTds: tds.otherTds, challans: i.challansPaid, total: paidTotal }, balance: estimate.total - paidTotal,
   };
 }
@@ -212,4 +261,24 @@ export function form16FromReading(raw: unknown): Form16Figures {
 export function aiRefusalReason(body: unknown): string {
   const m = (body as { error?: { message?: unknown } } | null)?.error?.message;
   return typeof m === "string" ? m.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D34-03): which Form 16 figures the assistant did not find (missing, empty or not a
+ * number), in plain names, so the owner is told before saving. A missing figure is never taken as a found zero.
+ */
+export function missingForm16Fields(raw: unknown): string[] {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const names: Array<[string, string, "text" | "money" | "date"]> = [
+    ["employerName", "employer", "text"], ["employerTan", "TAN", "text"], ["periodFrom", "from date", "date"], ["periodTo", "until date", "date"],
+    ["grossSalary", "gross salary", "money"], ["standardDeduction", "standard deduction", "money"], ["taxableSalary", "taxable salary", "money"], ["tds", "tax deducted (Part A)", "money"],
+  ];
+  return names.filter(([k, , kind]) => {
+    const v = r[k];
+    if (v === null || v === undefined || String(v).trim() === "") return true;
+    if (kind === "money") return !Number.isFinite(typeof v === "number" ? v : Number(String(v).replace(/[₹,\s]/g, "")));
+    if (kind === "date") return !isDate(String(v).trim().slice(0, 10));
+    return false;
+  }).map(([, label]) => label);
 }

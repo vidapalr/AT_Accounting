@@ -27,7 +27,7 @@ const rupeeText = (p: bigint) => (p === 0n ? "" : `${p / 100n}${p % 100n ? `.${S
  * Change (22 Dec 2026 evening, owner's Form 16 came as Part A and Part B): Before: one PDF. Now: one or two PDFs read
  * together, and the tax year found from the period on the Form 16 is returned so the screen can say where it goes.
  */
-export async function readForm16Action(form: FormData): Promise<{ ok: true; figures: Form16Text; year: number | null } | { ok: false; problem: string }> {
+export async function readForm16Action(form: FormData): Promise<{ ok: true; figures: Form16Text; year: number | null; missing: string[] } | { ok: false; problem: string }> {
   await requireGroupOwner();
   const files = await form16Files(form);
   if (!files.ok) return files;
@@ -35,7 +35,7 @@ export async function readForm16Action(form: FormData): Promise<{ ok: true; figu
   const r = await readForm16Pdf(files.buffers);
   if (!r.ok) return r;
   const f = r.figures;
-  return { ok: true, year: form16Year(f), figures: {
+  return { ok: true, year: form16Year(f), missing: r.missing, figures: {
     employerName: f.employerName, employerTan: f.employerTan ?? "", periodFrom: f.periodFrom ?? "", periodTo: f.periodTo ?? "",
     grossSalary: rupeeText(f.grossSalary), exemptions: rupeeText(f.exemptions), standardDeduction: rupeeText(f.standardDeduction), otherDeductions: rupeeText(f.otherDeductions),
     taxableSalary: rupeeText(f.taxableSalary), tds: rupeeText(f.tds),

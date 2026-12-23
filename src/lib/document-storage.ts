@@ -165,3 +165,40 @@ export async function deleteStaffFile(storageKey: string): Promise<void> {
   if (!STAFF_KEY.test(storageKey)) throw new Error("Invalid storage key.");
   await unlink(path.join(STORAGE_DIR, storageKey));
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, review D34 on D33-05, P0 conditional): owner-private papers (Form 16) are kept in a folder of
+ * their own per company and owner: personal/<company>/<owner>/<uuid>.pdf under the private folder. The files backup
+ * gives the taker only their own folder, so a paper of another owner can never be in it, even one no record points to
+ * any more (a replaced PDF). Papers saved before this change keep their old place (readStoredFile reads both).
+ */
+const PERSONAL_KEY = /^personal\/[1-9]\d{0,15}\/[1-9]\d{0,15}\/[0-9a-f-]{36}\.pdf$/;
+const ROOT_KEY = /^[0-9a-f-]{36}\.(pdf|jpg|png)$/;
+
+export function newPersonalKey(businessId: number, ownerId: number): string {
+  return `personal/${businessId}/${ownerId}/${randomUUID()}.pdf`;
+}
+
+export function isPersonalKey(key: string): boolean {
+  return PERSONAL_KEY.test(key);
+}
+
+export async function savePersonalFile(key: string, buffer: Buffer): Promise<void> {
+  if (!PERSONAL_KEY.test(key)) throw new Error("Invalid storage key.");
+  const full = path.join(STORAGE_DIR, key);
+  await mkdir(path.dirname(full), { recursive: true, mode: 0o700 });
+  await writeFile(full, buffer, { flag: "wx", mode: 0o600 });
+}
+
+/** A stored paper by its key: a personal one, or one saved in the shared folder before. */
+export async function readStoredFile(key: string): Promise<Buffer> {
+  if (!PERSONAL_KEY.test(key) && !ROOT_KEY.test(key)) throw new Error("Invalid storage key.");
+  return readFile(path.join(STORAGE_DIR, key));
+}
+
+/** Removes a stored paper; a file already gone is not an error. */
+export async function deleteStoredFile(key: string): Promise<void> {
+  if (!PERSONAL_KEY.test(key) && !ROOT_KEY.test(key)) throw new Error("Invalid storage key.");
+  await unlink(path.join(STORAGE_DIR, key)).catch((e) => { if ((e as { code?: string }).code !== "ENOENT") throw e; });
+}

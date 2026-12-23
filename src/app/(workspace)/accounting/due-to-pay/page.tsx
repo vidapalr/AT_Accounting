@@ -17,7 +17,7 @@ import { db } from "@/lib/db";
 import { dmy, inrPaise, todayInIndia } from "@/lib/format";
 import { DUE_WORDS, addDays, dueState, type ScheduleKind } from "@/lib/scheduled-payment-rules";
 import { loadSchedules, scheduleChoices, type ScheduleRow, type ScheduleUser } from "@/lib/scheduled-payments";
-import { cancelScheduleAction, changeScheduleAction, createScheduleAction, reopenScheduleAction } from "@/lib/scheduled-payment-actions";
+import { cancelScheduleAction, changeScheduleAction, createScheduleAction, planRemainderAction, reopenScheduleAction } from "@/lib/scheduled-payment-actions";
 import { cellTopCompact as cell, fieldFull as field, formGrid, muted } from "@/lib/ui/styles";
 
 type Props = { searchParams: Promise<{ show?: string; add?: string; target?: string; edit?: string; saved?: string; error?: string; id?: string }> };
@@ -31,6 +31,7 @@ const SAVED: Record<string, string> = {
   changed: "Changed.",
   cancelled: "Cancelled. Nothing was paid.",
   reopened: "Put back to To pay: its earlier payment is no longer recorded.",
+  rest: "The rest is planned as a new payment below. Nothing is paid yet.",
 };
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
 const rupeeText = (p: bigint) => `${p / 100n}${p % 100n ? `.${String(p % 100n).padStart(2, "0")}` : ""}`;
@@ -173,11 +174,23 @@ export default async function DueToPayPage({ searchParams }: Props) {
                           {/* Review D33-06 (23 Dec 2026): part paid another way, or its payment gone. */}
                           {r.status === "SCHEDULED" && r.owedNow !== null && r.owedNow < r.amount && <div style={{ color: "#92400e" }}>Owed now {inrPaise(r.owedNow > 0n ? r.owedNow : 0n)}: part was paid another way. Change or cancel this plan.</div>}
                           {r.paymentState === "GONE" && <div style={{ color: "#b91c1c" }}>It was paid{r.paidOn ? ` on ${dmy(r.paidOn)}` : ""}, but that payment is no longer recorded.</div>}
+                          {/* Review D34 on D33-06: what the payment covers, by state. */}
+                          {r.paymentState === "PARTLY" && <div style={{ color: "#b91c1c" }}>Paid{r.paidOn ? ` on ${dmy(r.paidOn)}` : ""}: {inrPaise(r.settled)} checked{r.awaiting > 0n ? `, ${inrPaise(r.awaiting)} waiting for its check` : ""}; {inrPaise(r.outstanding)} of the plan is not covered (a part was cancelled).</div>}
+                          {r.remainderOf !== null && <div style={muted}>The rest of an earlier plan.</div>}
                         </td>
                         <td style={right}>{inrPaise(r.amount)}</td>
                         <td style={cell}>{SOURCE_WORDS[r.source] ?? r.source}{r.accountName ? `: ${r.accountName}` : ""}<div style={muted}>{METHOD_WORDS[r.method] ?? r.method}</div></td>
                         <td style={cell}>
-                          {show === "due" && r.paymentState === "GONE" ? (
+                          {show === "due" && r.paymentState === "PARTLY" ? (
+                            canPlan(r.kind) ? (
+                              <form action={planRemainderAction} style={{ display: "grid", gap: 6 }}>
+                                <input type="hidden" name="submit_token" value={randomUUID()} />
+                                <input type="hidden" name="id" value={r.id} /><input type="hidden" name="version" value={r.version} />
+                                <input type="date" name="due_date" required min={today} max={addDays(today, 366)} defaultValue={addDays(today, 1)} style={{ ...field, maxWidth: 170 }} />
+                                <SubmitButton label={`Plan the remaining ${inrPaise(r.outstanding)}`} />
+                              </form>
+                            ) : <span style={muted}>See only</span>
+                          ) : show === "due" && r.paymentState === "GONE" ? (
                             canPlan(r.kind) ? (
                               <form action={reopenScheduleAction}>
                                 <input type="hidden" name="id" value={r.id} /><input type="hidden" name="version" value={r.version} />
@@ -197,7 +210,7 @@ export default async function DueToPayPage({ searchParams }: Props) {
                               </div>
                             ) : <span style={muted}>See only</span>
                           ) : r.status === "PAID" ? (
-                            <>Paid on {r.paidOn ? dmy(r.paidOn) : "—"}{r.paymentState === "WAITING_CHECK" ? <div style={{ color: "#92400e" }}>Waiting for the payment to be checked</div> : r.paymentState === "CHECKED" ? <div style={muted}>Payment checked</div> : null}{r.kind === "EXPENSE" ? <div><Link href={`/accounting/expenses/${r.targetId}`}>Open the expense</Link></div> : r.paidRecordNo ? <div><Link href={`/accounting/pay-supplier/${r.paidRecordNo}`}>Payment {r.paidRecordNo}</Link></div> : null}</>
+                            <>Paid on {r.paidOn ? dmy(r.paidOn) : "—"}{r.paymentState === "WAITING_CHECK" ? <div style={{ color: "#92400e" }}>Waiting for the payment to be checked ({inrPaise(r.awaiting)}{r.settled > 0n ? `; ${inrPaise(r.settled)} checked` : ""})</div> : r.paymentState === "CHECKED" ? <div style={muted}>Payment checked</div> : r.paymentState === "PARTLY" && r.remainderPlanned ? <div style={muted}>{inrPaise(r.settled + r.awaiting)} paid; the rest ({inrPaise(r.outstanding)}) is planned again</div> : null}{r.kind === "EXPENSE" ? <div><Link href={`/accounting/expenses/${r.targetId}`}>Open the expense</Link></div> : r.paidRecordNo ? <div><Link href={`/accounting/pay-supplier/${r.paidRecordNo}`}>Payment {r.paidRecordNo}</Link></div> : null}</>
                           ) : (
                             <>Cancelled<div style={muted}>{r.cancelReason}</div></>
                           )}

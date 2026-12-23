@@ -3,7 +3,7 @@
 // assistant's reading made safe, the profit share, salary TDS not counted twice, and the tax worked out.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { annualSalary, checkForm16, form16FromReading, ownerShare, personalTax, reconcileTds } from "../src/lib/my-money-tax.ts";
+import { annualSalary, checkForm16, countedCertificates, form16FromReading, missingForm16Fields, ownerShare, personalTax, reconcileTds, sameCertificate } from "../src/lib/my-money-tax.ts";
 import { estimateTax } from "../src/lib/tax/advance-tax.ts";
 
 const R = (r) => BigInt(Math.round(r * 100));
@@ -58,9 +58,11 @@ test("salary TDS already in the tax statement (same TAN as a Form 16) is counted
   const lines = [{ tan: "HYDA12345B", tds: R(40000) }, { tan: "MUMB54321C", tds: R(2500) }, { tan: "", tds: R(100) }, { tan: "x", tds: R(-5) }];
   const r = reconcileTds(lines, [good], true);
   assert.equal(r.salaryTds, R(40000));
-  assert.equal(r.otherTds, R(2500), "a line with no TAN, or below zero, is not counted");
+  // Review D34 on D33-03 (23 Dec 2026): a line with no TAN is counted (and flagged); one below zero is not.
+  assert.equal(r.otherTds, R(2600), "the ₹100 line with no TAN is counted, the one below zero is not");
+  assert.equal(r.checks.find((c) => c.kind === "STATEMENT_NO_TAN").counted, R(100));
   assert.equal(r.checks[0].note, null, "they agree: nothing to flag");
-  assert.equal(reconcileTds(lines, [], true).otherTds, R(42500), "with no Form 16 every TAN line is other tax deducted");
+  assert.equal(reconcileTds(lines, [], true).otherTds, R(42600), "with no Form 16 every line is other tax deducted");
   assert.equal(reconcileTds([{ tan: " hyda12345b ", tds: R(1) }], [good], true).otherTds, 0n, "TAN compared without case or spaces");
 });
 
@@ -145,10 +147,54 @@ test("D33-03: Form 16 and the tax statement disagree for the same TAN: the diffe
   assert.equal(notRead.salaryTds, R(40000));
   assert.equal(notRead.checks[0].note, null, "no statement read: nothing to compare yet");
   assert.match(reconcileTds([], [{ ...good, employerTan: null }], true).checks[0].note, /No TAN/);
+  assert.equal(reconcileTds([], [{ ...good, employerTan: null }], true).salaryTds, R(40000), "nothing in the statement it could be: counted, flagged");
 });
 
 test("D33-03: the assistant's tax payable is never taken as tax deducted: a missing TDS stays empty", () => {
   const f = form16FromReading({ employerName: "Acme", grossSalary: 900000, taxableSalary: 775000, tds: null, otherDeductions: 2500 });
   assert.equal(f.tds, 0n);
   assert.equal(f.otherDeductions, R(2500));
+});
+
+// Added 23 Dec 2026 (review D34 on D33-02 and D33-03).
+test("D34/D33-02: a corrected certificate for the same employer and dates replaces the original", () => {
+  const original = { ...good, grossSalary: R(800000), exemptions: 0n, taxableSalary: R(725000), tds: R(40000) };
+  const corrected = { ...original, grossSalary: R(820000), taxableSalary: R(745000), tds: R(42000) };
+  const y = annualSalary([original, corrected], "NEW");
+  assert.equal(y.taxable, R(745000), "only the corrected one counts");
+  assert.equal(y.replaced, 1);
+  const t = personalTax({ taxYear: 2026, regime: "NEW", form16s: [original, corrected], businessShare: 0n, otherIncome: 0n, statementTds: [], statementRead: false, challansPaid: 0n });
+  assert.equal(t.paid.salaryTds, R(42000), "the replaced certificate's tax deducted is not counted either");
+  const other = { ...original, employerName: "Other Ltd", employerTan: "MUMB54321C" };
+  assert.equal(countedCertificates([original, other]).counted.length, 2, "different employers both count");
+  const rejoined = { ...original, periodFrom: "2026-10-01", periodTo: "2027-03-31" };
+  assert.equal(countedCertificates([{ ...original, periodTo: "2026-09-30" }, rejoined]).counted.length, 2, "the same employer for separate dates both count");
+});
+
+test("D34/D33-02: the same employer is known by TAN, or by name where a TAN is missing; missing dates count as the same", () => {
+  const a = { tan: "HYDA12345B", name: "Acme Software Pvt Ltd", from: "2026-04-01", to: "2026-09-30" };
+  assert.equal(sameCertificate(a, { ...a, name: "ACME SOFTWARE PRIVATE LIMITED" }), true);
+  assert.equal(sameCertificate(a, { ...a, tan: "MUMB54321C" }), false, "two TANs: two employers");
+  assert.equal(sameCertificate({ ...a, tan: null }, { ...a, tan: null, name: "acme software ltd" }), true, "no TAN: the name decides");
+  assert.equal(sameCertificate(a, { ...a, from: null }), true, "a missing date cannot tell them apart");
+  assert.equal(sameCertificate(a, { ...a, from: "2026-10-01", to: "2027-03-31" }), false);
+});
+
+test("D34/D33-03: a statement line with no TAN is counted and flagged; a Form 16 with no TAN is not counted on top of it", () => {
+  const noTanLine = reconcileTds([{ tan: "", tds: R(10000) }], [], true);
+  assert.equal(noTanLine.otherTds, R(10000));
+  assert.equal(noTanLine.unconfirmed, R(10000));
+  const ambiguous = reconcileTds([{ tan: "HYDA12345B", tds: R(40000) }], [{ ...good, employerTan: null }], true);
+  assert.equal(ambiguous.salaryTds + ambiguous.otherTds, R(40000), "never ₹80,000: the two may be the same tax");
+  assert.match(ambiguous.checks.find((c) => c.kind === "EMPLOYER").note, /Add the employer's TAN/);
+  const confirmed = reconcileTds([{ tan: "HYDA12345B", tds: R(40000) }], [good], true);
+  assert.equal(confirmed.unconfirmed, 0n, "matched both ways: confirmed");
+  assert.equal(reconcileTds([{ tan: "HYDA12345B", tds: R(50000) }], [good], true).unconfirmed, R(50000), "a difference is not confirmed");
+});
+
+test("D34-03: the figures the assistant did not find are named; a found zero is not missing", () => {
+  assert.deepEqual(missingForm16Fields({ employerName: "Acme", employerTan: "HYDA12345B", periodFrom: "2026-04-01", periodTo: "2026-09-30", grossSalary: 900000, standardDeduction: 75000, taxableSalary: 825000, tds: 0 }), []);
+  assert.deepEqual(missingForm16Fields({ employerName: "Acme", grossSalary: "9,00,000", taxableSalary: null, tds: "n/a", periodFrom: "soon" }),
+    ["TAN", "from date", "until date", "standard deduction", "taxable salary", "tax deducted (Part A)"]);
+  assert.equal(missingForm16Fields(null).length, 8);
 });

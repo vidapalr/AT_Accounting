@@ -10,7 +10,7 @@
  * the figures can never all be found, and a bare number gave no way to tell what was wrong.
  */
 import "server-only";
-import { form16FromReading, type Form16Figures } from "@/lib/my-money-tax";
+import { form16FromReading, missingForm16Fields, type Form16Figures } from "@/lib/my-money-tax";
 import { aiNotReadyWords, aiProvider, aiReady, aiTurn, modelFor, type AiBlock } from "./llm";
 
 // Change (23 Dec 2026, review D33-03/04): tds is Part A's total tax deducted only (Part B's tax payable is a different
@@ -29,21 +29,34 @@ Amounts in rupees as plain numbers. Use null for anything not shown.`;
 
 /**
  * Change (23 Dec 2026, tracker 1.84): through aiTurn (llm.ts). Claude reads the PDFs themselves; Ollama cannot read a
- * PDF, so the text of the PDFs is taken out here (pdfToText) and sent instead, with the answer asked as JSON. A PDF
- * with no text (a scan) is refused on Ollama with the reason, never guessed.
+ * PDF, so the text of the PDFs is taken out here (pdfToText) and sent instead, with the answer asked as JSON.
+ * Change (23 Dec 2026, review D34-03): Before: the files' text was joined and only the total checked, so one unreadable
+ * file (a scan, or not a real PDF) among two was accepted, and long text was cut silently at 40,000 letters. Now: every
+ * file must open as a PDF (both services); on Ollama every file must hold text, and the one that does not is named;
+ * text too long is refused, never cut; and the figures the assistant did not find are named for the owner.
  */
-export async function readForm16Pdf(pdfs: Buffer[]): Promise<{ ok: true; figures: Form16Figures } | { ok: false; problem: string }> {
+export const FORM16_TEXT_LIMIT = 60000;
+
+export async function readForm16Pdf(pdfs: Buffer[]): Promise<{ ok: true; figures: Form16Figures; missing: string[] } | { ok: false; problem: string }> {
   if (!aiReady()) return { ok: false, problem: `${aiNotReadyWords()} Type the figures from Form 16 instead.` };
+  const texts: string[] = [];
+  for (const [i, pdf] of pdfs.entries()) {
+    const which = pdfs.length > 1 ? `File ${i + 1} of ${pdfs.length}` : "The file";
+    try {
+      texts.push(await pdfToText(pdf));
+    } catch {
+      return { ok: false, problem: `${which} could not be opened as a PDF. Choose the Form 16 PDF again, or type the figures.` };
+    }
+  }
   let content: AiBlock[];
   if (aiProvider() === "ollama") {
-    let text = "";
-    try {
-      for (const [i, pdf] of pdfs.entries()) text += `\n--- File ${i + 1} ---\n${await pdfToText(pdf)}`;
-    } catch {
-      return { ok: false, problem: "The text of this PDF could not be read. Type the figures from Form 16 instead." };
+    const empty = texts.map((t, i) => (t.replace(/\s+/g, "").length < 200 ? i + 1 : 0)).filter(Boolean);
+    if (empty.length) {
+      return { ok: false, problem: `${pdfs.length > 1 ? `File ${empty.join(" and ")} of ${pdfs.length}` : "This PDF"} has no readable text (it looks like a scan), so the AI server cannot read it. Type the figures from Form 16 instead.` };
     }
-    if (text.replace(/\s+/g, "").length < 200) return { ok: false, problem: "This PDF has no readable text (it looks like a scan), so the AI server cannot read it. Type the figures from Form 16 instead." };
-    content = [{ type: "text", text: `${ASK}\n\nThe Form 16 text:\n${text.slice(0, 40000)}` }];
+    const text = texts.map((t, i) => `--- File ${i + 1} ---\n${t}`).join("\n");
+    if (text.length > FORM16_TEXT_LIMIT) return { ok: false, problem: "These PDFs hold more text than a Form 16 (perhaps another paper was chosen). Choose only Part A and Part B, or type the figures." };
+    content = [{ type: "text", text: `${ASK}\n\nThe Form 16 text:\n${text}` }];
   } else {
     content = [
       ...pdfs.map((pdf) => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf.toString("base64") } })),
@@ -59,7 +72,8 @@ export async function readForm16Pdf(pdfs: Buffer[]): Promise<{ ok: true; figures
   const json = /\{[\s\S]*\}/.exec(turn.text)?.[0];
   if (!json) return { ok: false, problem: "The assistant could not find the Form 16 figures in these PDFs. Type them instead." };
   try {
-    return { ok: true, figures: form16FromReading(JSON.parse(json)) };
+    const raw = JSON.parse(json);
+    return { ok: true, figures: form16FromReading(raw), missing: missingForm16Fields(raw) };
   } catch {
     return { ok: false, problem: "The assistant's answer could not be read. Type the figures from Form 16." };
   }
