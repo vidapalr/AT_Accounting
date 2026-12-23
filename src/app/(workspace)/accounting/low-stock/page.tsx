@@ -8,6 +8,13 @@ import { cell, box, field } from "@/lib/ui/styles";
 import { capRows } from "@/lib/list-cap";
 import { LOW_PAGE_SIZE, loadLowStock } from "@/lib/low-stock-data";
 import { whatsappParts } from "@/lib/share-text";
+import { todayInIndia } from "@/lib/reports/money";
+import { loadFestivalPlans } from "@/lib/festival-data";
+import { addFestivalAction, removeFestivalAction } from "@/lib/festival-actions";
+import ConfirmButton from "@/components/ConfirmButton";
+
+const shortDate = (iso: string) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 type Props = { searchParams: Promise<{ q?: string; page?: string; saved?: string; error?: string }> };
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -43,6 +50,11 @@ async function LowStockContent({ searchParams }: Props) {
       ORDER BY (v.low_stock_level IS NULL), p.product_name, v.sku LIMIT 40`,
     search ? [businessId, like, like, search] : [businessId]
   );
+
+  // 4.5 (23 Dec 2026, Ravi Shanker Vidapalapati): festival suggestions and the owner's festival list.
+  const today = todayInIndia();
+  const { festivals, plans } = await loadFestivalPlans(user, today);
+  const isOwner = user.role === "GROUP_OWNER";
 
   const back = `/accounting/low-stock${search ? `?q=${encodeURIComponent(search)}` : ""}`;
   const shareParts = whatsappParts(`Items to reorder${pageNo > 1 || lowMore ? `, ${firstNo} to ${firstNo + low.length - 1}` : ""}`,
@@ -90,6 +102,81 @@ async function LowStockContent({ searchParams }: Props) {
               </a>
             ))}
           </p>
+        )}
+      </section>
+
+
+      {/* 4.5 (23 Dec 2026, Ravi Shanker Vidapalapati): festival-aware reorder suggestions with their assumptions. */}
+      <section style={box} id="festivals">
+        <h2>Festivals coming up</h2>
+        {festivals === null ? (
+          <p style={{ color: "#b91c1c" }}>Festival dates need the database file 154. Run it, then reload.</p>
+        ) : plans.length === 0 ? (
+          <p style={{ color: "#64748b" }}>No festival in the next 45 days{festivals.length === 0 ? ". Add festival dates below to get suggestions before each one" : ""}.</p>
+        ) : plans.map((p) => (
+          <div key={p.festival.id} style={{ marginBottom: 16 }}>
+            <h3 style={{ margin: "8px 0" }}>{p.festival.name}: {shortDate(p.festival.startsOn)} to {shortDate(p.festival.endsOn)}{p.daysUntil > 0 ? ` (in ${p.daysUntil} days)` : " (on now)"}</h3>
+            <p style={{ color: "#64748b", margin: "4px 0" }}>
+              Compared with last year {shortDate(p.lastYear.startsOn)} to {shortDate(p.lastYear.endsOn)}
+              {p.lastYear.fromList ? " (from your list)" : " (same dates a year back: add last year's dates if the festival moved)"}.
+              Suggestion = enough until the festival at today&apos;s pace, plus the festival days at last year&apos;s festival lift, less what is in stock.
+            </p>
+            {p.suggestions.length === 0 ? (
+              <p>Nothing extra to order: nothing sold in last year&apos;s window, or stock already covers it.</p>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ borderCollapse: "collapse", width: "100%", minWidth: 640 }}>
+                  <thead><tr><th style={cell}>Item</th><th style={cell}>In stock</th><th style={cell}>Needed</th><th style={cell}>Order</th><th style={cell}>Why</th></tr></thead>
+                  <tbody>
+                    {p.suggestions.map((s) => (
+                      <tr key={s.variantId}>
+                        <td style={cell}>{s.name}</td>
+                        <td style={cell}>{s.onHand}</td>
+                        <td style={cell}>{s.needed}</td>
+                        <td style={{ ...cell, fontWeight: 700 }}>{s.suggest}</td>
+                        <td style={{ ...cell, color: "#64748b", fontSize: 14 }}>{s.basis}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ))}
+
+        {festivals !== null && (
+          <>
+            <h3>Festival and season dates</h3>
+            <p style={{ color: "#64748b", margin: "4px 0" }}>Enter each year&apos;s dates (festivals move). Keep last year&apos;s too: they are what this year is compared with.</p>
+            {festivals.length > 0 && (
+              <table style={{ borderCollapse: "collapse", width: "100%", marginBottom: 12 }}>
+                <thead><tr><th style={cell}>Festival</th><th style={cell}>From</th><th style={cell}>To</th>{isOwner && <th style={cell}></th>}</tr></thead>
+                <tbody>
+                  {festivals.map((f) => (
+                    <tr key={f.id}>
+                      <td style={cell}>{f.name}</td><td style={cell}>{shortDate(f.startsOn)}</td><td style={cell}>{shortDate(f.endsOn)}</td>
+                      {isOwner && (
+                        <td style={cell}>
+                          <form action={removeFestivalAction}>
+                            <input type="hidden" name="id" value={f.id} />
+                            <ConfirmButton label="Remove" question={`Remove ${f.name} (${shortDate(f.startsOn)}) from the list?`} />
+                          </form>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {isOwner && (
+              <form action={addFestivalAction} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "end" }}>
+                <label>Festival<input name="name" required maxLength={80} placeholder="e.g. Diwali" style={{ ...field, display: "block", width: 200 }} /></label>
+                <label>From<input name="starts_on" type="date" required style={{ ...field, display: "block" }} /></label>
+                <label>To<input name="ends_on" type="date" required style={{ ...field, display: "block" }} /></label>
+                <button type="submit" className="btn-link" style={{ cursor: "pointer", fontSize: 16, padding: "10px 20px" }}>Add festival</button>
+              </form>
+            )}
+          </>
         )}
       </section>
 
