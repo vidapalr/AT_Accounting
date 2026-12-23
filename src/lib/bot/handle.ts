@@ -14,11 +14,13 @@ import {
   type SavedAnswer, type Intent,
 } from "./engine";
 import { todayInIndia as today } from "../format.ts";
+import { aiReady, aiTurn } from "@/lib/ai/llm";
+import { buildFacts, checkAiAnswer, itemsFor, systemFor } from "./ai-answer-rules";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 
 /** The company this conversation belongs to, set once per incoming message (see handleIncoming). */
-const company = new AsyncLocalStorage<{ id: number; text: BotText }>();
+const company = new AsyncLocalStorage<{ id: number; text: BotText; shopName?: string }>();
 const BIZ = () => {
   const c = company.getStore();
   if (!c) throw new Error("The chatbot was called outside a company.");
@@ -143,11 +145,44 @@ async function decide(intent: Intent, text: string, number: string, awaiting: st
   if (intent.kind === "PRODUCT") {
     const a = await productAnswer(intent.query);
     if (a) { replies.push({ text: a, kind: "PRODUCT" }); return done(); }
+    const ai = await aiAnswer(text, answers);
+    if (ai) { replies.push({ text: ai, kind: "AI_ANSWER" }); return done(); }
     replies.push({ text: TXT().noProduct, kind: "HANDOFF" });
     return done("NONE", true);
   }
-  // Something the bot cannot answer: a person will.
+  // Something the saved answers and the menu cannot answer: the AI may, from shop facts only; otherwise a person will.
+  const ai = intent.kind === "OTHER" && text ? await aiAnswer(text, answers) : null;
+  if (ai) { replies.push({ text: ai, kind: "AI_ANSWER" }); return done(); }
   return done("NONE", true);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, tracker 4.6): an AI answer from shop facts only, when the owner has switched it on (Chatbot
+ * page, off by default) and the AI service is set up. Before: such a question always went to a person. Now: the AI
+ * gets only the facts a customer may see (ai-answer-rules.ts) and the customer's words (never their number); its
+ * answer is used only when it passes the checks; any failure, timeout or doubt sends the chat to a person as before.
+ */
+async function aiAnswer(question: string, answers: SavedAnswer[]): Promise<string | null> {
+  try {
+    if ((await setting("bot_ai_answers")) !== "1" || !aiReady()) return null;
+    // Shop items are optional facts: if they cannot be read, the AI still answers from the shop details and saved
+    // answers (and any price it then gives is not in the facts, so it is not sent).
+    const items = await getShopProducts()
+      .then((list) => list.map((p) => ({ id: p.id, name: p.name, fabric: p.fabric, fromPrice: p.fromPrice, available: p.available })))
+      .catch((e) => { console.error("Chatbot AI: shop items could not be read:", e instanceof Error ? e.message : e); return []; });
+    const shopName = company.getStore()?.shopName ?? "our shop";
+    const facts = buildFacts({ shopName, details: await setting("bot_shop_details"), answers, items: itemsFor(question, items), shopUrl: shopBaseUrl() });
+    const turn = await aiTurn({ job: "ask", system: systemFor(shopName), json: true, maxTokens: 400, timeoutMs: 15000,
+      messages: [{ role: "user", content: `Facts:\n${facts}\n\nCustomer's message: ${question.slice(0, 500)}` }] });
+    if (!turn.ok) { console.error(`Chatbot AI answer not used (status ${turn.status}): ${turn.reason}`); return null; }
+    const checked = checkAiAnswer(turn.text, facts);
+    if (!checked.ok) { console.error(`Chatbot AI answer not used: ${checked.why}`); return null; }
+    return `${checked.answer}\n\nTo talk to a person, reply 3.`;
+  } catch (error) {
+    console.error("Chatbot AI answer failed; a person will reply:", error);
+    return null;
+  }
 }
 
 /**
@@ -185,7 +220,7 @@ async function welcomeExtras(): Promise<Planned[]> {
 /** Runs a chatbot step for one company, with that company's own words. */
 async function forCompany<T>(businessId: number, work: () => Promise<T>): Promise<T> {
   const brand = await loadBrand(businessId);
-  return withShopBusiness(businessId, () => company.run({ id: businessId, text: botText(brand.shopName, brand.tagline) }, work));
+  return withShopBusiness(businessId, () => company.run({ id: businessId, text: botText(brand.shopName, brand.tagline), shopName: brand.shopName }, work));
 }
 
 export async function handleIncoming(businessId: number, m: { from: string; text: string | null; id: string | null; name: string | null; attempt?: number | null }): Promise<void> {

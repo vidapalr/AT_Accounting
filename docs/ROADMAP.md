@@ -2,6 +2,11 @@
 
 Written 23 Oct 2026. This is the plan the application is being built to. Update it when decisions change.
 
+> **How to read this file (clean-up 23 Dec 2026, tracker 4.11, Ravi Shanker Vidapalapati).** This is the technical
+> record: what was built, where, and why. The one list of what is pending, in priority order, is the Master Tracker
+> (Claude Docs, see CLAUDE.md). Sections 3, 6 and 8 below were written in October 2026 and are kept as history; each
+> now says what has changed since. No merge markers remain (removed in c17f456; checked again 23 Dec 2026).
+
 ## 1. What the owner wants (the six targets)
 
 1. **Financial transparency**: every number traceable to a record, one version of the truth.
@@ -24,6 +29,12 @@ Decisions given: customers buy both on credit and paid; wholesale GST invoices a
 7. **Ready for GST without turning it on.** Fields (GSTIN, HSN, tax rate, place of supply) are designed in; calculation switches on when wholesale starts.
 
 ## 3. Module map
+
+*History (Oct 2026). Since then nearly every "Missing" item has been built: scoped access per division and branch,
+stock on hand in one view with reorder levels, the purchase workspace, the customer master with dues and statements,
+customer ledgers, GST (built, switched off), budgets (and forecasts from release 2026-12-24-a), investor statements,
+manager and employee roles, the WhatsApp broadcast and employee stock updates, the catalogue feed, online shop and
+Instagram posting. What is still open is on the Master Tracker.*
 
 | Area | Exists today | Missing |
 |---|---|---|
@@ -174,6 +185,9 @@ Prices and limits change; check Meta's current rules before committing.
 
 ## 6. Page audit (46 pages)
 
+*History (Oct 2026). The menu has since been rebuilt in `src/lib/navigation.ts` (one header per module, each module
+switchable in Set-up > Brand and modules); the duplicate pages listed below were merged or moved under their area.*
+
 Proposed menu, grouped by how the work is done:
 
 - **Home**: Dashboard
@@ -214,6 +228,12 @@ The hosting service builds and publishes whenever the connected branch changes, 
 The full list of database files, with what each is for, is **docs/MIGRATIONS.md** (the one register).
 
 ## 8. Known open items
+
+*History (23 Oct 2026); current open items are on the Master Tracker. Checked against the code on 23 Dec 2026: no
+private uploads are committed (`private_uploads/` is ignored), the base schema is `db/base_schema_2026-10-28.sql`,
+login attempts are limited and expired sessions are cleaned (`src/lib/login-guard.ts`), and
+settings screens exist for the owner minimum, funding limit and low-stock level. The money items below (opening
+balance, investor deposits, the ₹1,41,525 payment) were the owner's to enter in the books.*
 
 - Opening balance: post it, then close October.
 - Investor deposits not yet entered (the investor bank shows a negative balance until they are).
@@ -1024,3 +1044,30 @@ Author: Ravi Shanker Vidapalapati.
 
 - New letters (letter-pack-pdf with an e-signature): besides the full signature where the letter is signed (cover letter, pay annexure), every page carries the signature picture and "For <company>: <name>, signed electronically (check code)" above the footer; the bottom margin grows to make room.
 - Signed copies of accepted letters made before e-signatures: every page gets the signature picture with three lines (signed for the company, check code, accepted by the employee) below the letter's own footer.
+
+## Priority 4 items: forecasts, festivals, budgets and ageing, approval designer, chatbot AI (23 Dec 2026; migration 154; release 2026-12-24-a)
+
+- **4.11 clean-up:** sections 3, 6 and 8 labelled as October history and checked against the code; the Master Tracker is
+  the one list of what is pending. No merge markers remain.
+- **4.7 Forecasts** (Reports > Forecasts, `forecast.ts` pure, `forecast-data.ts`): sales for the next 30 days by
+  weekday pattern (8 weeks), next to a plain baseline (28-day average) and how both did on the last 4 weeks; how long
+  cash and bank last at the last 90 days' pace (opening balances and investor banks left out; under 14 days of books
+  says not enough); items running out within 30 days at the last 30 days' net sales, in the person's own places.
+- **4.5 Festival reorder** (Stock > Running low, `festival-reorder.ts` pure, `festival-data.ts`, table acct_festivals):
+  the owner keeps each year's festival dates; for a festival within 45 days, each item that sold in last year's same
+  festival (same name 300–400 days back, else the same dates a year back, said on screen) gets a suggested order:
+  today's pace until the festival + today's pace × last year's lift during it − stock, with the reason on the row.
+- **4.10** Budgets: a division's and the group's own budget (table acct_place_budgets); every division listed with an
+  "Own (not at a branch)" row and a "Group office" row; the entries behind a figure now total every entry and follow
+  the profit report's place rule (`budget-entries.ts`; before, the total was of the first 500 and a branch-only line was
+  missing from its division). Supplier statement list: ageing columns and totals (`loadSupplierAgeing`, same rule as
+  each statement). Dashboard: each figure links to the list behind it when the login may open it.
+- **4.1 Approval designer** (Set-up > Group rules > Who approves; `approval-design.ts`, settings
+  approval_steps_<KIND> and approval_final_<KIND>): per kind, two steps or one, and the division manager or owner, or the
+  owner only. Steps are fixed when sent; who may approve is read at approval (tightening applies to waiting requests);
+  an unreadable value is the stricter choice; history keeps before and after.
+- **4.6 Chatbot AI answers** (Chatbot > Smarter answers, off by default; `bot/ai-answer-rules.ts`): a question the
+  saved answers and menu cannot answer goes to the AI with shop facts only; the answer is sent only when every number
+  and link in it is in those facts; otherwise a person replies as before.
+- Not done (waiting on outside steps): 4.8 GST (registration), 4.9 payment gateway (merchant account), 1.75 mobile app
+  and 1.85 AI acceptance on the VPS (owner, 23 Dec).

@@ -7,6 +7,8 @@ import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
 import { approveCore, closeCheckedCore, move, postAgainCore } from "@/lib/approval-request-core";
 import { APPROVAL_KINDS, canCancel, canCheck, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
+import { loadApprovalDesign, saveApprovalDesign } from "@/lib/approval-design";
+import { DESIGN_KINDS } from "@/lib/approval-rules";
 
 const PAGE = "/accounting/approvals";
 
@@ -80,7 +82,10 @@ export async function rejectRequestAction(form: FormData): Promise<void> {
   const id = idOf(form);
   const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
   if (!reason) redirect(`${PAGE}?result=reason-needed`);
-  const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r),
+  // 4.1 (23 Dec 2026): rejecting follows the kind's design too (an owner-only kind is rejected by the owner).
+  const designs = await loadApprovalDesign(db, user.legal_business_id).catch(() => null);
+  if (!designs) redirect(`${PAGE}?result=design-unread`);
+  const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r, designs[r.kind]),
     `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason],
     { userId: user.id, action: "APPROVAL_REJECTED", details: () => ({ reason }) });
   refreshScreens(PAGE);
@@ -121,4 +126,21 @@ export async function saveApprovalLimitsAction(form: FormData): Promise<void> {
   );
   refreshScreens("/accounting/group-rules");
   redirect("/accounting/group-rules?result=limits-saved");
+}
+
+/** Owner only (4.1, 23 Dec 2026, Ravi Shanker Vidapalapati): steps and final approver for each kind. */
+export async function saveApprovalDesignAction(form: FormData): Promise<void> {
+  const user = await requireGroupOwner();
+  const chosen = Object.fromEntries(DESIGN_KINDS.map((k) => [k, { steps: String(form.get(`steps_${k}`) ?? ""), finalBy: String(form.get(`final_${k}`) ?? "") }]));
+  let ok = false;
+  try {
+    ok = await saveApprovalDesign(db, user.legal_business_id, user.id, chosen);
+  } catch (e) {
+    console.error("Approval design not saved:", e);
+    redirect("/accounting/group-rules?result=design-failed");
+  }
+  if (!ok) redirect("/accounting/group-rules?result=design-invalid");
+  refreshScreens("/accounting/group-rules");
+  refreshScreens(PAGE);
+  redirect("/accounting/group-rules?result=design-saved");
 }

@@ -1,7 +1,7 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { parsePaise } from "@/lib/returns-math";
-import type { StatementEvent } from "@/lib/supplier-statement";
+import { ageDues, type Ageing, type StatementEvent } from "@/lib/supplier-statement";
 import { traceBills, type BillTrail, type Unmatched } from "./stock-trail.ts";
 import { placeMoves } from "./stock-funding-data.ts";
 import { todayInIndia } from "@/lib/format";
@@ -214,6 +214,39 @@ export async function loadBillTrails(db: Queryable, businessId: number, supplier
       for (const r of rows) names.set(Number(r.id), `${String(r.item)} (${String(r.sku ?? "")})`);
     }
     out.push({ place: name, trails, unmatched: unmatched.map((u) => ({ ...u, item: names.get(u.variantId) ?? `Item ${u.variantId}` })) });
+  }
+  return out;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, tracker 4.10): how old is what we owe each supplier, for the whole list in one read. Uses the
+ * same bills and the same reductions (payments checked, returns posted, refunds received) as each supplier's own
+ * statement, and the same rule (counted against the oldest bills first), so the list and the statement agree.
+ */
+export async function loadSupplierAgeing(db: Queryable, businessId: number, today: string): Promise<Map<number, Ageing>> {
+  const balances = await loadSupplierBalances(db, businessId);
+  const [bills] = await db.query<Row[]>(
+    `SELECT h.supplier_id, DATE_FORMAT(COALESCE(h.received_date, h.invoice_date), '%Y-%m-%d') AS d,
+            COALESCE(SUM(l.line_amount), 0) AS total
+     FROM acct_purchase_headers h
+     LEFT JOIN acct_purchase_lines l
+       ON l.legal_business_id = h.legal_business_id AND l.purchase_id = h.id
+     WHERE h.legal_business_id = ? AND h.status = 'POSTED'
+     GROUP BY h.id, h.supplier_id, h.received_date, h.invoice_date`,
+    [businessId]
+  );
+  const bySupplier = new Map<number, { date: string; amount: bigint }[]>();
+  for (const b of bills) {
+    const amount = parsePaise(String(b.total));
+    if (amount <= 0n) continue;
+    const list = bySupplier.get(Number(b.supplier_id)) ?? [];
+    list.push({ date: String(b.d), amount });
+    bySupplier.set(Number(b.supplier_id), list);
+  }
+  const out = new Map<number, Ageing>();
+  for (const [id, bal] of balances) {
+    out.set(id, ageDues(bySupplier.get(id) ?? [], bal.paid + bal.returned - bal.refunded, today));
   }
   return out;
 }

@@ -227,6 +227,8 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/ai-drafts", "ai_work"],
   ["/accounting/collect-dues", "ai_work"],
   ["/accounting/budgets", "reports"],
+  // 4.7 (23 Dec 2026, Ravi Shanker Vidapalapati): forecasts read the same figures as the reports.
+  ["/accounting/forecasts", "reports"],
   ["/accounting/bank-report", "reports"],
   ["/accounting/bank-pack", "reports"],
   ["/accounting/sales-purchase-report", "reports"],

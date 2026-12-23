@@ -87,3 +87,11 @@ its own.
 - An answer that is cut off, empty or garbled counts as a failure: the staff message stays open to be tried again.
 - Free small models make more mistakes than Claude. The app's checks stay the same: every draft waits for your
   approval, and Form 16 figures must add up before they are saved.
+
+## Chatbot AI answers (tracker 4.6, 23 Dec 2026)
+
+Chatbot page > "Smarter answers (AI)" is off by default. When on, a customer question that the saved answers and the
+menu cannot answer goes to the AI service above (the "ask" model on your own server), with only the shop details,
+saved answers, and shop items with selling price and in stock / out of stock. Never cost, profit, stock counts, other
+customers or the customer's number. An answer with a number or link that is not in those facts is not sent; the chat
+goes to a person as before. The AI has 15 seconds to answer; after that a person replies.

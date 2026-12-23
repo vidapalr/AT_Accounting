@@ -1,5 +1,6 @@
 "use server";
 
+import { aiProvider } from "@/lib/ai/llm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -112,4 +113,22 @@ export async function saveWelcomeAction(formData: FormData) {
   );
   revalidatePath(BACK);
   redirect(`${BACK}?result=welcome`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (23 Dec 2026, tracker 4.6): owner only, switches the chatbot's AI answers on or off (off by default). The
+ * history row names the AI service the facts go to, so it is clear who received the shop's data.
+ */
+export async function saveAiAnswersAction(formData: FormData) {
+  const user = await requireGroupOwner();
+  const on = formData.get("ai_answers") === "1" ? "1" : "0";
+  await setSetting(user.legal_business_id, "bot_ai_answers", on, user.id);
+  await db.execute(
+    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+     VALUES (?, ?, 'BOT_AI_ANSWERS_CHANGED', 'SETTING', 0, ?)`,
+    [user.legal_business_id, user.id, JSON.stringify({ on, provider: aiProvider() })]
+  );
+  revalidatePath(BACK);
+  redirect(`${BACK}?result=ai`);
 }

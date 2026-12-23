@@ -77,3 +77,21 @@ test("'Post it now' only for a request stuck in POSTING, after a few minutes, fo
   assert.equal(canPostAgain("CASHIER", 1, r("POSTING", 30)), false);
   assert.equal(canPostAgain("GROUP_OWNER", 7, r("POSTING", 30)), false); // own request
 });
+
+// Author: Ravi Shanker Vidapalapati. Added 23 Dec 2026 (tracker 4.1 approval designer).
+test("approval design: default as before; one step; owner only; unreadable values are the stricter choice", async () => {
+  const r = await import("../src/lib/approval-rules.ts");
+  const waiting = { status: "WAITING_FINAL", requestedBy: 9 };
+  assert.equal(r.firstStatus("CASHIER"), "WAITING_CHECK");
+  assert.equal(r.firstStatus("CASHIER", { steps: 1, finalBy: "MANAGER_OR_OWNER" }), "WAITING_FINAL");
+  assert.equal(r.firstStatus("ACCOUNTANT", { steps: 2, finalBy: "OWNER_ONLY" }), "WAITING_FINAL");
+  assert.equal(r.canFinalApprove("DIVISION_MANAGER", 1, waiting), true);
+  assert.equal(r.canFinalApprove("DIVISION_MANAGER", 1, waiting, { steps: 2, finalBy: "OWNER_ONLY" }), false);
+  assert.equal(r.canReject("DIVISION_MANAGER", 1, waiting, { steps: 2, finalBy: "OWNER_ONLY" }), false);
+  assert.equal(r.canFinalApprove("GROUP_OWNER", 1, waiting, { steps: 2, finalBy: "OWNER_ONLY" }), true);
+  assert.equal(r.canFinalApprove("GROUP_OWNER", 9, waiting, { steps: 2, finalBy: "OWNER_ONLY" }), false, "never their own");
+  assert.deepEqual(r.parseDesign(undefined, undefined), r.DEFAULT_DESIGN);
+  assert.deepEqual(r.parseDesign("1", "OWNER_ONLY"), { steps: 1, finalBy: "OWNER_ONLY" });
+  assert.deepEqual(r.parseDesign("7", "anyone"), { steps: 2, finalBy: "OWNER_ONLY" });
+  assert.equal(r.waitingWords("WAITING_FINAL", { steps: 1, finalBy: "OWNER_ONLY" }), "Waiting for the owner");
+});

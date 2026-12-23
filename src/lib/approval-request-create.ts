@@ -12,6 +12,7 @@ import type { PoolConnection } from "mysql2/promise";
 
 import { db } from "@/lib/db";
 import { firstStatus, type RequestKind } from "@/lib/approval-rules";
+import { loadApprovalDesign } from "@/lib/approval-design";
 import { isMissingTable } from "@/lib/db-errors";
 import { findAfterError } from "@/lib/commit-recovery";
 import { claimRequiredOperation, formKey, opKeyOf, recordOperation, ReferenceRequired } from "@/lib/operation-keys";
@@ -70,11 +71,14 @@ export async function sendForApproval(user: { id: number; legal_business_id: num
       if (used.recordType !== "APPROVAL_REQUEST") return "already-saved";
       return differs ? "request-differs" : "already";
     }
+    // 4.1 (23 Dec 2026, Ravi Shanker Vidapalapati): the first step follows the owner's design for this kind.
+    // Before: always "a cashier's request is checked by the accountant first".
+    const design = (await loadApprovalDesign(conn, businessId))[r.kind];
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_approval_requests
          (legal_business_id, kind, amount, summary, payload_json, requested_by, requested_role, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [businessId, r.kind, r.amountPaise.toString(), r.summary.slice(0, 300), JSON.stringify(r.payload), user.id, user.role, firstStatus(user.role)]
+      [businessId, r.kind, r.amountPaise.toString(), r.summary.slice(0, 300), JSON.stringify(r.payload), user.id, user.role, firstStatus(user.role, design)]
     );
     await recordOperation(conn, businessId, key, { type: "APPROVAL_REQUEST", id: ins.insertId, link: "/accounting/approvals" });
     await conn.commit();

@@ -7,9 +7,10 @@ import { requireAccess } from "@/lib/auth";
 import { isMissingTable } from "@/lib/db-errors";
 import SubmitButton from "@/components/SubmitButton";
 import {
-  KIND_LABEL, STATUS_WORDS, canCancel, canCheck, canCloseChecked, canFinalApprove, canPostAgain, canReject,
+  KIND_LABEL, DEFAULT_DESIGN, canCancel, canCheck, canCloseChecked, canFinalApprove, canPostAgain, canReject, waitingWords,
   type RequestKind, type RequestStatus,
 } from "@/lib/approval-rules";
+import { loadApprovalDesign } from "@/lib/approval-design";
 import {
   approveRequestAction, cancelRequestAction, checkRequestAction, closeCheckedRequestAction, postAgainRequestAction, rejectRequestAction,
 } from "@/lib/approval-request-actions";
@@ -36,6 +37,8 @@ const MESSAGES: Record<string, [string, boolean]> = {
   "note-needed": ["Please type what you found before closing.", false],
   "close-failed": ["It could not be closed (nothing was changed). Please try again.", false],
   // Tracker 1.60 (review D11-01): posting cut off (database unreachable, or the connection lost while saving).
+  // Tracker 4.1 (23 Dec 2026): the owner's approval design could not be read, so nothing was approved or rejected.
+  "design-unread": ["The approval rules could not be read just now, so nothing was changed. Please try again in a minute.", false],
   "posting-interrupted": ["Approved, but posting did not finish (the connection was lost). Nothing is booked twice: after five minutes use \u201cPost it now\u201d on this request.", false],
 };
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 10, padding: 16, margin: "12px 0", background: "#fff" };
@@ -94,6 +97,10 @@ async function Content({ searchParams }: Props) {
   const firstNo = (pageNo - 1) * OPEN_PAGE + 1;
 
   const view = (r: Row) => ({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) });
+  // 4.1 (23 Dec 2026, Ravi Shanker Vidapalapati): buttons and words follow each kind's approval design (the server
+  // checks it again on approve and reject).
+  const designs = await loadApprovalDesign(db, user.legal_business_id);
+  const design = (r: Row) => designs[String(r.kind) as RequestKind] ?? DEFAULT_DESIGN;
   /*
    * Author: Ravi Shanker Vidapalapati
    * Change (14 Dec 2026, tracker 1.54, review 04): a request left "Approved, being posted" for some minutes (the app
@@ -101,7 +108,7 @@ async function Content({ searchParams }: Props) {
    * state; it looked "Approved and posted" with nothing posted.
    */
   const stuck = (r: Row) => canPostAgain(user.role, user.id, { ...view(r), minutesSinceApproval: Number(r.since_final ?? 0) });
-  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r)) || stuck(r) || canCloseChecked(user.role, view(r));
+  const mine = (r: Row) => canCheck(user.role, user.id, view(r)) || canFinalApprove(user.role, user.id, view(r), design(r)) || stuck(r) || canCloseChecked(user.role, view(r));
   const toAct = openRows.filter(mine);
   const others = [...openRows.filter((r) => !mine(r)), ...doneRows];
   const msg = MESSAGES[result];
@@ -119,7 +126,7 @@ async function Content({ searchParams }: Props) {
           {v.status === "APPROVED" && r.result_note ? ` · ${String(r.result_note)}` : ""}
         </div>
         <div style={{ margin: "6px 0", color: v.status === "APPROVED" ? "#166534" : v.status === "FAILED" || v.status === "REJECTED" || v.status === "NEEDS_CHECK" ? "#b91c1c" : "#92400e" }}>
-          {STATUS_WORDS[v.status]}
+          {waitingWords(v.status, design(r))}
           {r.reject_reason ? `: ${String(r.reject_reason)}` : ""}
           {(v.status === "FAILED" || v.status === "NEEDS_CHECK" || v.status === "CHECKED") && r.result_note ? `: ${String(r.result_note)}` : ""}
         </div>
@@ -136,7 +143,7 @@ async function Content({ searchParams }: Props) {
           {canCheck(user.role, user.id, v) && (
             <form action={checkRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Checked, pass on" /></form>
           )}
-          {canFinalApprove(user.role, user.id, v) && (
+          {canFinalApprove(user.role, user.id, v, design(r)) && (
             <form action={approveRequestAction}><input type="hidden" name="id" value={String(r.id)} /><SubmitButton label="Approve and post" question="Approve this and post the entry now?" /></form>
           )}
           {stuck(r) && (
@@ -149,7 +156,7 @@ async function Content({ searchParams }: Props) {
               <SubmitButton label="Checked, close it" question="Close this request? Nothing will be posted." />
             </form>
           )}
-          {canReject(user.role, user.id, v) && (
+          {canReject(user.role, user.id, v, design(r)) && (
             <form action={rejectRequestAction} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <input type="hidden" name="id" value={String(r.id)} />
               <input name="reason" placeholder="Reason" maxLength={300} style={{ padding: 12, border: "1px solid #cbd5e1", borderRadius: 8, fontSize: 16 }} />
@@ -197,7 +204,7 @@ export default function ApprovalsPage(props: Props) {
     <main style={{ maxWidth: 820, margin: "0 auto", padding: 24 }}>
       <h1>Approvals</h1>
       <p style={{ color: "#475569" }}>
-        An entry above its limit is not posted. The accountant checks it, then the division manager or the owner approves it for good, and it posts by itself. The owner can approve at any step. Nobody approves their own request.
+        An entry above its limit is not posted. By default the accountant checks a cashier&apos;s request, then the division manager or the owner approves it for good, and it posts by itself; the owner can change the steps for each kind under Group rules. The owner can approve at any step. Nobody approves their own request.
       </p>
       <Suspense fallback={<p>Loading...</p>}><Content {...props} /></Suspense>
     </main>

@@ -23,7 +23,7 @@ import { upcomingInstalment } from "@/lib/tax/advance-tax";
 import { checklist, summary } from "@/lib/loan-papers";
 import { loadPaperLines } from "@/lib/loan-paper-data";
 import { businessSetting } from "@/lib/business-settings";
-import { canAccess } from "@/lib/access";
+import { canAccess, canOpenPath } from "@/lib/access";
 import { customerBalances, WALK_IN } from "@/lib/customer-balance";
 import { balanceTotals } from "@/lib/customer-balance-math";
 
@@ -95,6 +95,13 @@ async function DashboardContent({ searchParams }: Props) {
   const stock = byCode(ACCOUNT.INVENTORY) ? net(byCode(ACCOUNT.INVENTORY)!) : 0n;
   const investorMoney = byCode(ACCOUNT.INVESTOR_CAPITAL) ? -net(byCode(ACCOUNT.INVESTOR_CAPITAL)!) : 0n;
   const setupAsset = byCode(ACCOUNT.SETUP_ASSET) ? net(byCode(ACCOUNT.SETUP_ASSET)!) : 0n;
+
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (23 Dec 2026, tracker 4.10): each figure links to the list behind it, only when this login may open that
+   * list. Before: the tiles were figures only.
+   */
+  const see = (href: string, words: string) => (canOpenPath(user, href) ? <p className={styles.kpiNote}><Link href={href}>{words} →</Link></p> : null);
 
   const businessHeld = [...positions.banks, ...positions.cash];
   const totalHeld = businessHeld.reduce((s, a) => s + a.balance, 0n);
@@ -200,6 +207,7 @@ async function DashboardContent({ searchParams }: Props) {
           <p className={styles.kpiLabel}>Net sales today</p>
           <p className={styles.kpiValue}>{inrShort(netSales(day))}</p>
           <p className={styles.kpiNote}>{salesBreakdown(day, inrShort).line}</p>
+          {see(`/accounting/budgets/entries?kind=sales&from=${today}&to=${today}`, "Sales entries today")}
           {salesBreakdown(day, inrShort).returnsExceedSales && (
             <p className={styles.kpiNote}>Returns taken back today are more than today&apos;s sales. A return counts on the day the goods come back, even for an older bill. <Link href="/accounting/returns">See the returns</Link></p>
           )}
@@ -211,16 +219,19 @@ async function DashboardContent({ searchParams }: Props) {
             Gross profit {inrShort(day.gross)} less running expenses {inrShort(day.runningExpenses)}
             {day.damagedStock > 0n ? ` (gross is after ${inrShort(day.damagedStock)} damaged stock)` : ""}
           </p>
+          {see(`/accounting/reports?from=${today}&to=${today}`, "Today's profit report")}
         </article>
         <article className={`${styles.card} ${styles.kpiMoney}`}>
           <p className={styles.kpiLabel}>Cash and bank (business)</p>
           <p className={styles.kpiValue}>{inrShort(totalHeld)}</p>
           <p className={styles.kpiNote}>{businessHeld.length} accounts · details below</p>
+          {see("/accounting/account-balances", "Each bank and drawer")}
         </article>
         <article className={`${styles.card} ${styles.kpiMoney}`}>
           <p className={styles.kpiLabel}>Customers owe you</p>
           <p className={styles.kpiValue}>{inrShort(receivables)}</p>
           <p className={styles.kpiNote}>{refundsOwed > 0n ? `You owe customers (returns and credit): ${inrShort(refundsOwed)}` : "Nothing owed to customers"}</p>
+          {see("/accounting/customer-ageing", "Who owes, and for how long")}
         </article>
       </section>
 
@@ -376,6 +387,7 @@ async function DashboardContent({ searchParams }: Props) {
               <article className={`${styles.card} ${styles.kpi}`}>
                 <p className={styles.kpiLabel}>Net sales</p>
                 <p className={styles.kpiValue}>{inrShort(netSales(m))}</p>
+                {see(`/accounting/budgets/entries?kind=sales&from=${from}&to=${today}`, "Sales entries")}
               </article>
               <article className={`${styles.card} ${styles.kpiGood}`}>
                 <p className={styles.kpiLabel}>Gross profit</p>
@@ -391,6 +403,7 @@ async function DashboardContent({ searchParams }: Props) {
                 <p className={styles.kpiLabel}>Net profit</p>
                 <p className={styles.kpiValue}>{inrShort(m.net)}</p>
                 <p className={styles.kpiNote}>After set-up costs {inrShort(m.setupCosts)}</p>
+                {see(`/accounting/reports?from=${from}&to=${today}`, "Profit report")}
               </article>
             </>
           );
@@ -439,6 +452,7 @@ async function DashboardContent({ searchParams }: Props) {
         <article className={`${styles.card} ${styles.kpiMoney}`}>
           <p className={styles.kpiLabel}>Stock on hand (at cost)</p>
           <p className={styles.kpiValue}>{inrShort(stock)}</p>
+          {see("/accounting/stock-value", "Every item with its value")}
         </article>
         <article className={`${styles.card} ${styles.kpiMoney}`}>
           <p className={styles.kpiLabel}>You owe suppliers</p>
@@ -446,11 +460,13 @@ async function DashboardContent({ searchParams }: Props) {
           {supplierSetoff > 0n && (
             <p className={styles.kpiNote}>After setting off {inrShort(supplierSetoff)} owed by suppliers who also buy from you</p>
           )}
+          {see("/accounting/supplier-statement", "Each supplier, and how old")}
         </article>
         <article className={`${styles.card} ${styles.kpiMoney}`}>
           <p className={styles.kpiLabel}>Investor money in the business</p>
           <p className={styles.kpiValue}>{inrShort(investorMoney)}</p>
           <p className={styles.kpiNote}>Treated as capital</p>
+          {see("/funding", "Investors and lenders")}
         </article>
       </section>
 
