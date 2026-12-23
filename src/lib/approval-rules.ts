@@ -70,9 +70,30 @@ export function shopSpendingLimit(role: string, expenseLimit: bigint | null, cas
   return expenseLimit;
 }
 
-/** Where a new request starts. A cashier's request is checked by the accountant first. */
-export function firstStatus(requesterRole: string): RequestStatus {
-  return requesterRole === "CASHIER" ? "WAITING_CHECK" : "WAITING_FINAL";
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (23 Dec 2026, tracker 4.1 approval designer): the owner chooses, for each kind (expense, supplier payment,
+ * shop spending), how many steps an approval has and who gives the final approval. Before: fixed for every kind
+ * (a cashier's request checked by the accountant, then the division manager or the owner). Now: the same by
+ * default; "one step" sends even a cashier's request straight to the final approver; "owner only" means the division
+ * manager can no longer give the final approval (or reject) for that kind. The steps are fixed when a request is
+ * sent; who may approve is checked at the moment of approving, so tightening it applies to requests already waiting.
+ * A stored value that cannot be read gives the stricter choice (two steps, owner only), never the looser one.
+ */
+export type ApprovalDesign = { steps: 1 | 2; finalBy: "MANAGER_OR_OWNER" | "OWNER_ONLY" };
+export const DEFAULT_DESIGN: ApprovalDesign = { steps: 2, finalBy: "MANAGER_OR_OWNER" };
+export const DESIGN_KINDS: RequestKind[] = ["EXPENSE", "SUPPLIER_PAYMENT", "SHOP_SPENDING"];
+export const designKey = (kind: RequestKind, part: "steps" | "final") => `approval_${part}_${kind}`;
+
+export function parseDesign(steps: string | null | undefined, finalBy: string | null | undefined): ApprovalDesign {
+  const st = steps === undefined || steps === null || steps === "" ? 2 : steps === "1" ? 1 : 2;
+  const fb = finalBy === undefined || finalBy === null || finalBy === "" || finalBy === "MANAGER_OR_OWNER" ? "MANAGER_OR_OWNER" : "OWNER_ONLY";
+  return { steps: st, finalBy: fb };
+}
+
+/** Where a new request starts. With two steps, a cashier's request is checked by the accountant first. */
+export function firstStatus(requesterRole: string, design: ApprovalDesign = DEFAULT_DESIGN): RequestStatus {
+  return requesterRole === "CASHIER" && design.steps === 2 ? "WAITING_CHECK" : "WAITING_FINAL";
 }
 
 export type RequestView = { status: RequestStatus; requestedBy: number };
@@ -82,17 +103,24 @@ export function canCheck(role: string, userId: number, r: RequestView): boolean 
   return role === "ACCOUNTANT" && r.status === "WAITING_CHECK" && r.requestedBy !== userId;
 }
 
-/** Final approval: the division manager (after the check) or the owner (at any waiting step). Not their own request. */
-export function canFinalApprove(role: string, userId: number, r: RequestView): boolean {
+/** Final approval: the division manager (after the check, unless the kind is owner only) or the owner (at any waiting
+ * step). Not their own request. 4.1 (23 Dec 2026): takes the kind's design. */
+export function canFinalApprove(role: string, userId: number, r: RequestView, design: ApprovalDesign = DEFAULT_DESIGN): boolean {
   if (r.requestedBy === userId) return false;
   if (role === "GROUP_OWNER") return r.status === "WAITING_CHECK" || r.status === "WAITING_FINAL";
-  if (role === "DIVISION_MANAGER") return r.status === "WAITING_FINAL";
+  if (role === "DIVISION_MANAGER") return design.finalBy === "MANAGER_OR_OWNER" && r.status === "WAITING_FINAL";
   return false;
 }
 
 /** Anyone who could act may also reject. */
-export function canReject(role: string, userId: number, r: RequestView): boolean {
-  return canCheck(role, userId, r) || canFinalApprove(role, userId, r);
+export function canReject(role: string, userId: number, r: RequestView, design: ApprovalDesign = DEFAULT_DESIGN): boolean {
+  return canCheck(role, userId, r) || canFinalApprove(role, userId, r, design);
+}
+
+/** Plain words for the waiting step, by the kind's design. */
+export function waitingWords(status: RequestStatus, design: ApprovalDesign): string {
+  if (status === "WAITING_FINAL") return design.finalBy === "OWNER_ONLY" ? "Waiting for the owner" : STATUS_WORDS.WAITING_FINAL;
+  return STATUS_WORDS[status];
 }
 
 /** The person who asked can withdraw it while it still waits. */

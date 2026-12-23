@@ -10,7 +10,8 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requesterScopeSql } from "@/lib/scope";
-import { canCloseChecked, canPostAgain, STUCK_AFTER_MINUTES, type RequestStatus } from "@/lib/approval-rules";
+import { canCloseChecked, canPostAgain, STUCK_AFTER_MINUTES, type RequestKind, type RequestStatus } from "@/lib/approval-rules";
+import { loadApprovalDesign } from "@/lib/approval-design";
 import { isMissingColumn } from "@/lib/db-errors";
 import { postApprovedRequest, type PostingResult } from "@/lib/approval-requests";
 import { canFinalApprove } from "@/lib/approval-rules";
@@ -23,7 +24,7 @@ export async function move(
   id: number,
   businessId: number,
   who: Parameters<typeof requesterScopeSql>[0],
-  decide: (r: { status: RequestStatus; requestedBy: number }) => boolean,
+  decide: (r: { status: RequestStatus; requestedBy: number; kind: RequestKind }) => boolean,
   apply: string | { withAttempt: string; without: string },
   values: Array<string | number | null>,
   history?: { userId: number; action: string; details: (r: Row, attempt: number | null) => object }
@@ -35,7 +36,8 @@ export async function move(
       `SELECT * FROM acct_approval_requests r WHERE r.id = ? AND r.legal_business_id = ?${requesterScopeSql(who, "r.requested_by").sql} FOR UPDATE`,
       [id, businessId, ...requesterScopeSql(who, "r.requested_by").params]);
     const r = rows[0];
-    if (!r || !decide({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by) })) {
+    // 4.1 (23 Dec 2026): the request's kind is passed too, so who may approve can follow that kind's design.
+    if (!r || !decide({ status: String(r.status) as RequestStatus, requestedBy: Number(r.requested_by), kind: String(r.kind) as RequestKind })) {
       await conn.rollback();
       return { ok: false };
     }
@@ -193,7 +195,16 @@ export async function closeCheckedCore(actor: Who, id: number, note: string): Pr
  * postSafely. Returns the page result word; the action only refreshes quietly and shows it.
  */
 export async function approveCore(actor: Who, id: number, conn: DbLike = db): Promise<string> {
-  const res = await move(id, actor.legal_business_id, actor, (r) => canFinalApprove(actor.role, actor.id, r), {
+  // 4.1 (23 Dec 2026, Ravi Shanker Vidapalapati): who may give the final approval follows the kind's design, read
+  // now (a tightened rule applies to requests already waiting). Before: the manager or the owner for every kind.
+  let designs: Awaited<ReturnType<typeof loadApprovalDesign>>;
+  try {
+    designs = await loadApprovalDesign(db, actor.legal_business_id);
+  } catch (e) {
+    console.error("Approval design could not be read; nothing was approved:", e);
+    return "design-unread";
+  }
+  const res = await move(id, actor.legal_business_id, actor, (r) => canFinalApprove(actor.role, actor.id, r, designs[r.kind]), {
     withAttempt: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted', post_attempt = LAST_INSERT_ID(post_attempt + 1) WHERE id = ?`,
     without: `UPDATE acct_approval_requests SET status = 'POSTING', final_by = ?, final_at = UTC_TIMESTAMP(), result_note = 'Being posted' WHERE id = ?`,
   }, [actor.id], { userId: actor.id, action: "APPROVAL_APPROVED", details: (r, attempt) => ({ kind: r.kind, attempt }) });
