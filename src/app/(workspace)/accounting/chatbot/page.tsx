@@ -7,9 +7,10 @@ import { botConfigured } from "@/lib/bot/send";
 import { autoSendSettings } from "@/lib/wa-auto";
 import { saveBroadcastSettingsAction } from "@/lib/broadcast-actions";
 import {
-  saveBotSettingsAction, saveAutoSendAction, saveWelcomeAction, saveAnswerAction, toggleAnswerAction, deleteAnswerAction, markChatDoneAction,
+  saveBotSettingsAction, saveAutoSendAction, saveWelcomeAction, saveAiAnswersAction, saveAnswerAction, toggleAnswerAction, deleteAnswerAction, markChatDoneAction,
 } from "@/lib/bot-actions";
 import { card as box } from "@/lib/ui/styles";
+import { aiNotReadyWords, aiProvider, aiReady } from "@/lib/ai/llm";
 
 type Props = { searchParams: Promise<{ result?: string; edit?: string; q?: string }> };
 
@@ -23,7 +24,7 @@ async function Chatbot({ searchParams }: Props) {
   const biz = user.legal_business_id;
 
   const [settings] = await db.execute<RowDataPacket[]>(
-    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN ('bot_enabled','bot_owner_numbers','bot_welcome_on','bot_shop_details','bot_welcome_photos','wa_broadcast_template','wa_broadcast_cards_template','wa_broadcast_language','wa_broadcast_daily_max','wa_broadcast_rate_paise')`, [biz]);
+    `SELECT setting_key, setting_value FROM acct_business_settings WHERE legal_business_id = ? AND setting_key IN ('bot_enabled','bot_owner_numbers','bot_welcome_on','bot_shop_details','bot_welcome_photos','bot_ai_answers','wa_broadcast_template','wa_broadcast_cards_template','wa_broadcast_language','wa_broadcast_daily_max','wa_broadcast_rate_paise')`, [biz]);
   const s = new Map(settings.map((r) => [String(r.setting_key), String(r.setting_value)]));
   const enabled = s.get("bot_enabled") === "1";
   const auto = await autoSendSettings(biz);
@@ -48,6 +49,7 @@ async function Chatbot({ searchParams }: Props) {
       {result === "auto" && <p role="status" style={{ color: "#166534" }}>Saved.</p>}
       {result === "broadcast" && <p role="status" style={{ color: "#166534" }}>Saved.</p>}
       {result === "welcome" && <p role="status" style={{ color: "#166534" }}>Saved.</p>}
+      {result === "ai" && <p role="status" style={{ color: "#166534" }}>Saved.</p>}
       {result === "answer" && <p role="status" style={{ color: "#166534" }}>Answer saved. The bot will use it from now on.</p>}
       {result === "missing" && <p role="alert" style={{ color: "#b91c1c" }}>Fill in the name, the words customers use, and the reply.</p>}
 
@@ -109,6 +111,26 @@ async function Chatbot({ searchParams }: Props) {
             </label>
             <label>How many latest product photos (0 to 8)
               <br /><input name="photos" type="number" min={0} max={8} defaultValue={s.get("bot_welcome_photos") ?? "5"} style={{ ...input, width: 120 }} />
+            </label>
+            <div><button type="submit" className="btn-link btn-link-primary" style={btn}>Save</button></div>
+          </form>
+        ) : <p style={{ color: "#475569" }}>Only the owner can change this.</p>}
+      </section>
+
+      {/* 4.6 (23 Dec 2026, Ravi Shanker Vidapalapati): AI answers from shop facts only, off by default. */}
+      <section style={box}>
+        <h2 style={{ marginTop: 0 }}>Smarter answers (AI)</h2>
+        <p style={{ color: "#475569", marginTop: 0 }}>
+          When on, a question the saved answers and the menu cannot answer is answered by the AI, using only: your shop details above, your saved answers,
+          and shop items with their selling price and whether they are in stock. It never sees cost, profit, stock counts, other customers or the customer&apos;s number.
+          An answer with a price, time or link that is not in those facts is not sent; the chat then goes to a person, as now.
+        </p>
+        <p style={{ margin: "0 0 8px" }}>AI service: <strong>{aiProvider() === "ollama" ? "your own AI server (Ollama)" : aiProvider() === "claude" ? "Claude (Anthropic)" : "not set up correctly"}</strong>
+          {!aiReady() && <> · <span style={{ color: "#b91c1c" }}>{aiNotReadyWords()}</span></>}</p>
+        {isOwner ? (
+          <form action={saveAiAnswersAction} style={{ display: "grid", gap: 12 }}>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input type="checkbox" name="ai_answers" value="1" defaultChecked={s.get("bot_ai_answers") === "1"} style={{ width: 22, height: 22 }} /> Let the AI answer customers from shop facts
             </label>
             <div><button type="submit" className="btn-link btn-link-primary" style={btn}>Save</button></div>
           </form>
