@@ -4,6 +4,7 @@ import Link from "next/link";
 import { requireAccess } from "@/lib/auth";
 import { canAccess } from "@/lib/access";
 import { assistantReady } from "@/lib/ai/assistant";
+import { aiProvider } from "@/lib/ai/llm";
 import AssistantChat from "@/components/AssistantChat";
 import { Notice, PageHeader } from "@/components/ui";
 
@@ -29,8 +30,10 @@ async function Content() {
         <AssistantChat canPrepare={canPrepare} />
       ) : (
         <Notice tone="info">
-          The assistant is not switched on yet. Add an Anthropic API key as <code>ANTHROPIC_API_KEY</code> in the hosting
-          environment settings, then redeploy. Each question costs a small amount on that API account.
+          {/* Change (23 Dec 2026, tracker 1.84): the setting depends on the AI service chosen for this server. */}
+          {aiProvider() === "ollama"
+            ? <>The assistant is set to use your own AI server, but its address is missing. Add <code>OLLAMA_URL</code> (and <code>OLLAMA_KEY</code> if it is protected) in the hosting environment settings, then redeploy. See docs/AI_SERVER.md.</>
+            : <>The assistant is not switched on yet. Add an Anthropic API key as <code>ANTHROPIC_API_KEY</code> in the hosting environment settings, then redeploy. Each question costs a small amount on that API account.</>}
         </Notice>
       )}
     </main>

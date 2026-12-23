@@ -24,7 +24,7 @@ const REQUIRED = [
   "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
   "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment", "advance-cancel", "funding-receipt", "held-by-place", "bill-payment",
   "backup-company", "ai-draft-once", "review-d25-probes", "whatsapp-retry",
-  "backup-restore", "review-d26-probes", "my-money-start", "review-d27-probes", "purchase-list", "contacts-broadcast", "broadcast-send", "bot-replies", "order-to-shop", "my-money-tax", "form16-reading", "scheduled-payments", "review-d33",
+  "backup-restore", "review-d26-probes", "my-money-start", "review-d27-probes", "purchase-list", "contacts-broadcast", "broadcast-send", "bot-replies", "order-to-shop", "my-money-tax", "form16-reading", "scheduled-payments", "review-d33", "ai-provider",
 ];
 /** Suites that run without tsx (plain type stripping). */
 const PLAIN = new Set(["money-flow"]);

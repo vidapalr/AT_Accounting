@@ -10,8 +10,8 @@
  * the figures can never all be found, and a bare number gave no way to tell what was wrong.
  */
 import "server-only";
-import { AI_API_KEY, AI_DOCUMENT_MODEL } from "@/lib/app-config";
-import { aiRefusalReason as refusalReason, form16FromReading, type Form16Figures } from "@/lib/my-money-tax";
+import { form16FromReading, type Form16Figures } from "@/lib/my-money-tax";
+import { aiNotReadyWords, aiProvider, aiReady, aiTurn, modelFor, type AiBlock } from "./llm";
 
 // Change (23 Dec 2026, review D33-03/04): tds is Part A's total tax deducted only (Part B's tax payable is a different
 // figure and is never used for it); otherDeductions added (section 16 besides the standard deduction).
@@ -27,37 +27,48 @@ professional tax 16(iii)), 0 if none. taxableSalary: income chargeable under the
 of tax deducted in Part A only; if Part A is not among these pages, use null (never the tax payable from Part B).
 Amounts in rupees as plain numbers. Use null for anything not shown.`;
 
+/**
+ * Change (23 Dec 2026, tracker 1.84): through aiTurn (llm.ts). Claude reads the PDFs themselves; Ollama cannot read a
+ * PDF, so the text of the PDFs is taken out here (pdfToText) and sent instead, with the answer asked as JSON. A PDF
+ * with no text (a scan) is refused on Ollama with the reason, never guessed.
+ */
 export async function readForm16Pdf(pdfs: Buffer[]): Promise<{ ok: true; figures: Form16Figures } | { ok: false; problem: string }> {
-  if (!AI_API_KEY) return { ok: false, problem: "The assistant is not set up on the server; type the figures from Form 16 instead." };
-  let res: Response;
-  try {
-    res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": AI_API_KEY, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({
-        model: AI_DOCUMENT_MODEL, max_tokens: 800,
-        messages: [{ role: "user", content: [
-          ...pdfs.map((pdf) => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf.toString("base64") } })),
-          { type: "text", text: ASK },
-        ] }],
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
-  } catch {
-    return { ok: false, problem: "The assistant could not be reached. Try again, or type the figures from Form 16." };
+  if (!aiReady()) return { ok: false, problem: `${aiNotReadyWords()} Type the figures from Form 16 instead.` };
+  let content: AiBlock[];
+  if (aiProvider() === "ollama") {
+    let text = "";
+    try {
+      for (const [i, pdf] of pdfs.entries()) text += `\n--- File ${i + 1} ---\n${await pdfToText(pdf)}`;
+    } catch {
+      return { ok: false, problem: "The text of this PDF could not be read. Type the figures from Form 16 instead." };
+    }
+    if (text.replace(/\s+/g, "").length < 200) return { ok: false, problem: "This PDF has no readable text (it looks like a scan), so the AI server cannot read it. Type the figures from Form 16 instead." };
+    content = [{ type: "text", text: `${ASK}\n\nThe Form 16 text:\n${text.slice(0, 40000)}` }];
+  } else {
+    content = [
+      ...pdfs.map((pdf) => ({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf.toString("base64") } })),
+      { type: "text", text: ASK },
+    ];
   }
-  if (!res.ok) {
-    const reason = refusalReason(await res.json().catch(() => null));
-    console.error(`Form 16 reading refused: status ${res.status}, model ${AI_DOCUMENT_MODEL}: ${reason || "(no reason given)"}`);
-    return { ok: false, problem: `The assistant could not read it (status ${res.status}${reason ? `: ${reason}` : ""}). Type the figures from Form 16 instead, and send this message to your developer.` };
+  const turn = await aiTurn({ job: "paper", messages: [{ role: "user", content }], maxTokens: 800, json: true, timeoutMs: 90000 });
+  if (!turn.ok) {
+    if (turn.unreachable) return { ok: false, problem: "The assistant could not be reached. Try again, or type the figures from Form 16." };
+    console.error(`Form 16 reading refused: status ${turn.status}, ${aiProvider()} model ${modelFor("paper", [])}: ${turn.reason || "(no reason given)"}`);
+    return { ok: false, problem: `The assistant could not read it (status ${turn.status}${turn.reason ? `: ${turn.reason}` : ""}). Type the figures from Form 16 instead, and send this message to your developer.` };
   }
-  const data = (await res.json().catch(() => null)) as { content?: Array<{ type: string; text?: string }> } | null;
-  const text = (data?.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
-  const json = /\{[\s\S]*\}/.exec(text)?.[0];
+  const json = /\{[\s\S]*\}/.exec(turn.text)?.[0];
   if (!json) return { ok: false, problem: "The assistant could not find the Form 16 figures in these PDFs. Type them instead." };
   try {
     return { ok: true, figures: form16FromReading(JSON.parse(json)) };
   } catch {
     return { ok: false, problem: "The assistant's answer could not be read. Type the figures from Form 16." };
   }
+}
+
+/** The text of a PDF, every page (for a model that cannot read PDFs). */
+export async function pdfToText(pdf: Buffer): Promise<string> {
+  const { extractText, getDocumentProxy } = await import("unpdf");
+  const doc = await getDocumentProxy(new Uint8Array(pdf));
+  const { text } = await extractText(doc, { mergePages: true });
+  return Array.isArray(text) ? text.join("\n") : text;
 }

@@ -1,7 +1,7 @@
 import "server-only";
 
 /**
- * The assistant: sends the question (and a photo, if given) to the Anthropic Messages API with the lookup
+ * The assistant: sends the question (and a photo, if given) to the AI service (Claude or Ollama, llm.ts) with the lookup
  * tools in tools.ts and, for people allowed to prepare work, the tools in work-tools.ts. It runs the tools the
  * model asks for (for the signed-in company only) and returns the answer. It can never change the books:
  * the only thing it can write is a draft on "Assistant drafts to approve", which a person approves.
@@ -9,16 +9,19 @@ import "server-only";
 import type { Feature } from "@/lib/access";
 import type { Pool } from "mysql2/promise";
 
-import { AI_API_KEY, AI_MODEL } from "@/lib/app-config";
+import { aiNotReadyWords, aiProvider, aiReady, aiTurn, type AiBlock, type AiMessage, type AiTool } from "./llm";
 import { runTool, TOOL_DEFS } from "./tools";
 import { runWorkTool, WORK_TOOL_DEFS, WORK_TOOL_NAMES, type WorkContext } from "./work-tools";
 
 export type ChatTurn = { role: "user" | "assistant"; text: string };
 
-type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
-type ApiMessage = { role: "user" | "assistant"; content: string | Array<Record<string, unknown>> };
-
-export const assistantReady = () => AI_API_KEY !== "";
+/**
+ * Change (23 Dec 2026, tracker 1.84), Ravi Shanker Vidapalapati: Before: the Anthropic API was called here directly.
+ * Now: through aiTurn (llm.ts), so the server's AI_PROVIDER decides between Claude and Ollama; the tools allowed, the
+ * drafts-only rule and the steps are unchanged. On Ollama the whole answer must finish within 100 seconds (the
+ * hosting stops a request at 120).
+ */
+export const assistantReady = aiReady;
 
 const MAX_ROUNDS = 10;
 
@@ -115,7 +118,7 @@ export function toolAllowed(name: string, canSee: ((f: Feature) => boolean) | un
 }
 
 export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
-  if (!assistantReady()) return "The assistant is not switched on yet (no API key on the server).";
+  if (!assistantReady()) return aiNotReadyWords();
   const canPrepare = Boolean(input.work);
   const workCtx: WorkContext | null = input.work ? { ...input.work, businessId: input.businessId, today: input.today, shop: input.shop } : null;
   const staff = Boolean(input.staffName);
@@ -125,7 +128,7 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
     : (canPrepare ? [...TOOL_DEFS, ...WORK_TOOL_DEFS] : TOOL_DEFS).filter((t) => toolAllowed(t.name, input.canSee)); // review D25-F03
   const allowed = new Set<string>(tools.map((t) => t.name));
   const question = input.question || (input.image ? "Read this photo. If it is a supplier bill or a receipt, prepare the matching draft." : "");
-  const messages: ApiMessage[] = [
+  const messages: AiMessage[] = [
     ...input.history.slice(-8).map((t) => ({ role: t.role, content: t.text })),
     {
       role: "user",
@@ -134,32 +137,26 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
         : question,
     },
   ];
+  const system = systemPrompt(input.shop, input.today, canPrepare) + (staff
+    ? `\nYou are replying on WhatsApp to ${input.staffName}, a staff member. Never share sales, profit, money, dues or customer figures with staff. Only prepare drafts (stock received, a supplier bill, money spent from the drawer, attendance, an advance request, or a NOTE for the owner). Reply in one or two short lines.`
+    : "");
+  const local = aiProvider() === "ollama";
+  const deadline = Date.now() + (local ? 100000 : 10 * 60000);
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": AI_API_KEY, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({
-        model: AI_MODEL, max_tokens: 2000, tools, messages,
-        system: systemPrompt(input.shop, input.today, canPrepare) + (staff
-          ? `\nYou are replying on WhatsApp to ${input.staffName}, a staff member. Never share sales, profit, money, dues or customer figures with staff. Only prepare drafts (stock received, a supplier bill, money spent from the drawer, attendance, an advance request, or a NOTE for the owner). Reply in one or two short lines.`
-          : ""),
-      }),
-      signal: AbortSignal.timeout(60000),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      console.error("Assistant API error", res.status, detail.slice(0, 300));
-      if (input.throwOnFailure) throw new Error(`The assistant could not be reached (status ${res.status}).`);
-      return res.status === 401 ? "The AI key on the server is not accepted. Please check ANTHROPIC_API_KEY." : "The assistant could not answer just now. Please try again in a minute.";
+    const left = deadline - Date.now();
+    if (left < 5000) break;
+    const turn = await aiTurn({ job: staff ? "staff" : "ask", system, messages, tools: tools as AiTool[], maxTokens: 2000, timeoutMs: Math.min(local ? 90000 : 60000, left) });
+    if (!turn.ok) {
+      console.error("Assistant API error", turn.status, turn.reason);
+      if (input.throwOnFailure) throw new Error(`The assistant could not be reached (${turn.unreachable ? "no answer" : `status ${turn.status}`}${turn.reason ? `: ${turn.reason}` : ""}).`);
+      if (!local && turn.status === 401) return "The AI key on the server is not accepted. Please check ANTHROPIC_API_KEY.";
+      if (local && turn.unreachable) return "The AI server did not answer in time. Please try again in a minute, or ask something shorter.";
+      return `The assistant could not answer just now${turn.reason ? ` (${turn.reason})` : ""}. Please try again in a minute.`;
     }
-    const data = (await res.json()) as { content: Block[]; stop_reason: string };
-    if (data.stop_reason !== "tool_use") {
-      return data.content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim() || "I could not find an answer.";
-    }
-    messages.push({ role: "assistant", content: data.content as unknown as Array<Record<string, unknown>> });
-    const results: Array<Record<string, unknown>> = [];
-    for (const b of data.content) {
-      if (b.type !== "tool_use") continue;
+    if (turn.calls.length === 0) return turn.text || "I could not find an answer.";
+    messages.push({ role: "assistant", content: turn.assistant });
+    const results: AiBlock[] = [];
+    for (const b of turn.calls) {
       if (allowed.has(b.name)) input.onTool?.(b.name);
       let out: unknown;
       try {
@@ -178,6 +175,6 @@ export async function askAssistant(db: Pool, input: AskInput): Promise<string> {
     }
     messages.push({ role: "user", content: results });
   }
-  if (input.throwOnFailure) throw new Error("The assistant needed too many steps for this message.");
-  return "That question needed too many lookups. Please ask something narrower.";
+  if (input.throwOnFailure) throw new Error(local && Date.now() >= deadline - 5000 ? "The AI server took too long for this message." : "The assistant needed too many steps for this message.");
+  return local && Date.now() >= deadline - 5000 ? "That took the AI server too long. Please ask something narrower." : "That question needed too many lookups. Please ask something narrower.";
 }
