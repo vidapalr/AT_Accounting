@@ -1045,7 +1045,7 @@ Author: Ravi Shanker Vidapalapati.
 - New letters (letter-pack-pdf with an e-signature): besides the full signature where the letter is signed (cover letter, pay annexure), every page carries the signature picture and "For <company>: <name>, signed electronically (check code)" above the footer; the bottom margin grows to make room.
 - Signed copies of accepted letters made before e-signatures: every page gets the signature picture with three lines (signed for the company, check code, accepted by the employee) below the letter's own footer.
 
-## Priority 4 items: forecasts, festivals, budgets and ageing, approval designer, chatbot AI (23 Dec 2026; migration 154; release 2026-12-24-a)
+## Priority 4 items: forecasts, festivals, budgets and ageing, approval designer, chatbot AI (23 Dec 2026; migration 154; release 2026-12-24-a, merged as 2026-12-23-e, fc8183c)
 
 - **4.11 clean-up:** sections 3, 6 and 8 labelled as October history and checked against the code; the Master Tracker is
   the one list of what is pending. No merge markers remain.
