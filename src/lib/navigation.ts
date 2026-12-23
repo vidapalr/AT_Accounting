@@ -221,6 +221,8 @@ export const NAVIGATION: NavSection[] = [
       { label: "Bank project report", href: "/accounting/bank-report", hint: "Project report (DPR) and CMA for a bank loan: past from the books, future as projections" },
       { label: "Monthly bank pack", href: "/accounting/bank-pack", hint: "Each month for the overdraft: sales, purchases, stock at cost, profit, balance sheet, drawing power; saved versions to print, email or WhatsApp" },
       { label: "Budget against actual", href: "/accounting/budgets", hint: "Monthly targets and spending limits per branch" },
+      // 4.7 (23 Dec 2026, Ravi Shanker Vidapalapati): new page.
+      { label: "Forecasts", href: "/accounting/forecasts", hint: "Sales next 30 days, how long the money lasts, items running out" },
     ],
   },
   {
