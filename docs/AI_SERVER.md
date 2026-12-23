@@ -67,6 +67,11 @@ In Hostinger → your Node.js app → Environment variables, add:
 
 Redeploy. Open **Accounting → Ask about your business** and ask "What were sales today?".
 
+The app checks these settings before sending anything (review D34): `AI_PROVIDER` must be exactly `ollama` or `claude`
+(a misspelling turns the assistant off and says why; it never falls back to Claude); `OLLAMA_URL` must start with
+`https://` and `OLLAMA_KEY` must be set, unless the AI server is on the same machine as the app (`http://127.0.0.1`).
+If the assistant page says it is off, it names the setting to fix.
+
 ## 5. Back to Claude (for example when selling to other companies)
 
 Remove `AI_PROVIDER` (or set it to `claude`) and keep `ANTHROPIC_API_KEY`. Redeploy. Each company's server can choose
@@ -77,5 +82,8 @@ its own.
 - An answer on your server must finish within 100 seconds (the hosting stops any request at 120). Ask narrow
   questions; a long one may say "took too long".
 - A scanned Form 16 (a picture, no text) cannot be read on your server: type the figures.
+- Before staff use it, run the acceptance check (tracker 1.85): the same set of real messages through your server and
+  through Claude, compared side by side.
+- An answer that is cut off, empty or garbled counts as a failure: the staff message stays open to be tried again.
 - Free small models make more mistakes than Claude. The app's checks stay the same: every draft waits for your
   approval, and Form 16 figures must add up before they are saved.
