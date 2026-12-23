@@ -178,6 +178,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 149 | 149_bot_reply_states.sql | Unknown |  |  | Run by the owner (22 Dec 16:49: "all the migration files ran in live db"); check output not sent | Needed by release 2026-12-22-c (tracker 1.81: customer chatbot reply states). Safe to run twice. Without it the chatbot works as before |
 | 150 | 150_personal_form16.sql | Pending |  |  | Not yet run on live | Needed by release 2026-12-22-e (tracker 1.76: Form 16 in My money > Business and tax). Needs 146 first. Safe to run twice. Without it, the Business and tax tab shows the profit share and tax without salary and says this file is needed; the rest of My money works |
 | 151 | 151_scheduled_payments.sql | Pending |  |  | Not yet run on live | Needed by release 2026-12-22-f (tracker 1.71: scheduled payments, Due to pay). Safe to run twice. Without it, Due to pay says this file is needed; every payment screen works as before |
+| 152 | 152_form16_other_deductions.sql | Unknown |  |  |  |  |
 
 ## Evidence (live checks)
 
