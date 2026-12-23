@@ -4,6 +4,7 @@
  * recent pace, and items that will run out within 30 days. Each sales forecast shows a plain baseline next to it and
  * how both did on the last 4 weeks, so the owner can judge whether to trust it. Reports permission.
  */
+import { Suspense } from "react";
 import Link from "next/link";
 
 import { requireAccess } from "@/lib/auth";
@@ -15,7 +16,7 @@ import { cell, muted } from "@/lib/ui/styles";
 const right: React.CSSProperties = { ...cell, textAlign: "right" };
 const pct = (n: number | null) => (n === null ? "—" : `${n}% off`);
 
-export default async function ForecastsPage() {
+async function ForecastsContent() {
   const user = await requireAccess("reports");
   const today = todayInIndia();
   const f = await loadForecasts(user, today);
@@ -92,4 +93,8 @@ export default async function ForecastsPage() {
       </Section>
     </main>
   );
+}
+
+export default function ForecastsPage() {
+  return <Suspense fallback={<main style={{ padding: 24 }}>Loading...</main>}><ForecastsContent /></Suspense>;
 }

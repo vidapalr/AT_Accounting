@@ -1044,3 +1044,30 @@ Author: Ravi Shanker Vidapalapati.
 
 - New letters (letter-pack-pdf with an e-signature): besides the full signature where the letter is signed (cover letter, pay annexure), every page carries the signature picture and "For <company>: <name>, signed electronically (check code)" above the footer; the bottom margin grows to make room.
 - Signed copies of accepted letters made before e-signatures: every page gets the signature picture with three lines (signed for the company, check code, accepted by the employee) below the letter's own footer.
+
+## Priority 4 items: forecasts, festivals, budgets and ageing, approval designer, chatbot AI (23 Dec 2026; migration 154; release 2026-12-24-a)
+
+- **4.11 clean-up:** sections 3, 6 and 8 labelled as October history and checked against the code; the Master Tracker is
+  the one list of what is pending. No merge markers remain.
+- **4.7 Forecasts** (Reports > Forecasts, `forecast.ts` pure, `forecast-data.ts`): sales for the next 30 days by
+  weekday pattern (8 weeks), next to a plain baseline (28-day average) and how both did on the last 4 weeks; how long
+  cash and bank last at the last 90 days' pace (opening balances and investor banks left out; under 14 days of books
+  says not enough); items running out within 30 days at the last 30 days' net sales, in the person's own places.
+- **4.5 Festival reorder** (Stock > Running low, `festival-reorder.ts` pure, `festival-data.ts`, table acct_festivals):
+  the owner keeps each year's festival dates; for a festival within 45 days, each item that sold in last year's same
+  festival (same name 300–400 days back, else the same dates a year back, said on screen) gets a suggested order:
+  today's pace until the festival + today's pace × last year's lift during it − stock, with the reason on the row.
+- **4.10** Budgets: a division's and the group's own budget (table acct_place_budgets); every division listed with an
+  "Own (not at a branch)" row and a "Group office" row; the entries behind a figure now total every entry and follow
+  the profit report's place rule (`budget-entries.ts`; before, the total was of the first 500 and a branch-only line was
+  missing from its division). Supplier statement list: ageing columns and totals (`loadSupplierAgeing`, same rule as
+  each statement). Dashboard: each figure links to the list behind it when the login may open it.
+- **4.1 Approval designer** (Set-up > Group rules > Who approves; `approval-design.ts`, settings
+  approval_steps_<KIND> and approval_final_<KIND>): per kind, two steps or one, and the division manager or owner, or the
+  owner only. Steps are fixed when sent; who may approve is read at approval (tightening applies to waiting requests);
+  an unreadable value is the stricter choice; history keeps before and after.
+- **4.6 Chatbot AI answers** (Chatbot > Smarter answers, off by default; `bot/ai-answer-rules.ts`): a question the
+  saved answers and menu cannot answer goes to the AI with shop facts only; the answer is sent only when every number
+  and link in it is in those facts; otherwise a person replies as before.
+- Not done (waiting on outside steps): 4.8 GST (registration), 4.9 payment gateway (merchant account), 1.75 mobile app
+  and 1.85 AI acceptance on the VPS (owner, 23 Dec).
