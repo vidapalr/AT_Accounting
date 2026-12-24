@@ -3,6 +3,7 @@ import { todayInIndia, daysAgoInIndia } from "@/lib/format";
 import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
+import { notPrivate } from "@/lib/private-history-rule";
 import { requireAccess } from "@/lib/auth";
 import { isDate as isRealDate } from "@/lib/reports/money";
 
@@ -64,7 +65,7 @@ async function ChangesContent({ searchParams }: Props) {
   const who = Number.isInteger(Number(query.who)) && Number(query.who) > 0 ? Number(query.who) : 0;
 
   const [actions] = await db.execute<Row[]>(
-    `SELECT DISTINCT action FROM acct_audit_events WHERE legal_business_id = ? ORDER BY action`,
+    `SELECT DISTINCT action FROM acct_audit_events WHERE legal_business_id = ? AND ${notPrivate()} ORDER BY action`,
     [businessId]
   );
   const [people] = await db.execute<Row[]>(
@@ -73,7 +74,9 @@ async function ChangesContent({ searchParams }: Props) {
     [businessId]
   );
 
-  const where = ["e.legal_business_id = ?", "DATE(CONVERT_TZ(e.occurred_at, '+00:00', '+05:30')) BETWEEN ? AND ?"];
+  // Review D35-01 (24 Dec 2026, Ravi Shanker Vidapalapati): one owner's private My money lines (Form 16 figures) are
+  // never listed here. Before: anyone allowed this page saw them.
+  const where = ["e.legal_business_id = ?", "DATE(CONVERT_TZ(e.occurred_at, '+00:00', '+05:30')) BETWEEN ? AND ?", notPrivate("e")];
   const params: (string | number)[] = [businessId, from, to];
   if (what) { where.push("e.action = ?"); params.push(what); }
   if (who) { where.push("e.actor_user_id = ?"); params.push(who); }
