@@ -2,6 +2,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { autoSettleForDoc } from "@/lib/party-setoff";
+import { after } from "next/server";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
@@ -400,6 +402,10 @@ export async function postGoodsReceiptAction(
   }
 
   if (outcome === "posted") {
+    // 24 Dec 2026 (automatic set-offs, Ravi Shanker Vidapalapati): a supplier who also buys from us has this bill set
+    // off against what they owe us, after the page is answered (the 15-minute run catches any miss).
+    const pid = Number(purchaseId);
+    after(() => autoSettleForDoc(db, businessId, "PURCHASE", pid));
     revalidatePath(LIST_PAGE);
     revalidatePath(detailUrl);
   }

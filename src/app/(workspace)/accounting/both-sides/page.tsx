@@ -11,10 +11,12 @@ import {
   addCustomerAsSupplierAction,
   addSupplierAsCustomerAction,
   linkPartiesAction,
+  setAutoSetoffAction,
   unlinkPartiesAction,
 } from "@/lib/party-actions";
 import SubmitButton from "@/components/SubmitButton";
 import ConfirmButton from "@/components/ConfirmButton";
+import { autoSetoffOn, hasSetoffLifecycle } from "@/lib/party-setoff";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
 type Props = { searchParams: Promise<{ saved?: string; error?: string }> };
@@ -28,6 +30,8 @@ const SAVED: Record<string, string> = {
   "added-customer": "Added as a customer and linked.",
   "added-supplier": "Added as a supplier and linked.",
   unlinked: "Link removed. Nothing else changed.",
+  "auto-on": "Automatic set-off is on. Open bills of linked people are set off now and from now on.",
+  "auto-off": "Automatic set-off is off. Set-offs are made only with the Set off button.",
 };
 
 async function BothSidesContent({ searchParams }: Props) {
@@ -36,6 +40,9 @@ async function BothSidesContent({ searchParams }: Props) {
   const query = await searchParams;
 
   const people = await loadLinkedPeople(db, businessId);
+  // 24 Dec 2026 (automatic set-offs, Ravi Shanker Vidapalapati): the company switch, shown to everyone, changed by the owner.
+  const lifecycle = await hasSetoffLifecycle(db);
+  const autoOn = lifecycle && (await autoSetoffOn(db, businessId));
   const [suppliers] = await db.execute<Row[]>(
     `SELECT id, supplier_name, mobile, whatsapp_number FROM acct_suppliers
       WHERE legal_business_id = ? AND linked_customer_id IS NULL ORDER BY supplier_name`,
@@ -66,6 +73,28 @@ async function BothSidesContent({ searchParams }: Props) {
       </p>
       {saved && <p style={{ color: "#166534", fontSize: 17 }}>{saved}</p>}
       {query.error && <p style={{ color: "#b91c1c", fontSize: 17 }}>{query.error.slice(0, 300)}</p>}
+
+      <section style={box}>
+        <h2>Automatic set-off</h2>
+        {!lifecycle ? (
+          <p style={{ color: "#64748b" }}>Automatic set-off needs the database file 155. Until it is run, use the Set off button for each person.</p>
+        ) : (
+          <>
+            <p style={{ color: "#475569" }}>
+              {autoOn
+                ? "On: for each linked person, the app cancels what they owe us against what we owe them by itself (oldest bills first, dated the day it runs), within 15 minutes of a new bill. Their bills then show Paid on both sides. Each one can be undone."
+                : "Off: set-offs are made only with the Set off button on each person's page."}
+            </p>
+            {user.role === "GROUP_OWNER" && (
+              <form action={setAutoSetoffAction}>
+                <input type="hidden" name="auto" value={autoOn ? "0" : "1"} />
+                <ConfirmButton label={autoOn ? "Turn automatic set-off off" : "Turn automatic set-off on"}
+                  question={autoOn ? "Turn automatic set-off off? Set-offs already made stay." : "Turn automatic set-off on? Open bills of every linked person are set off now."} />
+              </form>
+            )}
+          </>
+        )}
+      </section>
 
       <section style={box}>
         <h2>People who are both</h2>

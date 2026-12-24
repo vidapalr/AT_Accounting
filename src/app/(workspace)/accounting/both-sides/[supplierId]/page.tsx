@@ -8,7 +8,8 @@ import { requireAccess } from "@/lib/auth";
 import { todayInIndia } from "@/lib/reports/money";
 import { loadCustomerBills, loadSupplierBills } from "@/lib/party-link";
 import { maxSetoff, netSentence, totalDue } from "@/lib/setoff-math";
-import { setOffAction } from "@/lib/party-actions";
+import { cancelSetoffAction, setOffAction } from "@/lib/party-actions";
+import { autoSetoffOn, hasSetoffLifecycle } from "@/lib/party-setoff";
 import SubmitButton from "@/components/SubmitButton";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
@@ -50,9 +51,18 @@ async function Content({ params, searchParams }: Props) {
   const weOweThem = totalDue(purchases);
   const most = maxSetoff(theyOweUs, weOweThem);
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (24 Dec 2026, automatic set-offs): every set-off of this person is listed (before: the last 20, so older
+   * ones were silently missing), marked Automatic or By hand, with cancelled ones shown as undone and why, and an
+   * Undo for the rest (needs file 155).
+   */
+  const lifecycle = await hasSetoffLifecycle(db);
+  const autoOn = lifecycle && (await autoSetoffOn(db, businessId));
   const [past] = await db.execute<Row[]>(
-    `SELECT setoff_no, DATE_FORMAT(setoff_date, '%Y-%m-%d') AS d, amount, note
-       FROM acct_party_setoffs WHERE legal_business_id = ? AND supplier_id = ? ORDER BY id DESC LIMIT 20`,
+    `SELECT id, setoff_no, DATE_FORMAT(setoff_date, '%Y-%m-%d') AS d, amount, note, status
+            ${lifecycle ? ", is_auto, cancel_reason" : ", 0 AS is_auto, NULL AS cancel_reason"}
+       FROM acct_party_setoffs WHERE legal_business_id = ? AND supplier_id = ? ORDER BY id DESC`,
     [businessId, supplierId]
   );
 
@@ -84,7 +94,12 @@ async function Content({ params, searchParams }: Props) {
       <p><Link href="/accounting/both-sides">← Both sides</Link></p>
       <h1>{String(person.supplier_name)}</h1>
       <p style={{ fontSize: 18 }}>{netSentence(theyOweUs, weOweThem, rupees)}</p>
-      {query.saved && <p style={{ color: "#166534", fontSize: 17 }}>Set-off {query.saved.slice(0, 40)} recorded. It joins the books when pending entries are posted.</p>}
+      {query.saved && <p style={{ color: "#166534", fontSize: 17 }}>
+        {query.saved.endsWith(" undone")
+          ? `Set-off ${query.saved.slice(0, 40)}: the bills on both sides are unpaid again and its entry in the books is reversed.${autoOn ? " Automatic set-off is on, so the app may set them off again on its next run." : ""}`
+          : `Set-off ${query.saved.slice(0, 40)} recorded. It joins the books when pending entries are posted.`}
+      </p>}
+      {autoOn && most > 0n && <p style={{ color: "#1d4ed8" }}>Automatic set-off is on: the app sets these bills off by itself within 15 minutes, or you can do it now below.</p>}
       {query.error && <p style={{ color: "#b91c1c", fontSize: 17 }}>{query.error.slice(0, 300)}</p>}
 
       {most <= 0n ? (
@@ -104,7 +119,7 @@ async function Content({ params, searchParams }: Props) {
               <label>Amount (₹)<input name="amount" inputMode="decimal" defaultValue={plain(most)} required style={field} /></label>
               <label>Date<input type="date" name="setoff_date" defaultValue={todayInIndia()} required style={field} /></label>
               <label>Note (optional)<input name="note" maxLength={250} style={field} /></label>
-              <SubmitButton label="Set off" question={`Cancel this amount on both sides for ${person.supplier_name}? It cannot be undone; mistakes are fixed with a correcting entry.`} />
+              <SubmitButton label="Set off" question={`Cancel this amount on both sides for ${person.supplier_name}?${lifecycle ? " It can be undone later from the list of set-offs." : ""}`} />
             </div>
           </section>
         </form>
@@ -112,12 +127,27 @@ async function Content({ params, searchParams }: Props) {
 
       {past.length > 0 && (
         <section style={box}>
-          <h2>Earlier set-offs</h2>
-          {past.map((o) => (
-            <p key={String(o.setoff_no)} style={{ margin: "6px 0" }}>
-              {String(o.setoff_no)} · {pretty(String(o.d))} · <strong>{rupees(BigInt(Math.round(Number(o.amount) * 100)))}</strong>{o.note ? ` · ${o.note}` : ""}
-            </p>
-          ))}
+          <h2>Set-offs</h2>
+          {past.map((o) => {
+            const undone = String(o.status) === "CANCELLED";
+            return (
+              <div key={String(o.setoff_no)} style={{ margin: "8px 0", paddingBottom: 8, borderBottom: "1px solid #e2e8f0" }}>
+                <span style={undone ? { color: "#64748b", textDecoration: "line-through" } : undefined}>
+                  {String(o.setoff_no)} · {pretty(String(o.d))} · <strong>{rupees(BigInt(Math.round(Number(o.amount) * 100)))}</strong>
+                </span>
+                {" · "}{Number(o.is_auto) === 1 ? "Automatic" : "By hand"}{o.note && Number(o.is_auto) !== 1 ? ` · ${o.note}` : ""}
+                {undone && <span style={{ color: "#64748b" }}> · Undone: {String(o.cancel_reason ?? "")}</span>}
+                {!undone && lifecycle && (
+                  <form action={cancelSetoffAction} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end", marginTop: 6 }}>
+                    <input type="hidden" name="supplier_id" value={String(supplierId)} />
+                    <input type="hidden" name="setoff_id" value={String(o.id)} />
+                    <label style={{ flex: "1 1 220px" }}>Why undo it<input name="reason" required maxLength={250} style={field} placeholder="e.g. wrong bill" /></label>
+                    <SubmitButton label="Undo" question={`Undo set-off ${o.setoff_no}? The bills on both sides become unpaid again and the entry in the books is reversed.`} />
+                  </form>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
     </main>
