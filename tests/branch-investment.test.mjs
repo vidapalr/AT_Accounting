@@ -57,3 +57,32 @@ test("nothing in: shares '—', never divided by zero; shares always add up to 1
   const b = branchInvestment(node({ investorsIn: R(1) }), held({ paidFor: R(3) }), NO_STOCK);
   assert.equal((b.investorShareBp ?? 0) + (b.groupShareBp ?? 0), 10000);
 });
+
+// Added 24 Dec 2026 (owner 18:39; his choice "Investment moves with the stock", at cost). Ravi Shanker Vidapalapati.
+test("owner's case: Branch 1's investor paid for 100 sarees (₹1,00,000); 40 sold; 60 (₹60,000) moved to Branch 2: the investment moves with them", async () => {
+  const { fundingByBranch } = await import("../src/lib/branch-investment.ts");
+  const R = (r) => BigInt(r) * 100n;
+  const got = fundingByBranch([
+    { kind: "IN", date: "2026-12-01", seq: 0, branch: 1, funding: { cost: R(100000), group: 0n, investor: R(100000), owner: 0n, owed: 0n } },
+    { kind: "MOVE", date: "2026-12-10", seq: 5, from: 1, to: 2, cost: R(60000) },
+  ]);
+  assert.deepEqual(got.get(1), { cost: R(40000), group: 0n, investor: R(40000), owner: 0n, owed: 0n });
+  assert.deepEqual(got.get(2), { cost: R(60000), group: 0n, investor: R(60000), owner: 0n, owed: 0n });
+});
+
+test("moves keep each payer's share, chain on (1 → 2 → 3), and never take more than the sender holds", async () => {
+  const { fundingByBranch } = await import("../src/lib/branch-investment.ts");
+  const got = fundingByBranch([
+    // Same day: the move out (seq 1) is handled after the stock coming in, whatever order they are listed in.
+    { kind: "MOVE", date: "2026-12-05", seq: 1, from: 1, to: 2, cost: 5000n },
+    { kind: "IN", date: "2026-12-05", seq: 0, branch: 1, funding: { cost: 10000n, group: 6000n, investor: 3000n, owner: 0n, owed: 1000n } },
+    { kind: "MOVE", date: "2026-12-06", seq: 2, from: 2, to: 3, cost: 2500n },
+    { kind: "BACK", date: "2026-12-07", seq: 3, branch: 3, cost: 500n },
+    { kind: "MOVE", date: "2026-12-08", seq: 4, from: 1, to: 2, cost: 999999n }, // more than Branch 1 holds: only what it holds moves
+  ]);
+  assert.deepEqual(got.get(1), { cost: 0n, group: 0n, investor: 0n, owner: 0n, owed: 0n });
+  assert.deepEqual(got.get(2), { cost: 7500n, group: 4500n, investor: 2250n, owner: 0n, owed: 750n });
+  assert.deepEqual(got.get(3), { cost: 2000n, group: 1200n, investor: 600n, owner: 0n, owed: 200n });
+  const total = [...got.values()].reduce((s, f) => s + f.cost, 0n);
+  assert.equal(total, 9500n, "nothing made or lost by moving: 10,000 in, 500 sent back to the warehouse");
+});

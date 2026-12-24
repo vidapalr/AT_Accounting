@@ -141,10 +141,12 @@ function BranchBlock({ name, b }: { name: string; b: BranchInvestment }) {
           {head("1. The investor")}
           {line("Put in for this branch", money(b.investorIn), "into the group's bank, or paid straight from their own account")}
           {line("Paid back", money(b.investorBack))}
-          {head("2. Stock sent from the warehouse, and who paid for it")}
-          {line("Stock received (at cost)", money(b.stock.cost), "traced to its supplier bills, oldest pieces first")}
+          {/* 24 Dec 2026 (owner: "Investment moves with the stock"): stock moved in from another branch is counted here
+              with its share of who paid for it, and stock moved out takes its share away. */}
+          {head("2. Stock it got from the warehouse or another branch, and who paid for it")}
+          {line("Stock received (at cost)", money(b.stock.cost), "traced to its supplier bills, oldest pieces first; stock moved to or from another branch moves its part")}
           {line("Paid by the group", money(b.stock.group))}
-          {line("Paid by the investor", money(b.stock.investor))}
+          {line("Paid by an investor", money(b.stock.investor), "can be another branch's investor when the stock came from that branch; shown only, not added to this branch's investor share")}
           {line("Paid by you", money(b.stock.owner))}
           {line("Still owed to the supplier", money(b.stock.owed))}
           {head("3. This branch's money in the group's own bank and cash")}

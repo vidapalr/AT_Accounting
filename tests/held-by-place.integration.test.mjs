@@ -121,6 +121,27 @@ test("1.74 part 2: stock a branch got from the warehouse, traced to its bill and
   assert.equal((await loadStockFunding(pool, C + 1, "2026-12-19")).size, 0, "another company sees nothing");
 });
 
+// Added 24 Dec 2026 (owner 18:39, "Investment moves with the stock"): read from the real stock movements. Failed on
+// 37d439a (a move between branches was not counted: Branch 2 kept ₹12,000 and the other shop showed nothing).
+test("stock moved from one branch to another takes its part of the investment with it, at cost", { skip: !enabled }, async () => {
+  const { loadStockFunding } = await import("../src/lib/stock-funding-data.ts");
+  const S2 = C + 1, S3 = C + 2, BR3 = BR2 + 1; // S3 is the "Other shop" location of branch BR3
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_stock_transfers (id, legal_business_id, division_id, transfer_no, from_location_id, to_location_id, transfer_date, status, created_by)
+                    VALUES (?, ?, 1, 'TRF-B2-B3', ?, ?, '2026-12-15', 'RECEIVED', 1)`, [C + 9, C, S2, S3]);
+  const mv = (loc, type, qty, cost) => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
+     VALUES (?, 1, ?, 1, '2026-12-15', ?, 'STOCK_TRANSFER', ?, ?, ?, 1, ?, 1)`, [C, loc, type, C + 9, 900 + qty, qty, cost]);
+  await mv(S2, "TRANSFER_OUT", -4, "4000.00"); // Branch 2 sends 4 sarees (₹4,000 at cost) to the other shop
+  await mv(S3, "TRANSFER_IN", 4, "4000.00");
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const all = await loadStockFunding(pool, C, "2026-12-19");
+  // Branch 2 had ₹12,000 (group 7,714.28, investor 2,571.42, owed 1,714.30); a third of it moves.
+  assert.deepEqual(all.get(BR2), { cost: 800000n, group: 514286n, investor: 171428n, owner: 0n, owed: 114286n });
+  assert.deepEqual(all.get(BR3), { cost: 400000n, group: 257142n, investor: 85714n, owner: 0n, owed: 57144n });
+  // Before the move date nothing has moved.
+  assert.equal((await loadStockFunding(pool, C, "2026-12-14")).get(BR3), undefined);
+});
+
 // Added 21 Dec 2026 (review D25-F04): read from the real stock movements, a later receipt of the same bill is its own
 // lot at its own time. Failed on 568c55b (it was added into the first receipt, so the earlier dispatch took it).
 test("D25-F04 regression: bill C +1, 2 sent, +1 later on the same bill: the later piece stays, the extra one is flagged", { skip: !enabled }, async () => {

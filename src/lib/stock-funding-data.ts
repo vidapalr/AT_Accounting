@@ -9,7 +9,7 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { parsePaise } from "@/lib/returns-math";
 import { billTrails, type TrailIn, type TrailOut } from "@/lib/stock-trail";
-import { addFunding, NO_STOCK, splitByPayer, type StockFunding } from "@/lib/branch-investment";
+import { fundingByBranch, splitByPayer, type FundingEvent, type StockFunding } from "@/lib/branch-investment";
 
 type Queryable = Pool | PoolConnection;
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -26,7 +26,7 @@ const milli = (v: unknown) => {
  * one lot per item; any other piece in is its own lot. An out sent elsewhere carries the receiving place's id in
  * `to` and its name in `toName`.
  */
-export async function placeMoves(db: Queryable, businessId: number, locationId: number, to: string): Promise<{ ins: TrailIn[]; outs: (TrailOut & { toId: number | null })[] }> {
+export async function placeMoves(db: Queryable, businessId: number, locationId: number, to: string): Promise<{ ins: TrailIn[]; outs: (TrailOut & { toId: number | null; costPaise: bigint })[] }> {
   const [mv] = await db.query<Row[]>(
     `SELECT m.id, m.movement_type, m.source_type, DATE_FORMAT(m.movement_date, '%Y-%m-%d') AS d, m.variant_id,
             CAST(m.quantity_change AS CHAR) AS q, CAST(ABS(m.total_cost) AS CHAR) AS cost,
@@ -39,7 +39,8 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
       ORDER BY m.movement_date, m.id`,
     [businessId, locationId, to]);
   const lots = new Map<string, TrailIn>();
-  const outs: (TrailOut & { toId: number | null })[] = [];
+  // 24 Dec 2026: each out also carries the cost it left with (used for moves between branches).
+  const outs: (TrailOut & { toId: number | null; costPaise: bigint })[] = [];
   for (const m of mv) {
     const q = milli(m.q);
     const cost = parsePaise(String(m.cost ?? "0"));
@@ -54,14 +55,14 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
       lots.set(`m${String(m.id)}`, { billRef: String(m.purchase_no), date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: q, costPaise: cost });
     } else if (type === "PURCHASE_RECEIPT" && m.purchase_no && q < 0n) {
       outs.push({ date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: -q, kind: "CORRECTED", to: null, toId: null,
-        ref: String(m.purchase_no), billRef: String(m.purchase_no) });
+        ref: String(m.purchase_no), billRef: String(m.purchase_no), costPaise: cost });
     } else if (q > 0n) {
       lots.set(`m${String(m.id)}`, { billRef: `other-${String(m.id)}`, date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: q, costPaise: cost });
     } else if (q < 0n) {
       const kind = type === "TRANSFER_OUT" ? "SENT" : type === "SALE" ? "SOLD" : type === "PURCHASE_RETURN" ? "RETURNED" : "ADJUSTED";
       outs.push({ date: String(m.d), seq: Number(m.id), variantId: Number(m.variant_id), qtyMilli: -q, kind,
         to: kind === "SENT" ? String(m.to_name ?? "another place") : null, toId: kind === "SENT" && m.to_location_id !== null ? Number(m.to_location_id) : null,
-        ref: String(m.transfer_no ?? m.source_type ?? "") });
+        ref: String(m.transfer_no ?? m.source_type ?? ""), costPaise: cost });
     }
   }
   return { ins: [...lots.values()], outs };
@@ -71,7 +72,13 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
  * Who paid for the stock each branch got from the warehouses, up to a date: the warehouse's pieces sent to a branch
  * are traced to their supplier bills (oldest first, item by item) and split by who had paid those bills by that date
  * (group, investor, you; the rest still owed to the supplier). Stock a branch sent back to a warehouse comes off in
- * the same proportions. Stock moved between two branches is not counted here.
+ * the same proportions. Stock moved from one branch to another takes its part of the sender's figures with it
+ * (owner 24 Dec 2026: "Investment moves with the stock", at cost).
+ *
+ * Change (24 Dec 2026, Ravi Shanker Vidapalapati): every move is now an event handled in date order by
+ * fundingByBranch (branch-investment.ts). Before: moves between branches were not counted at all, and stock sent back
+ * to a warehouse was taken off at the average cost of everything that came in for that item. Now: both use the cost
+ * the stock actually left with.
  */
 export async function loadStockFunding(db: Queryable, businessId: number, to: string): Promise<Map<number, StockFunding>> {
   const [locs] = await db.query<Row[]>(`SELECT id, branch_id FROM acct_inventory_locations WHERE legal_business_id = ?`, [businessId]);
@@ -90,8 +97,7 @@ export async function loadStockFunding(db: Queryable, businessId: number, to: st
     const total = parsePaise(String(b.total)) - parsePaise(String(b.returned));
     return [String(b.purchase_no), { total: total > 0n ? total : 0n, group: parsePaise(String(b.by_group)), investor: parsePaise(String(b.by_investor)), owner: parsePaise(String(b.by_owner)) }];
   }));
-  const got = new Map<number, StockFunding>();
-  const sentBack = new Map<number, bigint>();
+  const events: FundingEvent[] = [];
   for (const [locId, branch] of branchOf) {
     const { ins, outs } = await placeMoves(db, businessId, locId, to);
     if (branch === null) {
@@ -104,27 +110,19 @@ export async function loadStockFunding(db: Queryable, businessId: number, to: st
           if (s.kind !== "SENT" || s.to === null) continue;
           const toBranch = branchOf.get(Number(s.to)) ?? null;
           if (toBranch === null) continue;
-          got.set(toBranch, addFunding(got.get(toBranch) ?? NO_STOCK, splitByPayer(s.costPaise, bill)));
+          events.push({ kind: "IN", date: s.date, seq: 0, branch: toBranch, funding: splitByPayer(s.costPaise, bill) });
         }
       }
     } else {
-      // A branch shop: what it sent back to a warehouse.
+      // A branch shop: what it sent back to a warehouse, or on to another branch.
       for (const o of outs) {
-        if (o.kind !== "SENT" || o.toId === null || branchOf.get(o.toId) !== null) continue;
-        const lot = ins.filter((i) => i.variantId === o.variantId);
-        const q = lot.reduce((s, i) => s + i.qtyMilli, 0n);
-        const c = lot.reduce((s, i) => s + i.costPaise, 0n);
-        sentBack.set(branch, (sentBack.get(branch) ?? 0n) + (q > 0n ? (c * o.qtyMilli) / q : 0n));
+        if (o.kind !== "SENT" || o.toId === null || !branchOf.has(o.toId)) continue;
+        const toBranch = branchOf.get(o.toId) ?? null;
+        if (toBranch === null) events.push({ kind: "BACK", date: o.date, seq: o.seq, branch, cost: o.costPaise });
+        else if (toBranch !== branch) events.push({ kind: "MOVE", date: o.date, seq: o.seq, from: branch, to: toBranch, cost: o.costPaise });
       }
     }
   }
-  for (const [branch, back] of sentBack) {
-    const f = got.get(branch);
-    if (!f || f.cost <= 0n || back <= 0n) continue;
-    const keep = back >= f.cost ? 0n : f.cost - back;
-    const scale = (v: bigint) => (v * keep) / f.cost;
-    const group = scale(f.group), investor = scale(f.investor), owner = scale(f.owner);
-    got.set(branch, { cost: keep, group, investor, owner, owed: keep - group - investor - owner });
-  }
+  const got = fundingByBranch(events);
   return got;
 }
