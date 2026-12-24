@@ -13,6 +13,7 @@
  * Every read stops on a failure (never taken as zero), except a table not created yet, which is said on screen.
  */
 import "server-only";
+import { privateHistory } from "@/lib/private-history";
 import type { Pool, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 
 import { isMissingTable } from "@/lib/db-errors";
@@ -238,10 +239,13 @@ export async function saveForm16(db: Pool, o: {
   return { ok: true, id: id as number };
 }
 
+/*
+ * Change (24 Dec 2026, review D35-01, Ravi Shanker Vidapalapati): Form 16 history goes to the owner's private history.
+ * Before: written to the company's shared history with salary and tax figures, so another owner's backup and
+ * Audit > Changes showed them. Now: private-history.ts (only this owner's backup; no shared screen).
+ */
 async function form16History(conn: import("mysql2/promise").PoolConnection, businessId: number, ownerId: number, action: string, id: number, details: Record<string, unknown>) {
-  await conn.execute(
-    `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, ?, 'PERSONAL_FORM16', ?, ?)`,
-    [businessId, ownerId, action, id, JSON.stringify(details)]);
+  await privateHistory(conn, { businessId, ownerId, action, subjectType: "PERSONAL_FORM16", subjectId: id, details });
 }
 
 /** Takes a Form 16 off the year (kept, status REMOVED, with a history line). Only this owner's own. */

@@ -108,7 +108,7 @@ after(async () => {
   // Posted journals cannot be deleted (the database refuses), so the books and the company stay; a fresh random
   // company id is used each run.
   for (const t of ["acct_personal_form16", "acct_tax_challans", "acct_tax_statement_lines", "acct_personal_entries", "acct_purchase_payments", "acct_expense_payments",
-    "acct_cash_closings", "acct_cash_accounts", "acct_owner_money", "acct_owner_accounts", "acct_audit_events"])
+    "acct_cash_closings", "acct_cash_accounts", "acct_owner_money", "acct_owner_accounts", "acct_audit_events", "acct_personal_history"])
     await c.query(`DELETE FROM ${t} WHERE legal_business_id IN (?, ?)`, [B, CO]);
   await c.query("DELETE FROM acct_app_users WHERE id IN (?, ?)", [OWNER, OTHER]);
   await c.query("SET FOREIGN_KEY_CHECKS = 1");
@@ -165,6 +165,32 @@ test("1.76: a Form 16 is saved with its PDF; a second press adds nothing; anothe
   assert.equal(theirs.ok, false);
   assert.equal(await data.removeForm16(pool, B, OTHER, list[0].id), false);
   assert.equal((await data.loadForm16s(pool, B, OWNER, YEAR))[0].tds, R(40000), "unchanged");
+});
+
+// Added 24 Dec 2026 (review D35-01, P0), Ravi Shanker Vidapalapati. Failed on 81f72c4: the Form 16 history (with the
+// employer, salary and tax figures) was in the shared history, so another owner's SQL backup and Audit > Changes had it.
+test("D35-01: Form 16 history is private: never in the shared history, never in another owner's backup; in the owner's own", { skip: !enabled }, async () => {
+  const [shared] = await pool.query("SELECT action, details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_type LIKE 'PERSONAL\\_%'", [B]);
+  assert.deepEqual(shared, [], "no private line in the shared history");
+  const [mine] = await pool.query("SELECT owner_user_id, action, details_json FROM acct_personal_history WHERE legal_business_id = ? AND subject_type = 'PERSONAL_FORM16' ORDER BY id", [B]);
+  assert.ok(mine.length >= 1, "the owner's own history has it");
+  assert.ok(mine.every((r) => Number(r.owner_user_id) === OWNER));
+  assert.match(String(mine[0].details_json), /Acme Software/);
+  const { dumpSql } = await import("../src/lib/backup-dump.ts");
+  const take = async (person) => { let out = ""; for await (const part of dumpSql(pool, async () => {}, B, person)) out += part; return out; };
+  const theirs = await take(OTHER);
+  // (The business's own tax statement, Form 26AS of its PAN, is a company record and stays in a company copy; the
+  // Form 16 details are the owner's: full employer name, file, history.)
+  assert.doesNotMatch(theirs, /Acme Software Pvt Ltd|PERSONAL_FORM16|form16\.pdf/, "another owner's backup has none of it");
+  const own = await take(OWNER);
+  assert.match(own, /Acme Software/, "the owner's own backup keeps their history");
+  // Audit > Changes reads the shared history with the same rule.
+  const { notPrivate } = await import("../src/lib/private-history-rule.ts");
+  await pool.query(`INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json)
+                    VALUES (?, ?, 'FORM16_SAVED', 'PERSONAL_FORM16', 1, '{"employer":"Old line"}')`, [B, OWNER]);
+  const [listed] = await pool.query(`SELECT COUNT(*) AS n FROM acct_audit_events e WHERE e.legal_business_id = ? AND ${notPrivate("e")} AND e.details_json LIKE '%Old line%'`, [B]);
+  assert.equal(Number(listed[0].n), 0, "an old private line in the shared history is never listed");
+  assert.doesNotMatch(await take(OTHER), /Old line/, "nor copied into a backup");
 });
 
 test("1.76: a file that is not a PDF is refused and nothing is saved", { skip: !enabled }, async () => {

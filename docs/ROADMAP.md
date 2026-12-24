@@ -1082,3 +1082,10 @@ on unless "0"), and undoing a set-off (entry reversed and kept, payments voided 
 It runs in the 15-minute timed posting call (before posting), after a confirmed invoice, after a received supplier
 bill, after linking and when the switch is turned on. Cancelling an invoice undoes its set-offs in the same
 transaction. Test suite `auto-setoff`.
+
+## Review D35-01: private history (24 Dec 2026; migration 156; release 2026-12-24-d)
+
+One owner's My money history (Form 16 save, change, remove) lives in acct_personal_history (owner_user_id), so the
+SQL backup treats it as private like every My money table. The shared history (acct_audit_events) never shows or
+copies a line whose subject starts with PERSONAL_ (private-history-rule.ts, used by the backup and Audit > Changes).
+New private history writes go through private-history.ts.

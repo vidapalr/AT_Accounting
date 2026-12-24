@@ -1,5 +1,6 @@
 import "server-only";
 import { escape, escapeId } from "mysql2";
+import { notPrivate } from "./private-history-rule.ts";
 import type { Pool, FieldPacket } from "mysql2/promise";
 import type { RowDataPacket } from "mysql2";
 
@@ -129,6 +130,10 @@ export async function* dumpSql(
     const person = Number.isSafeInteger(personId) && (personId as number) > 0 ? (personId as number) : null;
     const plan = tables.map((t) => {
       const where = companyFilter(t, withCompany.has(t));
+      // Review D35-01 (24 Dec 2026): the shared history never carries one owner's private lines into a company copy.
+      // Before: Form 16 lines (salary and tax figures) of every owner were copied. Now: left out (they live in the
+      // owner's private history, file 156, which is filtered by owner below like every private table).
+      if (where !== null && t === "acct_audit_events") return { table: t, where: `(${where}) AND ${notPrivate()}`, values: [company] as number[] };
       if (where === null || !personal.has(t)) return { table: t, where, values: [company] as number[] };
       // Private rows: only the person taking the backup (and rows with no owner); with no person, no private rows.
       return person === null
