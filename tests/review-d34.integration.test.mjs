@@ -74,7 +74,7 @@ after(async () => {
   if (!enabled) return;
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   for (const t of ["acct_personal_form16", "acct_scheduled_payments", "acct_operation_keys", "acct_purchase_payments", "acct_purchase_lines", "acct_purchase_headers",
-    "acct_suppliers", "acct_bank_accounts", "acct_divisions", "acct_audit_events", "acct_bot_messages", "acct_bot_conversations", "acct_whatsapp_inbox", "acct_business_settings",
+    "acct_suppliers", "acct_bank_accounts", "acct_divisions", "acct_audit_events", "acct_personal_history", "acct_bot_messages", "acct_bot_conversations", "acct_whatsapp_inbox", "acct_business_settings",
     "acct_personal_settings", "acct_document_sequences"])
     await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]);
   await pool.query("DELETE FROM acct_legal_businesses WHERE id = ?", [B]);
@@ -126,7 +126,8 @@ test("D34/D33-02: a corrected certificate cannot be added beside the original; C
   assert.equal((await save(corrected, first.id)).ok, true);
   const rows = await data.loadForm16s(pool, B, OWNER, 2026);
   assert.equal(rows.find((r) => r.id === first.id).taxableSalary, R(745000));
-  const [hist] = await pool.query("SELECT action, details_json FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'PERSONAL_FORM16' AND subject_id = ? ORDER BY id", [B, first.id]);
+  // 24 Dec 2026 (review D35-01): Form 16 history is in the owner's private history, not the shared one.
+  const [hist] = await pool.query("SELECT action, details_json FROM acct_personal_history WHERE legal_business_id = ? AND subject_type = 'PERSONAL_FORM16' AND subject_id = ? ORDER BY id", [B, first.id]);
   assert.deepEqual(hist.map((h) => h.action), ["FORM16_SAVED", "FORM16_CHANGED"]);
   const change = typeof hist[1].details_json === "string" ? JSON.parse(hist[1].details_json) : hist[1].details_json;
   assert.equal(change.before.taxable, "725000.00", "the original figures are kept");
