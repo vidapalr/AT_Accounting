@@ -68,7 +68,7 @@ const PAY_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   cancelled: { ok: true, text: "Bill cancelled. Its entries in the books are reversed and the pieces are back in stock." },
   "cancel-why": { ok: false, text: "Write why the bill is being cancelled (a few words)." },
   "cancel-has-returns": { ok: false, text: "Goods were returned on this bill, so it cannot be cancelled. Return the remaining pieces with Returns instead." },
-  "cancel-has-setoff": { ok: false, text: "This bill was set off against a supplier bill. Undo the set-off first, then cancel." },
+  "cancel-has-setoff": { ok: false, text: "This bill was set off against a supplier bill, and the set-off could not be undone here (the database file 155 may be needed). Undo it on the Both sides page first, then cancel." },
   "cancel-period-closed": { ok: false, text: "This bill or a payment on it is in a closed month, so it cannot be cancelled. Open that month first." },
   "cancel-no-customer": { ok: false, text: "This bill has no customer, so the money cannot be kept as credit. Choose 'Given back' instead." },
   "credit-none": { ok: false, text: "This customer has no credit to use." },

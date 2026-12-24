@@ -11,8 +11,7 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { nextCode } from "@/lib/codes";
 import { normalizePhone } from "@/lib/customer-phone";
-import { loadCustomerBills, loadSupplierBills } from "@/lib/party-link";
-import { maxSetoff, spreadOldestFirst, totalDue } from "@/lib/setoff-math";
+import { autoSettleAfterSave, autoSettleAll, cancelSetoffInTx, hasSetoffLifecycle, recordSetoffInTx, SetoffStop } from "@/lib/party-setoff";
 
 const PAGE = "/accounting/both-sides";
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -26,7 +25,6 @@ function paise(value: string): bigint {
   const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(value.trim());
   return m ? BigInt(m[1]) * 100n + BigInt((m[2] ?? "").padEnd(2, "0") || "0") : -1n;
 }
-const rupees = (p: bigint) => `${p / 100n}.${String(p % 100n).padStart(2, "0")}`;
 
 async function audit(conn: PoolConnection, businessId: number, userId: number, action: string, subjectId: number, details: object) {
   await conn.execute(
@@ -37,13 +35,17 @@ async function audit(conn: PoolConnection, businessId: number, userId: number, a
 }
 
 /** Run `work` in a transaction. A `Stop` becomes a friendly ?error= on the page; anything else is a general failure. */
-async function inTransaction(back: string, work: (conn: PoolConnection) => Promise<string>): Promise<never> {
+// Change (24 Dec 2026, automatic set-offs, Ravi Shanker Vidapalapati): `after` runs once the work is committed (for
+// example the automatic set-off after two parties are linked). Before: nothing ran after the commit.
+async function inTransaction(back: string, work: (conn: PoolConnection) => Promise<string>, after?: () => Promise<void>): Promise<never> {
   const conn = await db.getConnection();
   let target = `${back}?error=failed`;
+  let committed = false;
   try {
     await conn.beginTransaction();
     target = await work(conn);
     await conn.commit();
+    committed = true;
   } catch (error) {
     await conn.rollback().catch(() => {});
     if (isRedirect(error)) throw error;
@@ -52,6 +54,7 @@ async function inTransaction(back: string, work: (conn: PoolConnection) => Promi
   } finally {
     conn.release();
   }
+  if (committed && after) await after();
   revalidatePath(PAGE);
   revalidatePath("/accounting/customer-ageing");
   revalidatePath("/accounting/supplier-statement");
@@ -85,7 +88,7 @@ export async function linkPartiesAction(form: FormData): Promise<void> {
     await conn.execute(`UPDATE acct_customers SET linked_supplier_id = ? WHERE legal_business_id = ? AND id = ?`, [supplierId, user.legal_business_id, customerId]);
     await audit(conn, user.legal_business_id, user.id, "PARTY_LINKED", supplierId, { supplierId, customerId });
     return `${PAGE}?saved=linked`;
-  });
+  }, () => autoSettleAfterSave(db, user.legal_business_id, { supplierId }));
 }
 
 /** The supplier also buys from us: add them as a customer (same name and mobile) and link. */
@@ -186,61 +189,58 @@ export async function setOffAction(form: FormData): Promise<void> {
   if (paidDateProblem(date, todayInIndia(), "The set-off")) redirect(`${back}?error=${encodeURIComponent(paidDateProblem(date, todayInIndia(), "The set-off")!)}`);
   if (saleIds.size === 0 || purchaseIds.size === 0) redirect(`${back}?error=Tick+at+least+one+bill+on+each+side`);
 
+  // Change (24 Dec 2026): written by the shared routine (party-setoff.ts), the same one the automatic set-off uses.
+  // Before: the steps were here. Now: one place, with the company row locked first, as posting and reversing do.
   await inTransaction(back, async (conn) => {
-    const [rows] = await conn.execute<Row[]>(
-      `SELECT s.id, s.supplier_name, s.linked_customer_id, c.linked_supplier_id
-         FROM acct_suppliers s LEFT JOIN acct_customers c ON c.legal_business_id = s.legal_business_id AND c.id = s.linked_customer_id
-        WHERE s.legal_business_id = ? AND s.id = ? FOR UPDATE`,
-      [businessId, supplierId]
-    );
-    const link = rows[0];
-    if (!link || !link.linked_customer_id || Number(link.linked_supplier_id) !== supplierId) throw new Stop("This supplier is not linked to a customer");
-    const customerId = Number(link.linked_customer_id);
-
-    // Lock and recount at this moment, so two people cannot spend the same bill twice.
-    const sales = (await loadCustomerBills(conn, businessId, customerId, true)).filter((b) => saleIds.has(b.id));
-    const purchases = (await loadSupplierBills(conn, businessId, supplierId, true)).filter((b) => purchaseIds.has(b.id));
-    const most = maxSetoff(totalDue(sales), totalDue(purchases));
-    if (amount > most) throw new Stop(`The ticked bills allow at most ₹${rupees(most)} to be set off`);
-    const saleShares = spreadOldestFirst(sales, amount);
-    const purchaseShares = spreadOldestFirst(purchases, amount);
-    if (!saleShares || !purchaseShares) throw new Stop("The ticked bills cannot take that amount");
-
-    const earliest = [...sales, ...purchases].reduce((m, b) => (b.date > m ? b.date : m), "0000-00-00");
-    if (date < earliest) throw new Stop("The date cannot be before the latest ticked bill");
-
-    const setoffNo = await nextCode(conn, { table: "acct_party_setoffs", column: "setoff_no", prefix: "SO-", width: 4, where: "legal_business_id = ?", params: [businessId] });
-    const [ins] = await conn.execute<ResultSetHeader>(
-      `INSERT INTO acct_party_setoffs (legal_business_id, setoff_no, supplier_id, customer_id, setoff_date, amount, note, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [businessId, setoffNo, supplierId, customerId, date, rupees(amount), note || null, user.id]
-    );
-    const setoffId = ins.insertId;
-
-    let n = 0;
-    for (const share of saleShares) {
-      const bill = sales.find((b) => b.id === share.id)!;
-      const [pay] = await conn.execute<ResultSetHeader>(
-        `INSERT INTO acct_sales_payments (legal_business_id, division_id, sale_id, payment_date, payment_method, payment_account_type,
-                                          bank_account_id, cash_account_id, payment_account, amount, remarks, status, created_by)
-         VALUES (?, ?, ?, ?, 'SET_OFF', 'OTHERS', NULL, NULL, NULL, ?, ?, 'RECORDED', ?)`,
-        [businessId, bill.divisionId, bill.id, date, rupees(share.amount), `Set off ${setoffNo} against what we owe them`, user.id]
-      );
-      await conn.execute(`INSERT INTO acct_party_setoff_lines (setoff_id, side, doc_id, payment_id, amount) VALUES (?, 'SALE', ?, ?, ?)`, [setoffId, bill.id, pay.insertId, rupees(share.amount)]);
+    try {
+      const r = await recordSetoffInTx(conn, { businessId, userId: user.id, supplierId, saleIds, purchaseIds, amount, date, note, auto: false });
+      return `${back}?saved=${encodeURIComponent(r!.setoffNo)}`;
+    } catch (e) {
+      if (e instanceof SetoffStop) throw new Stop(e.message);
+      throw e;
     }
-    for (const share of purchaseShares) {
-      const bill = purchases.find((b) => b.id === share.id)!;
-      n += 1;
-      const [pay] = await conn.execute<ResultSetHeader>(
-        `INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method,
-                                             payment_source, funding_treatment, remarks, cutover_treatment, status, created_by, verified_by, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'SET_OFF', 'BUSINESS_BANK', 'NONE', ?, 'POST_CUTOVER', 'VERIFIED', ?, ?, NOW())`,
-        [businessId, bill.divisionId, bill.id, `${setoffNo}-${n}`, date, rupees(share.amount), `Set off ${setoffNo} against what they owe us`, user.id, user.id]
-      );
-      await conn.execute(`INSERT INTO acct_party_setoff_lines (setoff_id, side, doc_id, payment_id, amount) VALUES (?, 'PURCHASE', ?, ?, ?)`, [setoffId, bill.id, pay.insertId, rupees(share.amount)]);
-    }
-
-    await audit(conn, businessId, user.id, "PARTY_SETOFF_RECORDED", setoffId, { setoffNo, supplierId, customerId, amount: rupees(amount), note });
-    return `${back}?saved=${encodeURIComponent(setoffNo)}`;
   });
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (24 Dec 2026): undo a set-off (by hand or automatic). Its entry in the books is reversed and kept, its
+ * payments on both sides are voided, and the reason is kept. If automatic set-off is on, the app may set the bills
+ * off again on its next run; the page says so.
+ */
+export async function cancelSetoffAction(form: FormData): Promise<void> {
+  const user = await requireAccess("both_sides");
+  const businessId = user.legal_business_id;
+  const supplierId = Number(form.get("supplier_id"));
+  const setoffId = Number(form.get("setoff_id"));
+  const reason = String(form.get("reason") ?? "").trim().slice(0, 250);
+  const back = `${PAGE}/${supplierId}`;
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) redirect(PAGE);
+  if (!Number.isSafeInteger(setoffId) || setoffId <= 0) redirect(`${back}?error=That+set-off+was+not+found`);
+  if (!reason) redirect(`${back}?error=${encodeURIComponent("Say why the set-off is being undone")}`);
+  if (!(await hasSetoffLifecycle(db))) redirect(`${back}?error=${encodeURIComponent("Undoing a set-off needs the database file 155. Run it, then try again.")}`);
+  await inTransaction(back, async (conn) => {
+    try {
+      const r = await cancelSetoffInTx(conn, { businessId, userId: user.id, setoffId, reason });
+      return `${back}?saved=${encodeURIComponent(`${r.setoffNo} undone`)}`;
+    } catch (e) {
+      if (e instanceof SetoffStop) throw new Stop(e.message);
+      throw e;
+    }
+  });
+}
+
+/** Owner only (24 Dec 2026): automatic set-off on or off for the company. */
+export async function setAutoSetoffAction(form: FormData): Promise<void> {
+  const user = await requireAccess("both_sides");
+  if (user.role !== "GROUP_OWNER") redirect(`${PAGE}?error=${encodeURIComponent("Only the owner can change this")}`);
+  const on = form.get("auto") === "1" ? "1" : "0";
+  await inTransaction(PAGE, async (conn) => {
+    await conn.execute(
+      `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by) VALUES (?, 'setoff_auto', ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
+      [user.legal_business_id, on, user.id]);
+    await audit(conn, user.legal_business_id, user.id, "PARTY_SETOFF_AUTO_SWITCH", 0, { on: on === "1" });
+    return `${PAGE}?saved=${on === "1" ? "auto-on" : "auto-off"}`;
+  }, on === "1" ? async () => { await autoSettleAll(db, user.legal_business_id).catch((e) => console.error("Automatic set-off run failed:", e)); } : undefined);
 }

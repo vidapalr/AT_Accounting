@@ -14,6 +14,7 @@ import { loadPriceOverrides } from "@/lib/selling-price-data";
 import { lockReturnCredit } from "@/lib/return-credit";
 import { canUseBranch, scopeSql } from "@/lib/scope";
 import { revalidatePath } from "next/cache";
+import { autoSettleForDoc } from "@/lib/party-setoff";
 import { redirect } from "next/navigation";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type { PoolConnection } from "mysql2/promise";
@@ -1004,6 +1005,13 @@ export async function createSaleAction(
       const userId = user.id;
       const saleId = createdId;
       after(() => sendBillOnWhatsApp(businessId, userId, saleId, { onlyAuto: true }).catch((e) => console.error("Automatic bill sending failed", e)));
+    }
+    // 24 Dec 2026 (automatic set-offs, Ravi Shanker Vidapalapati): a confirmed bill of someone who also sells to us
+    // is set off against what we owe them, after the page is answered (the 15-minute run catches any miss).
+    if (mode === "POSTED") {
+      const businessId = user.legal_business_id;
+      const saleId = createdId;
+      after(() => autoSettleForDoc(db, businessId, "SALE", saleId));
     }
     revalidatePath(PAGE);
     revalidatePath("/accounting/stock");

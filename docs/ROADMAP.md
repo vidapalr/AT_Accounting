@@ -1071,3 +1071,14 @@ Author: Ravi Shanker Vidapalapati.
   and link in it is in those facts; otherwise a person replies as before.
 - Not done (waiting on outside steps): 4.8 GST (registration), 4.9 payment gateway (merchant account), 1.75 mobile app
   and 1.85 AI acceptance on the VPS (owner, 23 Dec).
+
+## Automatic set-off: customer who is also a supplier (24 Dec 2026; migration 155; release 2026-12-24-a)
+
+Owner's report: invoice AB_AT_AT_SA_40 of a person who is both customer and supplier stayed unpaid; his choice was fully
+automatic. `party-setoff.ts` now holds the one way a set-off is written (by hand or automatic; company row then supplier
+row locked, bills recounted under the lock), the automatic run (every linked person, the smaller side, oldest bills
+first, dated the day it runs, leaving out supplier payments waiting for their check; company setting `setoff_auto`,
+on unless "0"), and undoing a set-off (entry reversed and kept, payments voided on both sides, who / when / why kept).
+It runs in the 15-minute timed posting call (before posting), after a confirmed invoice, after a received supplier
+bill, after linking and when the switch is turned on. Cancelling an invoice undoes its set-offs in the same
+transaction. Test suite `auto-setoff`.

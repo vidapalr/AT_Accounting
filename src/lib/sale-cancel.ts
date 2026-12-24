@@ -5,6 +5,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { moveExcessToCustomerCredit, MONEY_METHODS } from "@/lib/sale-payments";
 import { todayInIndia } from "@/lib/reports/money";
+import { cancelSetoffInTx, hasSetoffLifecycle, SetoffStop, setoffsOf } from "@/lib/party-setoff";
 
 /**
  * Cancels a whole bill inside the caller's transaction (business row already locked). Nothing is deleted:
@@ -32,10 +33,36 @@ export async function cancelSaleInTx(conn: PoolConnection, o: { businessId: numb
     const [ret] = await conn.execute<RowDataPacket[]>(
       `SELECT id FROM acct_sales_returns WHERE legal_business_id = ? AND sale_id = ? AND status = 'POSTED' LIMIT 1`, [businessId, saleId]);
     if (ret.length) throw new Error("cancel-has-returns");
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (24 Dec 2026, automatic set-offs): a bill set off against a supplier bill is cancelled by first undoing
+     * each set-off on it (in this same transaction: its entry reversed, its payments on both sides voided, the reason
+     * kept), so the supplier bills it paid become unpaid again. Before: such a bill could not be cancelled at all
+     * ("undo the set-off first"), and there was no way to undo one. Without file 155 the old refusal stays.
+     */
+    const [soPays] = await conn.execute<RowDataPacket[]>(
+      `SELECT id FROM acct_sales_payments WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED' AND payment_method = 'SET_OFF' FOR UPDATE`,
+      [businessId, saleId]);
+    if (soPays.length) {
+      if (!(await hasSetoffLifecycle(conn))) throw new Error("cancel-has-setoff");
+      const ids = await setoffsOf(conn, businessId, "SALE", saleId);
+      for (const id of ids) {
+        try {
+          await cancelSetoffInTx(conn, { businessId, userId: user.id, setoffId: id, reason: `Invoice ${invoiceNo} cancelled: ${why}`.slice(0, 250) });
+        } catch (e) {
+          if (e instanceof SetoffStop) throw new Error(/closed month/.test(e.message) ? "cancel-period-closed" : "failed");
+          throw e;
+        }
+      }
+      // Every set-off payment on the bill must now be undone; one left means a set-off was not found.
+      const [still] = await conn.execute<RowDataPacket[]>(
+        `SELECT COUNT(*) AS n FROM acct_sales_payments WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED' AND payment_method = 'SET_OFF'`,
+        [businessId, saleId]);
+      if (Number(still[0]?.n) > 0) throw new Error("cancel-has-setoff");
+    }
     const [pays] = await conn.execute<RowDataPacket[]>(
       `SELECT id, payment_method, ROUND(amount * 100) AS paise FROM acct_sales_payments
         WHERE legal_business_id = ? AND sale_id = ? AND status = 'RECORDED' FOR UPDATE`, [businessId, saleId]);
-    if (pays.some((p) => String(p.payment_method) === "SET_OFF")) throw new Error("cancel-has-setoff");
 
     // 1. The bill's entry in the books is reversed (kept, marked reversed).
     const undone = await autoReverseForEdit(conn, { businessId, userId: user.id, sourceType: "SALES_INVOICE", sourceId: saleId, reason: `Cancelled: invoice ${invoiceNo}. ${why}` });
