@@ -14,7 +14,8 @@ export type BalanceParts = {
   creditHeld: bigint;
   /** Returns not yet paid back or used on a bill. */
   returnOwed: bigint;
-  /** Unpaid supplier bills, when the same person also sells to us (0 if not linked or not allowed to see). */
+  /** What we owe them as a supplier, when the same person also sells to us (0 if not linked or not allowed to see).
+   *  25 Dec 2026 (review D38): their real supplier balance; below zero when they owe us (a return credit, say). */
   supplierOwed: bigint;
 };
 
@@ -42,6 +43,7 @@ export function balanceBreakdown(p: BalanceParts, fmt: (p: bigint) => string): s
   if (p.returnOwed > 0n) parts.push(`less returns not yet given back ${fmt(p.returnOwed)}`);
   if (p.creditHeld > 0n) parts.push(`less credit we hold ${fmt(p.creditHeld)}`);
   if (p.supplierOwed > 0n) parts.push(`less what we owe them as a supplier ${fmt(p.supplierOwed)}`);
+  if (p.supplierOwed < 0n) parts.push(`plus what they owe us as a supplier ${fmt(-p.supplierOwed)}`);
   return parts.length > 1 ? `Worked out from: ${parts.join(", ")}.` : "";
 }
 
