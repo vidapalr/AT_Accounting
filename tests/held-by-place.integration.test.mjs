@@ -114,10 +114,12 @@ test("1.74 part 2: stock a branch got from the warehouse, traced to its bill and
   await mv(W, "TRANSFER_IN", 1, 2, "2000.00", C + 1, "2026-12-14");
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   const f = (await loadStockFunding(pool, C, "2026-12-19")).get(BR2);
-  // Got ₹12,000 of A (¾ group, ¼ investor) + ₹2,000 of B (owed) = ₹14,000; ₹2,000 sent back takes 1/7 off each part.
+  // Got ₹12,000 of A (¾ group, ¼ investor) + ₹2,000 of B (owed) = ₹14,000. The 2 sent back were bill A sarees, so they
+  // take off exactly ₹1,500 group and ₹500 investor (25 Dec 2026, review D36-04: traced by lot; before, an average took
+  // 1/7 off every part, including bill B's "owed", which never went back).
   assert.equal(f.cost, 1200000n);
   assert.equal(f.group + f.investor + f.owner + f.owed, f.cost, "the parts add up");
-  assert.deepEqual({ group: f.group, investor: f.investor, owed: f.owed }, { group: 771428n, investor: 257142n, owed: 171430n });
+  assert.deepEqual({ group: f.group, investor: f.investor, owed: f.owed }, { group: 750000n, investor: 250000n, owed: 200000n });
   assert.equal((await loadStockFunding(pool, C + 1, "2026-12-19")).size, 0, "another company sees nothing");
 });
 
@@ -135,9 +137,10 @@ test("stock moved from one branch to another takes its part of the investment wi
   await mv(S3, "TRANSFER_IN", 4, "4000.00");
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
   const all = await loadStockFunding(pool, C, "2026-12-19");
-  // Branch 2 had ₹12,000 (group 7,714.28, investor 2,571.42, owed 1,714.30); a third of it moves.
-  assert.deepEqual(all.get(BR2), { cost: 800000n, group: 514286n, investor: 171428n, owner: 0n, owed: 114286n });
-  assert.deepEqual(all.get(BR3), { cost: 400000n, group: 257142n, investor: 85714n, owner: 0n, owed: 57144n });
+  // The 4 moved are bill A sarees (¾ group, ¼ investor): ₹3,000 group and ₹1,000 investor go with them (traced by lot,
+  // review D36-04). Branch 2 keeps ₹8,000: group 4,500, investor 1,500, and bill B's ₹2,000 still owed.
+  assert.deepEqual(all.get(BR2), { cost: 800000n, group: 450000n, investor: 150000n, owner: 0n, owed: 200000n });
+  assert.deepEqual(all.get(BR3), { cost: 400000n, group: 300000n, investor: 100000n, owner: 0n, owed: 0n });
   // Before the move date nothing has moved.
   assert.equal((await loadStockFunding(pool, C, "2026-12-14")).get(BR3), undefined);
 });
