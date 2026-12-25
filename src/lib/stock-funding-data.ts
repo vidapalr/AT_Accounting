@@ -2,14 +2,15 @@
  * Author: Ravi Shanker Vidapalapati
  * Created (20 Dec 2026, tracker 1.74 part 2 and 1.80): reading stock moves for the stock trail (where each supplier
  * bill's pieces went) and for "Investment in each branch" (who paid for the stock each branch got). Rules are pure in
- * stock-trail.ts and branch-investment.ts. Any unreadable quantity or amount stops the page (never taken as zero).
+ * stock-trail.ts, stock-lots.ts and branch-investment.ts. Any unreadable quantity or amount stops the page (never taken as zero).
  */
 import "server-only";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 
 import { parsePaise } from "@/lib/returns-math";
-import { billTrails, type TrailIn, type TrailOut } from "@/lib/stock-trail";
-import { fundingByBranch, splitByPayer, type FundingEvent, type StockFunding } from "@/lib/branch-investment";
+import type { TrailIn, TrailOut } from "@/lib/stock-trail";
+import { splitByPayer, type StockFunding } from "@/lib/branch-investment";
+import { fundingByLots, type LotMove } from "@/lib/stock-lots";
 
 type Queryable = Pool | PoolConnection;
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -75,10 +76,11 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
  * the same proportions. Stock moved from one branch to another takes its part of the sender's figures with it
  * (owner 24 Dec 2026: "Investment moves with the stock", at cost).
  *
- * Change (24 Dec 2026, Ravi Shanker Vidapalapati): every move is now an event handled in date order by
- * fundingByBranch (branch-investment.ts). Before: moves between branches were not counted at all, and stock sent back
- * to a warehouse was taken off at the average cost of everything that came in for that item. Now: both use the cost
- * the stock actually left with.
+ * Change (24 Dec 2026, Ravi Shanker Vidapalapati): moves between branches counted (before: not at all).
+ * Change (25 Dec 2026, review D36-04): traced lot by lot (stock-lots.ts) instead of one average per branch: a move
+ * carries who paid for the very pieces that moved, in the true order of movements, and the parts always add up
+ * exactly with none negative. Stock bought straight into a branch now counts for that branch too (before: only stock
+ * from a warehouse). Stock sent back to a warehouse takes off exactly the lots that went.
  */
 export async function loadStockFunding(db: Queryable, businessId: number, to: string): Promise<Map<number, StockFunding>> {
   const [locs] = await db.query<Row[]>(`SELECT id, branch_id FROM acct_inventory_locations WHERE legal_business_id = ?`, [businessId]);
@@ -97,32 +99,31 @@ export async function loadStockFunding(db: Queryable, businessId: number, to: st
     const total = parsePaise(String(b.total)) - parsePaise(String(b.returned));
     return [String(b.purchase_no), { total: total > 0n ? total : 0n, group: parsePaise(String(b.by_group)), investor: parsePaise(String(b.by_investor)), owner: parsePaise(String(b.by_owner)) }];
   }));
-  const events: FundingEvent[] = [];
-  for (const [locId, branch] of branchOf) {
-    const { ins, outs } = await placeMoves(db, businessId, locId, to);
-    if (branch === null) {
-      // A warehouse: trace its pieces sent to branches back to their bills.
-      const trails = billTrails(ins, outs.map((o) => ({ ...o, to: o.toId === null ? null : String(o.toId) })), new Set(bills.keys()));
-      for (const t of trails) {
-        const bill = bills.get(t.billRef);
-        if (!bill) continue;
-        for (const s of t.steps) {
-          if (s.kind !== "SENT" || s.to === null) continue;
-          const toBranch = branchOf.get(Number(s.to)) ?? null;
-          if (toBranch === null) continue;
-          events.push({ kind: "IN", date: s.date, seq: 0, branch: toBranch, funding: splitByPayer(s.costPaise, bill) });
-        }
-      }
-    } else {
-      // A branch shop: what it sent back to a warehouse, or on to another branch.
-      for (const o of outs) {
-        if (o.kind !== "SENT" || o.toId === null || !branchOf.has(o.toId)) continue;
-        const toBranch = branchOf.get(o.toId) ?? null;
-        if (toBranch === null) events.push({ kind: "BACK", date: o.date, seq: o.seq, branch, cost: o.costPaise });
-        else if (toBranch !== branch) events.push({ kind: "MOVE", date: o.date, seq: o.seq, from: branch, to: toBranch, cost: o.costPaise });
-      }
-    }
+  // Review D36-04 (25 Dec 2026): every movement at every place, in its true order, traced lot by lot (stock-lots.ts).
+  const [mv] = await db.query<Row[]>(
+    `SELECT m.id, m.location_id, m.movement_type, m.source_type, m.source_id, DATE_FORMAT(m.movement_date, '%Y-%m-%d') AS d, m.variant_id,
+            CAST(m.quantity_change AS CHAR) AS q, CAST(ABS(m.total_cost) AS CHAR) AS cost, ph.purchase_no, t.to_location_id
+       FROM acct_stock_movements m
+       LEFT JOIN acct_purchase_headers ph ON ph.id = m.source_id AND ph.legal_business_id = m.legal_business_id AND m.movement_type = 'PURCHASE_RECEIPT'
+       LEFT JOIN acct_stock_transfers t ON t.id = m.source_id AND t.legal_business_id = m.legal_business_id AND m.movement_type = 'TRANSFER_OUT'
+      WHERE m.legal_business_id = ? AND m.movement_date <= ?
+      ORDER BY m.movement_date, m.id`,
+    [businessId, to]);
+  const moves: LotMove[] = [];
+  for (const m of mv) {
+    const q = milli(m.q);
+    if (q === 0n) continue;
+    const type = String(m.movement_type);
+    const base = { date: String(m.d), seq: Number(m.id), locationId: Number(m.location_id), variantId: Number(m.variant_id), costPaise: parsePaise(String(m.cost ?? "0")) };
+    const abs = q < 0n ? -q : q;
+    if (type === "PURCHASE_RECEIPT" && m.purchase_no) moves.push({ ...base, kind: q > 0n ? "PURCHASE" : "CORRECTION", qtyMilli: abs, billRef: String(m.purchase_no) });
+    else if (type === "TRANSFER_OUT" && q < 0n) moves.push({ ...base, kind: "TRANSFER_OUT", qtyMilli: abs, transferId: Number(m.source_id), toLocationId: m.to_location_id === null ? null : Number(m.to_location_id) });
+    else if (type === "TRANSFER_IN" && q > 0n) moves.push({ ...base, kind: "TRANSFER_IN", qtyMilli: abs, transferId: Number(m.source_id) });
+    else moves.push({ ...base, kind: q > 0n ? "IN" : "OUT", qtyMilli: abs });
   }
-  const got = fundingByBranch(events);
+  const got = fundingByLots(moves, branchOf, (billRef, cost) => {
+    const bill = bills.get(billRef);
+    return bill ? splitByPayer(cost, bill) : null;
+  });
   return got;
 }

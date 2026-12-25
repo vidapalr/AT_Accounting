@@ -1089,3 +1089,11 @@ One owner's My money history (Form 16 save, change, remove) lives in acct_person
 SQL backup treats it as private like every My money table. The shared history (acct_audit_events) never shows or
 copies a line whose subject starts with PERSONAL_ (private-history-rule.ts, used by the backup and Audit > Changes).
 New private history writes go through private-history.ts.
+
+## Review D36 (25 Dec 2026; release 2026-12-25-a; no migration)
+
+Set-offs (party-setoff.ts recordSetoffInTx, under the company lock): the closed-month check (periodOpenFor), the
+automatic switch re-read, supplier payments waiting for their check left alone in both modes, and the cap by real
+balances (customerSide of customer-balance.ts; supplier balance of supplier-ledger.ts). setoffLimit gives the page the
+same figure. Branch investment is traced lot by lot in stock-lots.ts (fundingByLots, shareOf), replacing the average
+method of 24 Dec.

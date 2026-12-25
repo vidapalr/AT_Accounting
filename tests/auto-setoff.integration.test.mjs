@@ -13,14 +13,14 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
-const BASE = 910000 + Math.floor(Math.random() * 4000) * 10;
+const BASE = 5000000 + Math.floor(Math.random() * 400000) * 10;
 let pool, so, autoPostPending, cancelSaleInTx;
 let n = 0;
 const companies = [];
 const TODAY = "2026-12-24";
 
 /** A company with one person who is both customer (sales) and supplier (purchases). Amounts in rupees. */
-async function company({ sales = [], purchases = [], drafts = [], auto = true } = {}) {
+async function company({ sales = [], purchases = [], drafts = [], auto = true, credit = 0 } = {}) {
   const C = BASE + (n++);
   companies.push(C);
   const U = C;
@@ -61,8 +61,9 @@ async function company({ sales = [], purchases = [], drafts = [], auto = true } 
     await pool.query(`INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, created_by, status)
       VALUES (?, ?, ?, ?, '2026-12-20', ?, 'CASH', 'BUSINESS_CASH', ?, 'DRAFT')`, [C, D, purchaseIds[0], `PP-${C}-${k}`, amount, U]);
   }
+  if (credit) await pool.query("INSERT INTO acct_customer_credits (legal_business_id, division_id, customer_id, entry_type, entry_date, amount, status) VALUES (?, ?, ?, 'RECEIVED', '2026-12-01', ?, 'RECORDED')", [C, D, CU, credit]);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
-  return { C, U, S, saleIds, purchaseIds };
+  return { C, U, S, CU, D, saleIds, purchaseIds };
 }
 
 const salePaid = async (C, id) => Number((await pool.query(
@@ -202,4 +203,67 @@ test("switch off: nothing automatic happens; the Set off button still works by h
   } finally { conn.release(); }
   assert.equal(await salePaid(C, saleIds[0]), 200);
   assert.equal(Number((await setoffs(C))[0].is_auto), 0);
+});
+
+// Added 25 Dec 2026 (review D36), Ravi Shanker Vidapalapati. Each failed on 81f72c4 (the code reviewed) and passes now.
+const byHand = async (C, U, S, amount, date = TODAY) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const r = await so.recordSetoffInTx(conn, { businessId: C, userId: U, supplierId: S, saleIds: null, purchaseIds: null, amount, date, note: "by hand", auto: false });
+    await conn.commit();
+    return r;
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+};
+
+test("D36-05: the customer's unused credit is taken off first; credit covering the bill means nothing is set off", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 1000]], credit: 400 });
+  const r = await so.autoSettle(pool, a.C, a.S, TODAY);
+  assert.equal(r.amount, 60000n, "₹1,000 invoice less ₹400 credit: ₹600, not ₹1,000");
+  assert.equal(await billPaid(a.C, a.purchaseIds[0]), 600);
+  const b = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 1000]], credit: 1000 });
+  assert.deepEqual(await so.autoSettle(pool, b.C, b.S, TODAY), { done: false, why: "nothing" });
+  await assert.rejects(byHand(b.C, b.U, b.S, 10000n), /credit and returns already cover/);
+  assert.equal((await setoffs(b.C)).length, 0);
+});
+
+test("D36-01: no set-off (automatic or by hand) in a closed month, and no undo of one there; nothing is written", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 500]], purchases: [["2026-12-05", 500]] });
+  const made = await byHand(a.C, a.U, a.S, 10000n);
+  await pool.query("UPDATE acct_accounting_periods SET status = 'CLOSED' WHERE legal_business_id = ?", [a.C]);
+  assert.deepEqual(await so.autoSettle(pool, a.C, a.S, TODAY), { done: false, why: "closed" });
+  await assert.rejects(byHand(a.C, a.U, a.S, 10000n), /closed in the books/);
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await assert.rejects(so.cancelSetoffInTx(conn, { businessId: a.C, userId: a.U, setoffId: made.id, reason: "x" }), /closed in the books/);
+    await conn.rollback();
+  } finally { conn.release(); }
+  const list = await setoffs(a.C);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, "RECORDED");
+  assert.equal(await salePaid(a.C, a.saleIds[0]), 100, "only the first set-off, unchanged");
+});
+
+test("D36-02: switched off while a run waits for the lock: the run makes nothing", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 700]], purchases: [["2026-12-05", 700]] });
+  const hold = await pool.getConnection();
+  await hold.beginTransaction();
+  await hold.query("SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE", [a.C]);
+  const run = so.autoSettle(pool, a.C, a.S, TODAY); // reads "on", then waits for the company lock
+  await new Promise((r) => setTimeout(r, 300));
+  await hold.query("INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value) VALUES (?, 'setoff_auto', '0')", [a.C]);
+  await hold.commit();
+  hold.release();
+  const r = await run;
+  assert.equal(r.done, false);
+  assert.equal((await setoffs(a.C)).length, 0);
+});
+
+test("D36-03: by hand too, a supplier payment waiting for its check is left alone", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 1000]], drafts: [800] });
+  await assert.rejects(byHand(a.C, a.U, a.S, 100000n), /at most ₹200/);
+  const r = await byHand(a.C, a.U, a.S, 20000n);
+  assert.equal(r.amount, 20000n);
+  assert.equal(await billPaid(a.C, a.purchaseIds[0]), 200);
 });
