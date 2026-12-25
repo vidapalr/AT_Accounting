@@ -21,7 +21,7 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql
 import { nextCode } from "@/lib/codes";
 import { todayInIndia } from "@/lib/format";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
-import { customerBalance } from "@/lib/customer-balance";
+import { customerBalance, customerBalances } from "@/lib/customer-balance";
 import { customerSide } from "@/lib/customer-balance-math";
 import { loadCustomerBills, loadSupplierBills } from "@/lib/party-link";
 import { loadSupplierBalances } from "@/lib/supplier-ledger";
@@ -75,6 +75,8 @@ export type SetoffInput = {
  *   Before: gross unpaid invoices and bills, so a customer whose credit already covered the bill was still set off.
  */
 export class SetoffClosed extends SetoffStop {}
+/** Review D37 (D36-02 retest, 25 Dec 2026): the switch was turned off while this run waited; reported as "off". */
+export class SetoffSwitchedOff extends SetoffStop {}
 
 /** Is the month of `date` open in the books? Locks the period row (like posting and reversing do). */
 export async function periodOpenFor(conn: PoolConnection, businessId: number, date: string): Promise<boolean> {
@@ -90,7 +92,7 @@ const pretty = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-
 
 export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Promise<{ id: number; setoffNo: string; amount: bigint; customerId: number } | null> {
   await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [o.businessId]);
-  if (o.auto && !(await autoSetoffOn(conn, o.businessId))) return null; // D36-02: switched off a moment ago
+  if (o.auto && !(await autoSetoffOn(conn, o.businessId))) throw new SetoffSwitchedOff("Automatic set-off was switched off"); // D36-02
   if (!(await periodOpenFor(conn, o.businessId, o.date))) {
     throw new SetoffClosed(`${pretty(o.date)} is closed in the books, so no set-off can be dated in it`);
   }
@@ -109,6 +111,7 @@ export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Pr
   // Counted again under the lock, so a bill already used by someone else a moment ago is seen as it is now.
   const sales = (await loadCustomerBills(conn, o.businessId, customerId, true)).filter((b) => !o.saleIds || o.saleIds.has(b.id));
   let purchases = (await loadSupplierBills(conn, o.businessId, o.supplierId, true)).filter((b) => !o.purchaseIds || o.purchaseIds.has(b.id));
+  let reserved = 0n;
   if (purchases.length) {
     // D36-03: a payment waiting for the accountant's check is not yet counted as paid; a set-off (automatic or by
     // hand) leaves that part alone, so the bill is not paid twice once the payment is checked.
@@ -118,6 +121,7 @@ export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Pr
         GROUP BY purchase_id FOR UPDATE`,
       [o.businessId, ...purchases.map((b) => b.id)]);
     const waiting = new Map(pend.map((r) => [Number(r.purchase_id), BigInt(String(r.p))]));
+    reserved = [...waiting.values()].reduce((a, b) => a + b, 0n);
     purchases = purchases.map((b) => ({ ...b, due: b.due - (waiting.get(b.id) ?? 0n) })).filter((b) => b.due > 0n);
   }
   // D36-05: what each side really owes, by the same rules as the Customers screens and the supplier statement.
@@ -128,6 +132,8 @@ export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Pr
   const amount = most <= 0n ? 0n : o.amount ?? most;
   if (amount <= 0n) {
     if (o.auto) return null;
+    // D37 (D36-03 retest): say plainly when payments waiting for their check already take all of what we owe.
+    if (reserved > 0n && purchases.length === 0) throw new SetoffStop(`All of what we owe on the ticked supplier bills (₹${rupees(reserved)}) is waiting for payments to be checked. Check or cancel those payments first.`);
     if (billsAllow > 0n && customerNet <= 0n) throw new SetoffStop("The customer's unused credit and returns already cover what they owe, so there is nothing to set off");
     if (billsAllow > 0n && supplierNet <= 0n) throw new SetoffStop("After payments and returns we owe this supplier nothing, so there is nothing to set off");
     throw new SetoffStop("There is nothing to set off on the ticked bills");
@@ -220,6 +226,7 @@ export async function autoSettle(pool: Pool, businessId: number, supplierId: num
     } catch (e) {
       await conn.rollback();
       if (e instanceof SetoffClosed) return { done: false, why: "closed" };
+      if (e instanceof SetoffSwitchedOff) return { done: false, why: "off" };
       if (e instanceof SetoffStop) return { done: false, why: "not-linked" };
       throw e;
     }
@@ -361,4 +368,22 @@ export async function setoffLimit(db: Pool, businessId: number, customerId: numb
   const billsAllow = maxSetoff(totalDue(sales), totalDue(purchases));
   const least = [billsAllow, customerNet, supplierNet].reduce((m, v) => (v < m ? v : m));
   return { most: least > 0n ? least : 0n, billsAllow, customerNet, supplierNet, waiting };
+}
+
+/**
+ * Review D37 (D36-05 retest, 25 Dec 2026): what each linked person really owes us and we really owe them, for the
+ * Both sides screens: the customer side after unused credit and returns not yet given back (customer-balance.ts), the
+ * supplier side after payments, returns and refunds (supplier-ledger.ts). Before: the screens showed gross unpaid
+ * bills, so a ₹1,000 / ₹1,000 pair with ₹400 of customer credit showed "Even" instead of "we owe them ₹400".
+ */
+export async function realBalances(db: Pool, businessId: number, people: { customerId: number; supplierId: number }[]) {
+  const out = new Map<number, { theyOwe: bigint; weOwe: bigint }>();
+  if (!people.length) return out;
+  const cust = await customerBalances(db, businessId, { customerIds: people.map((p) => p.customerId), includeSupplier: false });
+  const sup = await loadSupplierBalances(db, businessId);
+  for (const p of people) {
+    const c = cust.get(p.customerId);
+    out.set(p.supplierId, { theyOwe: c ? customerSide(c) : 0n, weOwe: sup.get(p.supplierId)?.balance ?? 0n });
+  }
+  return out;
 }

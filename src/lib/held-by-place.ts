@@ -22,8 +22,11 @@ export type Held = {
   tookIn: bigint; investorIn: bigint; ownerIn: bigint;
   paidFor: bigint; paidInvestors: bigint; ownerOut: bigint;
   moved: bigint; held: bigint;
+  /** Of paidFor: supplier bills paid (review D37-01, 25 Dec 2026; the investment counts these through the stock). */
+  paidBills: bigint;
 };
-export const NO_HELD: Held = { tookIn: 0n, investorIn: 0n, ownerIn: 0n, paidFor: 0n, paidInvestors: 0n, ownerOut: 0n, moved: 0n, held: 0n };
+export const NO_HELD: Held = { tookIn: 0n, investorIn: 0n, ownerIn: 0n, paidFor: 0n, paidInvestors: 0n, ownerOut: 0n, moved: 0n, held: 0n, paidBills: 0n };
+const BILLS = new Set(["PURCHASE_PAYMENT"]);
 
 const INVESTOR = new Set(["FUNDING_RECEIPT"]);
 const OWNER = new Set(["OWNER_MONEY", "CASH_TAKEN"]);
@@ -39,7 +42,7 @@ export function addLine(h: Held, l: HeldLine): Held {
   if (MOVES.has(t)) n.moved += l.debit - l.credit;
   else if (INVESTOR.has(t)) { n.investorIn += inn; n.paidInvestors += out; }
   else if (OWNER.has(t)) { n.ownerIn += inn; n.ownerOut += out; }
-  else { n.tookIn += inn; n.paidFor += out; }
+  else { n.tookIn += inn; n.paidFor += out; if (BILLS.has(t)) n.paidBills += out; }
   return n;
 }
 
@@ -49,7 +52,7 @@ export type HeldRow = { key: string; label: string; level: "GROUP" | "DIVISION" 
 const sum = (a: Held, b: Held): Held => ({
   tookIn: a.tookIn + b.tookIn, investorIn: a.investorIn + b.investorIn, ownerIn: a.ownerIn + b.ownerIn,
   paidFor: a.paidFor + b.paidFor, paidInvestors: a.paidInvestors + b.paidInvestors, ownerOut: a.ownerOut + b.ownerOut,
-  moved: a.moved + b.moved, held: a.held + b.held,
+  moved: a.moved + b.moved, held: a.held + b.held, paidBills: a.paidBills + b.paidBills,
 });
 
 /**

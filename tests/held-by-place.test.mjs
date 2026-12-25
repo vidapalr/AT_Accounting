@@ -11,7 +11,7 @@ test("each kind of money goes to its own column; held = all in minus all out", (
   let h = NO_HELD;
   for (const l of [L(20, "SALES_RECEIPT", 200000, 0), L(20, "FUNDING_RECEIPT", 99000, 0), L(20, "FUNDING_RECEIPT", 0, 10000),
     L(20, "PURCHASE_PAYMENT", 0, 150000), L(20, "OWNER_MONEY", 1000, 0), L(20, "CASH_TAKEN", 0, 500), L(20, "CASH_DEPOSIT", 5000, 5000)]) h = addLine(h, l);
-  assert.deepEqual(h, { tookIn: 200000n, investorIn: 99000n, ownerIn: 1000n, paidFor: 150000n, paidInvestors: 10000n, ownerOut: 500n, moved: 0n, held: 139500n });
+  assert.deepEqual(h, { tookIn: 200000n, investorIn: 99000n, ownerIn: 1000n, paidFor: 150000n, paidInvestors: 10000n, ownerOut: 500n, moved: 0n, held: 139500n, paidBills: 150000n });
 });
 
 test("rows: group total includes divisions and branches; a branch line counts under its own division; below zero stays negative", () => {

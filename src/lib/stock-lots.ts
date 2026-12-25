@@ -17,8 +17,10 @@
  *  - a transfer arrives with its lots at dispatch (as before); its receipt adds nothing again; pieces found missing and
  *    written off leave the receiving place through the loss movement the app records for them.
  * Stock with no supplier bill behind it (opening stock, found in a count) is a lot with nothing traced: it moves and
- * sells like any other, but adds nothing to anyone's investment (as before). This is only about who paid for the
- * stock; it never changes an investor agreement.
+ * sells like any other, adds nothing to anyone's investment, and its cost is reported per branch ("untraced") so it
+ * is never left out silently (review D37, 25 Dec 2026). A sale remembers the lots it took, so a customer return or a
+ * cancelled invoice brings back the same lots with who paid for them; a return to the supplier takes that bill's own
+ * lots first. This is only about who paid for the stock; it never changes an investor agreement.
  */
 import type { StockFunding } from "@/lib/branch-investment";
 
@@ -29,6 +31,8 @@ export type LotMove = {
   kind: "PURCHASE" | "IN" | "TRANSFER_OUT" | "TRANSFER_IN" | "OUT" | "CORRECTION";
   qtyMilli: bigint; costPaise: bigint;
   billRef?: string; transferId?: number; toLocationId?: number | null;
+  /** Review D37 (25 Dec 2026): the invoice a sale took stock for, or that stock came back from (return, cancel). */
+  saleId?: number;
 };
 
 type Parts = { group: bigint; investor: bigint; owner: bigint; owed: bigint };
@@ -63,7 +67,9 @@ export function shareOf(f: Parts, cost: bigint, part: bigint, qty: bigint): { co
   }
   // Any unit still left (only when every part is already whole) goes to whichever part still has room.
   for (const k of KEYS) { while (left > 0n && out[k] < f[k]) { out[k] += 1n; left -= 1n; } }
-  return { cost: takeCost - left, f: out };
+  // The cost share is always exact. For a traced lot (parts adding up to its cost) the parts add up to it too; a lot
+  // with nothing traced keeps all-zero parts.
+  return { cost: takeCost, f: out };
 }
 
 const add = (a: Parts, b: Parts): Parts => ({ group: a.group + b.group, investor: a.investor + b.investor, owner: a.owner + b.owner, owed: a.owed + b.owed });
@@ -94,7 +100,7 @@ export function fundingByLots(
   moves: LotMove[],
   branchOf: Map<number, number | null>,
   split: (billRef: string, cost: bigint) => StockFunding | null
-): Map<number, StockFunding> {
+): { got: Map<number, StockFunding>; untraced: Map<number, bigint> } {
   const sorted = [...moves].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.seq - b.seq));
   const at = new Map<number, Lot[]>();
   const lotsAt = (loc: number) => { let l = at.get(loc); if (!l) { l = []; at.set(loc, l); } return l; };
@@ -110,6 +116,8 @@ export function fundingByLots(
   };
   const branchAt = (loc: number | null | undefined) => (loc === null || loc === undefined ? null : branchOf.get(loc) ?? null);
   const sent = new Set<string>(); // transfers whose dispatch has been seen
+  const soldLots = new Map<string, Lot[]>(); // invoice + item -> the lots its sales took
+  const untraced = new Map<number, bigint>(); // branch -> cost of stock it got with no supplier bill behind it
 
   for (const m of sorted) {
     const here = lotsAt(m.locationId);
@@ -121,14 +129,44 @@ export function fundingByLots(
       here.push(lot);
       const b = branchAt(m.locationId);
       if (b !== null) bump(b, 1n, [lot]);
+      if (b !== null && !lot.traced) untraced.set(b, (untraced.get(b) ?? 0n) + lot.cost);
     } else if (m.kind === "IN" && m.qtyMilli > 0n) {
-      here.push({ variantId: m.variantId, billRef: null, qty: m.qtyMilli, cost: m.costPaise, f: { ...ZERO }, traced: false });
+      // Stock coming back on an invoice (return, cancel) brings back the lots that sale took, latest first; anything
+      // more, or stock with no invoice and no bill (opening stock, found in a count), has nothing traced.
+      let need = m.qtyMilli;
+      const key = m.saleId !== undefined ? `${m.saleId}:${m.variantId}` : null;
+      const list = key ? soldLots.get(key) ?? [] : [];
+      while (need > 0n && list.length) {
+        const lot = list[list.length - 1];
+        const q = need < lot.qty ? need : lot.qty;
+        const sh = shareOf(lot.f, lot.cost, q, lot.qty);
+        here.push({ variantId: lot.variantId, billRef: lot.billRef, qty: q, cost: sh.cost, f: sh.f, traced: lot.traced });
+        lot.qty -= q; lot.cost -= sh.cost; lot.f = sub(lot.f, sh.f);
+        if (lot.qty <= 0n) list.pop();
+        need -= q;
+      }
+      if (need > 0n) {
+        const cost = (m.costPaise * need) / m.qtyMilli;
+        here.push({ variantId: m.variantId, billRef: null, qty: need, cost, f: { ...ZERO }, traced: false });
+        const b = branchAt(m.locationId);
+        if (b !== null) untraced.set(b, (untraced.get(b) ?? 0n) + cost);
+      }
     } else if (m.kind === "CORRECTION" && m.qtyMilli > 0n) {
       const taken = take(here, m.variantId, m.qtyMilli, m.billRef);
       const b = branchAt(m.locationId);
       if (b !== null) bump(b, -1n, taken);
     } else if (m.kind === "OUT" && m.qtyMilli > 0n) {
-      take(here, m.variantId, m.qtyMilli); // sold or lost: still stock the branch was given
+      // Sold or lost: still stock the branch was given. A sale remembers the very lots it took (so a return or a
+      // cancelled invoice brings them back); a return to the supplier takes that bill's own lots first.
+      const taken = m.billRef ? [...take(here, m.variantId, m.qtyMilli, m.billRef)] : take(here, m.variantId, m.qtyMilli);
+      if (m.billRef) {
+        const got1 = taken.reduce((a, t) => a + t.qty, 0n);
+        if (got1 < m.qtyMilli) taken.push(...take(here, m.variantId, m.qtyMilli - got1));
+      }
+      if (m.saleId !== undefined) {
+        const key = `${m.saleId}:${m.variantId}`;
+        soldLots.set(key, [...(soldLots.get(key) ?? []), ...taken]);
+      }
     } else if (m.kind === "TRANSFER_OUT" && m.qtyMilli > 0n) {
       const taken = take(here, m.variantId, m.qtyMilli);
       const dest = m.toLocationId ?? null;
@@ -137,6 +175,11 @@ export function fundingByLots(
       if (from !== to) {
         if (from !== null) bump(from, -1n, taken);
         if (to !== null) bump(to, 1n, taken);
+        const loose = taken.filter((t) => !t.traced).reduce((a, t) => a + t.cost, 0n);
+        if (loose > 0n) {
+          if (from !== null) untraced.set(from, (untraced.get(from) ?? 0n) - loose);
+          if (to !== null) untraced.set(to, (untraced.get(to) ?? 0n) + loose);
+        }
       }
       if (m.transferId !== undefined) sent.add(String(m.transferId));
     } else if (m.kind === "TRANSFER_IN" && m.qtyMilli > 0n) {
@@ -144,8 +187,10 @@ export function fundingByLots(
       // written off as lost leave through their own loss movement. A receipt with no dispatch seen is untraced stock.
       if (m.transferId === undefined || !sent.has(String(m.transferId))) {
         here.push({ variantId: m.variantId, billRef: null, qty: m.qtyMilli, cost: m.costPaise, f: { ...ZERO }, traced: false });
+        const b = branchAt(m.locationId);
+        if (b !== null) untraced.set(b, (untraced.get(b) ?? 0n) + m.costPaise);
       }
     }
   }
-  return got;
+  return { got, untraced };
 }

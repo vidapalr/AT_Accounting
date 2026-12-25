@@ -83,6 +83,11 @@ export async function placeMoves(db: Queryable, businessId: number, locationId: 
  * from a warehouse). Stock sent back to a warehouse takes off exactly the lots that went.
  */
 export async function loadStockFunding(db: Queryable, businessId: number, to: string): Promise<Map<number, StockFunding>> {
+  return (await loadStockFundingDetail(db, businessId, to)).got;
+}
+
+/** The same, with the cost of each branch's stock that has no supplier bill behind it (review D37, 25 Dec 2026). */
+export async function loadStockFundingDetail(db: Queryable, businessId: number, to: string): Promise<{ got: Map<number, StockFunding>; untraced: Map<number, bigint> }> {
   const [locs] = await db.query<Row[]>(`SELECT id, branch_id FROM acct_inventory_locations WHERE legal_business_id = ?`, [businessId]);
   const branchOf = new Map(locs.map((l) => [Number(l.id), l.branch_id === null ? null : Number(l.branch_id)]));
   const [mix] = await db.query<Row[]>(
@@ -102,10 +107,16 @@ export async function loadStockFunding(db: Queryable, businessId: number, to: st
   // Review D36-04 (25 Dec 2026): every movement at every place, in its true order, traced lot by lot (stock-lots.ts).
   const [mv] = await db.query<Row[]>(
     `SELECT m.id, m.location_id, m.movement_type, m.source_type, m.source_id, DATE_FORMAT(m.movement_date, '%Y-%m-%d') AS d, m.variant_id,
-            CAST(m.quantity_change AS CHAR) AS q, CAST(ABS(m.total_cost) AS CHAR) AS cost, ph.purchase_no, t.to_location_id
+            CAST(m.quantity_change AS CHAR) AS q, CAST(ABS(m.total_cost) AS CHAR) AS cost, ph.purchase_no, t.to_location_id,
+            CASE WHEN m.source_type IN ('SALES_INVOICE', 'SALES_INVOICE_EDIT') THEN m.source_id ELSE sr.sale_id END AS sale_id,
+            rb.purchase_no AS return_bill
        FROM acct_stock_movements m
        LEFT JOIN acct_purchase_headers ph ON ph.id = m.source_id AND ph.legal_business_id = m.legal_business_id AND m.movement_type = 'PURCHASE_RECEIPT'
        LEFT JOIN acct_stock_transfers t ON t.id = m.source_id AND t.legal_business_id = m.legal_business_id AND m.movement_type = 'TRANSFER_OUT'
+       LEFT JOIN acct_sales_returns sr ON sr.id = m.source_id AND sr.legal_business_id = m.legal_business_id AND m.source_type IN ('SALES_RETURN', 'SALES_RETURN_EDIT')
+       LEFT JOIN acct_supplier_returns spr ON spr.id = m.source_id AND spr.legal_business_id = m.legal_business_id AND m.source_type = 'SUPPLIER_RETURN'
+       LEFT JOIN acct_purchase_headers rb ON rb.legal_business_id = m.legal_business_id AND m.movement_type = 'PURCHASE_RETURN'
+            AND rb.id = CASE WHEN m.source_type = 'SUPPLIER_RETURN' THEN spr.purchase_id WHEN m.source_type = 'PURCHASE_EDIT' THEN m.source_id END
       WHERE m.legal_business_id = ? AND m.movement_date <= ?
       ORDER BY m.movement_date, m.id`,
     [businessId, to]);
@@ -119,11 +130,13 @@ export async function loadStockFunding(db: Queryable, businessId: number, to: st
     if (type === "PURCHASE_RECEIPT" && m.purchase_no) moves.push({ ...base, kind: q > 0n ? "PURCHASE" : "CORRECTION", qtyMilli: abs, billRef: String(m.purchase_no) });
     else if (type === "TRANSFER_OUT" && q < 0n) moves.push({ ...base, kind: "TRANSFER_OUT", qtyMilli: abs, transferId: Number(m.source_id), toLocationId: m.to_location_id === null ? null : Number(m.to_location_id) });
     else if (type === "TRANSFER_IN" && q > 0n) moves.push({ ...base, kind: "TRANSFER_IN", qtyMilli: abs, transferId: Number(m.source_id) });
-    else moves.push({ ...base, kind: q > 0n ? "IN" : "OUT", qtyMilli: abs });
+    else {
+      const saleId = m.sale_id === null || m.sale_id === undefined ? undefined : Number(m.sale_id);
+      moves.push({ ...base, kind: q > 0n ? "IN" : "OUT", qtyMilli: abs, saleId, billRef: m.return_bill ? String(m.return_bill) : undefined });
+    }
   }
-  const got = fundingByLots(moves, branchOf, (billRef, cost) => {
+  return fundingByLots(moves, branchOf, (billRef, cost) => {
     const bill = bills.get(billRef);
     return bill ? splitByPayer(cost, bill) : null;
   });
-  return got;
 }
