@@ -96,7 +96,11 @@ async function Content({ params, searchParams }: Props) {
     <main style={{ padding: 16, maxWidth: 900 }}>
       <p><Link href="/accounting/both-sides">← Both sides</Link></p>
       <h1>{String(person.supplier_name)}</h1>
-      <p style={{ fontSize: 18 }}>{netSentence(theyOweUs, weOweThem, rupees)}</p>
+      {/* 25 Dec 2026 (review D37, D36-05): the real figures; the unpaid bills are listed below. */}
+      <p style={{ fontSize: 18 }}>{netSentence(limit.customerNet, limit.supplierNet, rupees)}</p>
+      {(limit.customerNet !== theyOweUs || limit.supplierNet !== weOweThem) && (
+        <p style={{ color: "#475569" }}>Unpaid bills: they {rupees(theyOweUs)}, we {rupees(weOweThem)}. The figures above take off the customer&apos;s unused credit and returns, and supplier payments and returns.</p>
+      )}
       {query.saved && <p style={{ color: "#166534", fontSize: 17 }}>
         {query.saved.endsWith(" undone")
           ? `Set-off ${query.saved.slice(0, 40)}: the bills on both sides are unpaid again and its entry in the books is reversed.${autoOn ? " Automatic set-off is on, so the app may set them off again on its next run." : ""}`

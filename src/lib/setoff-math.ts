@@ -38,7 +38,10 @@ export function netSentence(theyOweUs: bigint, weOweThem: bigint, fmt: (p: bigin
     net > 0n ? `Net: they owe us ${fmt(net)}.`
     : net < 0n ? `Net: we owe them ${fmt(-net)}.`
     : "Net: nothing either way.";
-  return `They owe us ${fmt(theyOweUs)}, we owe them ${fmt(weOweThem)}. ${tail}`;
+  // 25 Dec 2026 (review D37): either side can be below zero once credit and returns are taken off.
+  const them = theyOweUs < 0n ? `we hold ${fmt(-theyOweUs)} of their credit` : `they owe us ${fmt(theyOweUs)}`;
+  const us = weOweThem < 0n ? `they owe us ${fmt(-weOweThem)} as a supplier` : `we owe them ${fmt(weOweThem)}`;
+  return `${them.charAt(0).toUpperCase()}${them.slice(1)}, ${us}. ${tail}`;
 }
 
 /**

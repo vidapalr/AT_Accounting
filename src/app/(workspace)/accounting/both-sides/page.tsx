@@ -16,7 +16,7 @@ import {
 } from "@/lib/party-actions";
 import SubmitButton from "@/components/SubmitButton";
 import ConfirmButton from "@/components/ConfirmButton";
-import { autoSetoffOn, hasSetoffLifecycle } from "@/lib/party-setoff";
+import { autoSetoffOn, hasSetoffLifecycle, realBalances } from "@/lib/party-setoff";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
 type Props = { searchParams: Promise<{ saved?: string; error?: string }> };
@@ -40,6 +40,7 @@ async function BothSidesContent({ searchParams }: Props) {
   const query = await searchParams;
 
   const people = await loadLinkedPeople(db, businessId);
+  const balances = await realBalances(db, businessId, people);
   // 24 Dec 2026 (automatic set-offs, Ravi Shanker Vidapalapati): the company switch, shown to everyone, changed by the owner.
   const lifecycle = await hasSetoffLifecycle(db);
   const autoOn = lifecycle && (await autoSetoffOn(db, businessId));
@@ -104,20 +105,22 @@ async function BothSidesContent({ searchParams }: Props) {
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
               <thead>
-                <tr><th style={cell}>Person</th><th style={right}>They owe us</th><th style={right}>We owe them</th><th style={right}>Net</th><th style={cell}></th></tr>
+                <tr><th style={cell}>Person</th><th style={right}>They owe us (after credit and returns)</th><th style={right}>We owe them (after payments and returns)</th><th style={right}>Net</th><th style={cell}></th></tr>
               </thead>
               <tbody>
                 {people.map((p) => {
-                  const net = p.theyOweUs - p.weOweThem;
-                  const can = maxSetoff(p.theyOweUs, p.weOweThem) > 0n;
+                  // 25 Dec 2026 (review D37, D36-05): the real figures, after credit, returns and payments (not gross bills).
+                  const real = balances.get(p.supplierId) ?? { theyOwe: p.theyOweUs, weOwe: p.weOweThem };
+                  const net = real.theyOwe - real.weOwe;
+                  const can = maxSetoff(real.theyOwe, real.weOwe) > 0n && maxSetoff(p.theyOweUs, p.weOweThem) > 0n;
                   return (
                     <tr key={p.supplierId}>
                       <td style={cell}>
                         <strong>{p.supplierName}</strong>
                         {p.customerName !== p.supplierName && <><br /><span style={{ color: "#64748b", fontSize: 14 }}>customer: {p.customerName}</span></>}
                       </td>
-                      <td style={right}>{rupees(p.theyOweUs)}</td>
-                      <td style={right}>{rupees(p.weOweThem)}</td>
+                      <td style={right}>{real.theyOwe < 0n ? `We hold ${rupees(-real.theyOwe)} credit` : rupees(real.theyOwe)}</td>
+                      <td style={right}>{real.weOwe < 0n ? `They owe us ${rupees(-real.weOwe)}` : rupees(real.weOwe)}</td>
                       <td style={right}>{net === 0n ? "Even" : net > 0n ? `They owe ${rupees(net)}` : `We owe ${rupees(-net)}`}</td>
                       <td style={cell}>
                         <div style={{ display: "grid", gap: 6 }}>

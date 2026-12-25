@@ -256,7 +256,7 @@ test("D36-02: switched off while a run waits for the lock: the run makes nothing
   await hold.commit();
   hold.release();
   const r = await run;
-  assert.equal(r.done, false);
+  assert.deepEqual(r, { done: false, why: "off" }, "reported as switched off (review D37), not as nothing to do");
   assert.equal((await setoffs(a.C)).length, 0);
 });
 
@@ -266,4 +266,18 @@ test("D36-03: by hand too, a supplier payment waiting for its check is left alon
   const r = await byHand(a.C, a.U, a.S, 20000n);
   assert.equal(r.amount, 20000n);
   assert.equal(await billPaid(a.C, a.purchaseIds[0]), 200);
+});
+
+// Added 25 Dec 2026 (review D37), Ravi Shanker Vidapalapati. Failed on 490c65d.
+test("D37 (D36-05): Both sides shows the real figures: ₹1,000 / ₹1,000 with ₹400 credit is 'we owe them ₹400', not even", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 1000]], credit: 400 });
+  const real = (await so.realBalances(pool, a.C, [{ customerId: a.CU, supplierId: a.S }])).get(a.S);
+  assert.deepEqual(real, { theyOwe: 60000n, weOwe: 100000n });
+  const { netSentence } = await import("../src/lib/setoff-math.ts");
+  assert.match(netSentence(real.theyOwe, real.weOwe, (p) => `Rs ${p / 100n}`), /Net: we owe them Rs 400/);
+});
+
+test("D37 (D36-03): when payments waiting for their check take all we owe, the message says so", { skip: !enabled }, async () => {
+  const a = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 500]], drafts: [500] });
+  await assert.rejects(byHand(a.C, a.U, a.S, 10000n), /waiting for payments to be checked/);
 });

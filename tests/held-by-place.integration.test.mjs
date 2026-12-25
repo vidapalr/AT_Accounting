@@ -76,6 +76,7 @@ test("1.74: held by the group for Branch 2 = sales in its group accounts, minus 
   assert.equal(b2.tookIn, 20500000n);
   assert.equal(b2.investorIn, 9900000n);
   assert.equal(b2.paidFor, 15000000n);
+  assert.equal(b2.paidBills, 15000000n, "of which supplier bills (review D37-01: the investment counts these through the stock)");
   assert.equal(b2.held, 15400000n, "₹2,00,000 + ₹5,000 + ₹99,000 − ₹1,50,000 = ₹1,54,000");
   assert.equal(r[0].total.held, 15400000n);
 });

@@ -46,7 +46,14 @@ export function branchInvestment(node: PlaceNode, held: Held, stock: StockFundin
   const ownerStillIn = t.ownerIn - t.ownerBack;
   const salesIn = held.tookIn + held.moved;
   const available = salesIn + held.investorIn + held.ownerIn - held.ownerOut - held.paidInvestors;
-  const groupPaid = held.paidFor + stock.group;
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (25 Dec 2026, review D37-01): supplier bills paid by the group are counted once, through the stock they
+   * bought (traced lot by lot to wherever it is now). Before: a bill for stock bought straight into the branch was
+   * counted twice, as money the branch paid out and again as the group's part of its stock (₹10,000 showed ₹20,000).
+   * A bill paid before its stock is received counts once the stock arrives.
+   */
+  const groupPaid = held.paidFor - held.paidBills + stock.group;
   const groupBeyond = max0(groupPaid - available);
   const groupHolds = max0(available - groupPaid);
   const capitalDueToInvestor = min(groupHolds, max0(investorStillIn));
@@ -58,7 +65,7 @@ export function branchInvestment(node: PlaceNode, held: Held, stock: StockFundin
     investorIn: t.investorsIn, investorBack: t.investorsBack, investorStillIn, investorOverPaid: investorStillIn < 0n,
     ownerIn: t.ownerIn, ownerBack: t.ownerBack, ownerStillIn,
     salesIn, investorInViaGroup: held.investorIn, ownerInViaGroup: held.ownerIn - held.ownerOut, paidToInvestorsByGroup: held.paidInvestors,
-    available, groupPaidBills: held.paidFor, stock, groupPaid, groupBeyond, groupHolds,
+    available, groupPaidBills: held.paidFor - held.paidBills, stock, groupPaid, groupBeyond, groupHolds,
     capitalDueToInvestor, leftAfterCapital: groupHolds - capitalDueToInvestor,
     groupStillIn, total, investorShareBp, groupShareBp: investorShareBp === null ? null : 10000 - investorShareBp,
   };

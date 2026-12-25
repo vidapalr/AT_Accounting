@@ -58,3 +58,20 @@ test("nothing in: shares '—', never divided by zero; shares always add up to 1
   assert.equal((b.investorShareBp ?? 0) + (b.groupShareBp ?? 0), 10000);
 });
 
+
+// Added 25 Dec 2026 (review D37-01), Ravi Shanker Vidapalapati. Failed on 490c65d (₹20,000 shown).
+test("D37-01: stock bought straight into the branch and paid from its drawer counts once: ₹10,000, not ₹20,000", async () => {
+  const { branchInvestment } = await import("../src/lib/branch-investment.ts");
+  const { NO_HELD: NH } = await import("../src/lib/held-by-place.ts");
+  const R = (r) => BigInt(r) * 100n;
+  // The ₹10,000 bill payment left the group's drawer for this branch (paid out), and the same ₹10,000 of stock is the
+  // group-paid part of the branch's stock.
+  const h = { ...NH, paidFor: R(10000), paidBills: R(10000), held: -R(10000) };
+  const stock = { cost: R(10000), group: R(10000), investor: 0n, owner: 0n, owed: 0n };
+  const b = branchInvestment(node({}), h, stock);
+  assert.equal(b.groupPaid, R(10000));
+  assert.equal(b.groupPaidBills, 0n, "the bill shows once, under the stock");
+  // An expense (not a supplier bill) still counts as money paid out for the branch.
+  const e = branchInvestment(node({}), { ...NH, paidFor: R(500), held: -R(500) }, { cost: 0n, group: 0n, investor: 0n, owner: 0n, owed: 0n });
+  assert.equal(e.groupPaid, R(500));
+});
