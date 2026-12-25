@@ -23,6 +23,8 @@ erDiagram
   acct_business_hosts
   acct_statutory_logins
   acct_statutory_login_views
+  acct_user_permissions
+  acct_user_scopes
   acct_legal_businesses |o..o{ acct_branches : "legal_business_id"
   acct_divisions |o..o{ acct_branches : "division_id"
   acct_agreement_versions |o..o{ acct_business_documents : "agreement_version_id"
@@ -43,6 +45,9 @@ erDiagram
   acct_legal_businesses |o..o{ acct_business_hosts : "legal_business_id"
   acct_legal_businesses |o..o{ acct_statutory_logins : "legal_business_id"
   acct_legal_businesses |o..o{ acct_statutory_login_views : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_user_permissions : "legal_business_id"
+  acct_app_users |o..o{ acct_user_permissions : "user_id"
+  acct_legal_businesses |o..o{ acct_user_scopes : "legal_business_id"
 ```
 
 ## Funding and agreements
@@ -117,6 +122,8 @@ erDiagram
   acct_opening_balance_batches
   acct_opening_balance_lines
   acct_posting_failures
+  acct_staff_postings
+  acct_opening_stock
   acct_legal_businesses |o..o{ acct_audit_events : "legal_business_id"
   acct_app_users |o..o{ acct_audit_events : "actor_user_id"
   acct_chart_of_accounts |o..o{ acct_chart_of_accounts : "legal_business_id,parent_account_id"
@@ -143,6 +150,7 @@ erDiagram
   acct_opening_balance_batches |o..o{ acct_opening_balance_lines : "legal_business_id,batch_id"
   acct_branches |o..o{ acct_opening_balance_lines : "legal_business_id,division_id,branch_id"
   acct_divisions |o..o{ acct_opening_balance_lines : "division_id,legal_business_id"
+  acct_legal_businesses |o..o{ acct_staff_postings : "legal_business_id"
 ```
 
 ## Sales and customers
@@ -221,6 +229,7 @@ erDiagram
   acct_serials
   acct_approval_requests
   acct_stock_transfer_shortages
+  acct_stock_batches
   acct_branches |o..o{ acct_inventory_locations : "legal_business_id,division_id,branch_id"
   acct_legal_businesses |o..o{ acct_inventory_locations : "legal_business_id"
   acct_app_users |o..o{ acct_inventory_locations : "created_by"
@@ -338,6 +347,38 @@ erDiagram
   acct_bank_reconcile_ticks
   acct_bank_reconcile_checks
   acct_ai_drafts
+  acct_staff_shift_moves
+  acct_expense_shares
+  acct_staff_requests
+  acct_staff_targets
+  acct_change_settlements
+  acct_document_signatures
+  acct_bank_reports
+  acct_positions
+  acct_position_revisions
+  acct_position_changes
+  acct_bank_packs
+  acct_cash_deposits
+  acct_loan_paper_items
+  acct_quality_issues
+  acct_quality_docs
+  acct_quality_doc_versions
+  acct_operation_keys
+  acct_payment_transfers
+  acct_payment_transfer_parts
+  acct_whatsapp_inbox
+  acct_whatsapp_inbox_history
+  acct_ai_requests
+  acct_personal_settings
+  acct_personal_start_balances
+  acct_personal_notes
+  acct_personal_note_updates
+  acct_ai_request_actions
+  acct_personal_form16
+  acct_scheduled_payments
+  acct_festivals
+  acct_place_budgets
+  acct_personal_history
   acct_branches |o..o{ acct_advances : "legal_business_id,division_id,branch_id"
   acct_legal_businesses |o..o{ acct_advances : "legal_business_id"
   acct_app_users |o..o{ acct_advances : "created_by"
@@ -395,6 +436,37 @@ erDiagram
   acct_legal_businesses |o..o{ acct_employee_documents : "legal_business_id"
   acct_legal_businesses |o..o{ acct_attendance_unmatched : "legal_business_id"
   acct_legal_businesses |o..o{ acct_letter_sends : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_staff_shift_moves : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_expense_shares : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_staff_requests : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_staff_targets : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_change_settlements : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_bank_reports : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_positions : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_position_revisions : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_position_changes : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_bank_packs : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_cash_deposits : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_loan_paper_items : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_quality_issues : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_quality_docs : "legal_business_id"
+  acct_quality_docs |o..o{ acct_quality_doc_versions : "doc_id"
+  acct_legal_businesses |o..o{ acct_operation_keys : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_payment_transfers : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_payment_transfer_parts : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_whatsapp_inbox : "legal_business_id"
+  acct_whatsapp_inbox |o..o{ acct_whatsapp_inbox_history : "inbox_id"
+  acct_legal_businesses |o..o{ acct_ai_requests : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_personal_settings : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_personal_start_balances : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_personal_notes : "legal_business_id"
+  acct_personal_notes |o..o{ acct_personal_note_updates : "note_id"
+  acct_legal_businesses |o..o{ acct_ai_request_actions : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_personal_form16 : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_scheduled_payments : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_festivals : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_place_budgets : "legal_business_id"
+  acct_legal_businesses |o..o{ acct_personal_history : "legal_business_id"
 ```
 
 ## Foreign-key evidence
@@ -594,6 +666,41 @@ erDiagram
 | acct_employee_documents | legal_business_id | acct_legal_businesses | id | [migrations/093_staff_folder_and_papers.sql](../../migrations/093_staff_folder_and_papers.sql) |
 | acct_attendance_unmatched | legal_business_id | acct_legal_businesses | id | [migrations/094_attendance_unmatched.sql](../../migrations/094_attendance_unmatched.sql) |
 | acct_letter_sends | legal_business_id | acct_legal_businesses | id | [migrations/096_letter_sends.sql](../../migrations/096_letter_sends.sql) |
+| acct_user_permissions | legal_business_id | acct_legal_businesses | id | [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql) |
+| acct_user_permissions | user_id | acct_app_users | id | [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql) |
+| acct_staff_postings | legal_business_id | acct_legal_businesses | id | [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) |
+| acct_staff_shift_moves | legal_business_id | acct_legal_businesses | id | [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) |
+| acct_expense_shares | legal_business_id | acct_legal_businesses | id | [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) |
+| acct_staff_requests | legal_business_id | acct_legal_businesses | id | [migrations/111_staff_requests.sql](../../migrations/111_staff_requests.sql) |
+| acct_staff_targets | legal_business_id | acct_legal_businesses | id | [migrations/113_helper_and_targets.sql](../../migrations/113_helper_and_targets.sql) |
+| acct_user_scopes | legal_business_id | acct_legal_businesses | id | [migrations/114_user_work_scope.sql](../../migrations/114_user_work_scope.sql) |
+| acct_change_settlements | legal_business_id | acct_legal_businesses | id | [migrations/116_cash_handover.sql](../../migrations/116_cash_handover.sql) |
+| acct_bank_reports | legal_business_id | acct_legal_businesses | id | [migrations/121_bank_reports.sql](../../migrations/121_bank_reports.sql) |
+| acct_positions | legal_business_id | acct_legal_businesses | id | [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) |
+| acct_position_revisions | legal_business_id | acct_legal_businesses | id | [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) |
+| acct_position_changes | legal_business_id | acct_legal_businesses | id | [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) |
+| acct_bank_packs | legal_business_id | acct_legal_businesses | id | [migrations/128_bank_packs.sql](../../migrations/128_bank_packs.sql) |
+| acct_cash_deposits | legal_business_id | acct_legal_businesses | id | [migrations/131_cash_deposits.sql](../../migrations/131_cash_deposits.sql) |
+| acct_loan_paper_items | legal_business_id | acct_legal_businesses | id | [migrations/132_loan_papers.sql](../../migrations/132_loan_papers.sql) |
+| acct_quality_issues | legal_business_id | acct_legal_businesses | id | [migrations/133_quality_issues.sql](../../migrations/133_quality_issues.sql) |
+| acct_quality_docs | legal_business_id | acct_legal_businesses | id | [migrations/134_quality_documents.sql](../../migrations/134_quality_documents.sql) |
+| acct_quality_doc_versions | doc_id | acct_quality_docs | id | [migrations/134_quality_documents.sql](../../migrations/134_quality_documents.sql) |
+| acct_operation_keys | legal_business_id | acct_legal_businesses | id | [migrations/135_operation_keys.sql](../../migrations/135_operation_keys.sql) |
+| acct_payment_transfers | legal_business_id | acct_legal_businesses | id | [migrations/139_payment_transfers_and_receipt_uploads.sql](../../migrations/139_payment_transfers_and_receipt_uploads.sql) |
+| acct_payment_transfer_parts | legal_business_id | acct_legal_businesses | id | [migrations/139_payment_transfers_and_receipt_uploads.sql](../../migrations/139_payment_transfers_and_receipt_uploads.sql) |
+| acct_whatsapp_inbox | legal_business_id | acct_legal_businesses | id | [migrations/143_ai_draft_key_and_whatsapp_inbox.sql](../../migrations/143_ai_draft_key_and_whatsapp_inbox.sql) |
+| acct_whatsapp_inbox_history | inbox_id | acct_whatsapp_inbox | id | [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql) |
+| acct_ai_requests | legal_business_id | acct_legal_businesses | id | [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql) |
+| acct_personal_settings | legal_business_id | acct_legal_businesses | id | [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) |
+| acct_personal_start_balances | legal_business_id | acct_legal_businesses | id | [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) |
+| acct_personal_notes | legal_business_id | acct_legal_businesses | id | [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) |
+| acct_personal_note_updates | note_id | acct_personal_notes | id | [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) |
+| acct_ai_request_actions | legal_business_id | acct_legal_businesses | id | [migrations/147_ai_action_plans_and_reply_sending.sql](../../migrations/147_ai_action_plans_and_reply_sending.sql) |
+| acct_personal_form16 | legal_business_id | acct_legal_businesses | id | [migrations/150_personal_form16.sql](../../migrations/150_personal_form16.sql) |
+| acct_scheduled_payments | legal_business_id | acct_legal_businesses | id | [migrations/151_scheduled_payments.sql](../../migrations/151_scheduled_payments.sql) |
+| acct_festivals | legal_business_id | acct_legal_businesses | id | [migrations/154_festivals_and_place_budgets.sql](../../migrations/154_festivals_and_place_budgets.sql) |
+| acct_place_budgets | legal_business_id | acct_legal_businesses | id | [migrations/154_festivals_and_place_budgets.sql](../../migrations/154_festivals_and_place_budgets.sql) |
+| acct_personal_history | legal_business_id | acct_legal_businesses | id | [migrations/156_private_history.sql](../../migrations/156_private_history.sql) |
 
 ## Logical relationships requiring application enforcement
 

@@ -2,7 +2,7 @@
 
 Source-derived: base schema (through migration 040), followed by migrations 041–078. These are exact CREATE/ALTER definitions, not a database introspection or a flattened final schema. Read later ALTER statements to determine a column’s latest type/default and indexes. DML backfills, triggers and seed records remain in the linked SQL sources. No migrations were executed. The base dump identifies MariaDB 11.8.9; MySQL compatibility must not be assumed.
 
-Tables with CREATE definitions: **166**. Explicit foreign-key declarations extracted: **193**.
+Tables with CREATE definitions: **203**. Explicit foreign-key declarations extracted: **228**.
 
 ## acct_account_map
 
@@ -361,6 +361,84 @@ Change: [migrations/103_ai_draft_outcome.sql](../../migrations/103_ai_draft_outc
 ALTER TABLE acct_ai_drafts ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0;
 ```
 
+Change: [migrations/143_ai_draft_key_and_whatsapp_inbox.sql](../../migrations/143_ai_draft_key_and_whatsapp_inbox.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD COLUMN IF NOT EXISTS draft_key CHAR(64) NULL;
+```
+
+Change: [migrations/143_ai_draft_key_and_whatsapp_inbox.sql](../../migrations/143_ai_draft_key_and_whatsapp_inbox.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD UNIQUE KEY IF NOT EXISTS uq_ai_drafts_key (legal_business_id, draft_key);
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD COLUMN IF NOT EXISTS source_ref VARCHAR(140) NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_ai_drafts ADD KEY IF NOT EXISTS idx_ai_drafts_source_ref (legal_business_id, source_ref);
+```
+
+## acct_ai_request_actions
+
+Definition: [migrations/147_ai_action_plans_and_reply_sending.sql](../../migrations/147_ai_action_plans_and_reply_sending.sql) (line 14)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_ai_request_actions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  source_ref VARCHAR(140) NOT NULL,                   -- wa:<message id> or chat:<request id>
+  seq INT UNSIGNED NOT NULL,                          -- 1, 2, 3... in the order first written down
+  kind VARCHAR(20) NOT NULL,                          -- the draft kind this action needs
+  summary VARCHAR(300) NOT NULL,
+  draft_id BIGINT UNSIGNED NULL,                      -- the draft that did it (NULL: still to do)
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_ai_request_action (legal_business_id, source_ref, seq),
+  CONSTRAINT fk_ai_request_actions_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/148_ai_action_expected_facts.sql](../../migrations/148_ai_action_expected_facts.sql)
+
+```sql
+ALTER TABLE acct_ai_request_actions ADD COLUMN IF NOT EXISTS expected_json VARCHAR(500) NULL;
+```
+
+## acct_ai_requests
+
+Definition: [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql) (line 16)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_ai_requests (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  request_ref VARCHAR(80) NOT NULL,                   -- the reference the chat screen gives each request
+  user_id BIGINT UNSIGNED NULL,
+  status ENUM('WORKING','DONE','FAILED') NOT NULL DEFAULT 'WORKING',
+  attempts INT UNSIGNED NOT NULL DEFAULT 1,
+  answer_text TEXT NULL,                              -- the answer given, shown again if the same request comes back
+  last_error VARCHAR(300) NULL,
+  started_at DATETIME NOT NULL,
+  finished_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_ai_requests_ref (legal_business_id, request_ref),
+  CONSTRAINT fk_ai_requests_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/147_ai_action_plans_and_reply_sending.sql](../../migrations/147_ai_action_plans_and_reply_sending.sql)
+
+```sql
+ALTER TABLE acct_ai_requests ADD COLUMN IF NOT EXISTS tools_used VARCHAR(500) NULL;
+```
+
 ## acct_amendment_evidence_reviews
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 177)
@@ -427,6 +505,18 @@ Change: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql)
 ```sql
 ALTER TABLE `acct_app_users`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+```
+
+Change: [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql)
+
+```sql
+ALTER TABLE acct_app_users MODIFY email VARCHAR(190) NULL;
+```
+
+Change: [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql)
+
+```sql
+ALTER TABLE acct_app_users ADD COLUMN IF NOT EXISTS phone VARCHAR(10) NULL;
 ```
 
 ## acct_approval_handouts
@@ -531,6 +621,12 @@ CREATE TABLE IF NOT EXISTS acct_approval_requests (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_approval_status (legal_business_id, status, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+Change: [migrations/136_approval_post_attempt.sql](../../migrations/136_approval_post_attempt.sql)
+
+```sql
+ALTER TABLE acct_approval_requests ADD COLUMN IF NOT EXISTS post_attempt INT UNSIGNED NOT NULL DEFAULT 0;
 ```
 
 ## acct_asset_dep_runs
@@ -816,6 +912,31 @@ ALTER TABLE `acct_bank_evidence`
   ADD CONSTRAINT `fk_bank_evidence_account` FOREIGN KEY (`bank_account_id`) REFERENCES `acct_bank_accounts` (`id`);
 ```
 
+## acct_bank_packs
+
+Definition: [migrations/128_bank_packs.sql](../../migrations/128_bank_packs.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_bank_packs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  pack_month CHAR(7) NOT NULL,                       -- YYYY-MM
+  version INT UNSIGNED NOT NULL,                     -- 1, 2, 3 ... per month
+  figures_json MEDIUMTEXT NOT NULL,                  -- the pack exactly as saved
+  note VARCHAR(500) NULL,                            -- why a new version was made
+  sent_to VARCHAR(200) NULL,
+  sent_at TIMESTAMP NULL,
+  sent_by BIGINT UNSIGNED NULL,
+  status ENUM('ACTIVE','INACTIVE') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_bank_packs_version (legal_business_id, pack_month, version),
+  KEY idx_bank_packs_business (legal_business_id, status),
+  CONSTRAINT fk_bank_packs_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_bank_reconcile_checks
 
 Definition: [migrations/100_bank_reconcile.sql](../../migrations/100_bank_reconcile.sql) (line 18)
@@ -852,6 +973,35 @@ CREATE TABLE IF NOT EXISTS acct_bank_reconcile_ticks (
   UNIQUE KEY uq_bank_tick_line (legal_business_id, journal_line_id),
   KEY idx_bank_tick_account (legal_business_id, bank_account_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+## acct_bank_reports
+
+Definition: [migrations/121_bank_reports.sql](../../migrations/121_bank_reports.sql) (line 6)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_bank_reports (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  inputs_json TEXT NOT NULL,
+  reviewed_by BIGINT UNSIGNED NULL,
+  reviewed_at TIMESTAMP NULL,
+  status ENUM('ACTIVE','INACTIVE') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by BIGINT UNSIGNED NULL,
+  updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_bank_reports_business (legal_business_id, status),
+  CONSTRAINT fk_bank_reports_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/127_bank_report_chapters.sql](../../migrations/127_bank_report_chapters.sql)
+
+```sql
+ALTER TABLE acct_bank_reports ADD COLUMN IF NOT EXISTS chapters_json MEDIUMTEXT NULL;
 ```
 
 ## acct_bank_statement_lines
@@ -1000,6 +1150,42 @@ CREATE TABLE IF NOT EXISTS acct_bot_messages (
   KEY idx_bot_msg_conv (conversation_id, id),
   KEY idx_bot_msg_kind (legal_business_id, kind, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS reply_to VARCHAR(100) NULL;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS send_status VARCHAR(10) NULL;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS sending_at TIMESTAMP NULL;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS sent_wa_id VARCHAR(128) NULL;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS media_url VARCHAR(500) NULL;
+```
+
+Change: [migrations/149_bot_reply_states.sql](../../migrations/149_bot_reply_states.sql)
+
+```sql
+ALTER TABLE acct_bot_messages ADD COLUMN IF NOT EXISTS send_error VARCHAR(300) NULL;
 ```
 
 ## acct_branches
@@ -1330,6 +1516,34 @@ Change: [migrations/076_owner_accounts_cash_destinations.sql](../../migrations/0
 ALTER TABLE acct_cash_closings ADD COLUMN IF NOT EXISTS taken_owner_account_id BIGINT UNSIGNED NULL;
 ```
 
+## acct_cash_deposits
+
+Definition: [migrations/131_cash_deposits.sql](../../migrations/131_cash_deposits.sql) (line 7)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_cash_deposits (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  deposit_no VARCHAR(40) NOT NULL,
+  cash_account_id BIGINT UNSIGNED NOT NULL,
+  bank_account_id BIGINT UNSIGNED NOT NULL,
+  deposit_date DATE NOT NULL,
+  amount DECIMAL(18,2) NOT NULL,
+  reference VARCHAR(120) NULL,                      -- deposit slip or UTR number
+  note VARCHAR(300) NULL,
+  status ENUM('ACTIVE','CANCELLED') NOT NULL DEFAULT 'ACTIVE',
+  cancel_reason VARCHAR(300) NULL,
+  cancelled_by BIGINT UNSIGNED NULL,
+  cancelled_at TIMESTAMP NULL,
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_cash_deposits_no (legal_business_id, deposit_no),
+  KEY idx_cash_deposits_drawer (legal_business_id, cash_account_id, deposit_date),
+  CONSTRAINT fk_cash_deposits_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_cash_note_log
 
 Definition: [migrations/072_cash_note_log.sql](../../migrations/072_cash_note_log.sql) (line 4)
@@ -1348,6 +1562,43 @@ CREATE TABLE IF NOT EXISTS acct_cash_note_log (
   KEY idx_cash_note_log (legal_business_id, cash_account_id, moved_on),
   KEY idx_cash_note_sale (sale_id)
 );
+```
+
+Change: [migrations/116_cash_handover.sql](../../migrations/116_cash_handover.sql)
+
+```sql
+ALTER TABLE acct_cash_note_log ADD COLUMN IF NOT EXISTS source_type VARCHAR(30) NULL AFTER sale_id;
+```
+
+Change: [migrations/116_cash_handover.sql](../../migrations/116_cash_handover.sql)
+
+```sql
+ALTER TABLE acct_cash_note_log ADD COLUMN IF NOT EXISTS source_id BIGINT UNSIGNED NULL AFTER source_type;
+```
+
+## acct_change_settlements
+
+Definition: [migrations/116_cash_handover.sql](../../migrations/116_cash_handover.sql) (line 11)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_change_settlements (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  cash_account_id BIGINT UNSIGNED NOT NULL,
+  bank_account_id BIGINT UNSIGNED NOT NULL,
+  direction ENUM('CASH_TO_BANK','BANK_TO_CASH') NOT NULL,
+  amount DECIMAL(18,2) NOT NULL,
+  moved_on DATE NOT NULL,
+  source_type VARCHAR(30) NOT NULL,
+  source_id BIGINT UNSIGNED NOT NULL,
+  note VARCHAR(200) NULL,
+  status ENUM('RECORDED','CANCELLED') NOT NULL DEFAULT 'RECORDED',
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_change_settlements_drawer (legal_business_id, cash_account_id, moved_on),
+  KEY idx_change_settlements_source (legal_business_id, source_type, source_id),
+  CONSTRAINT fk_change_settlements_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_chart_of_accounts
@@ -1744,6 +1995,28 @@ ALTER TABLE `acct_document_sequences`
   ADD CONSTRAINT `fk_document_sequence_business` FOREIGN KEY (`legal_business_id`) REFERENCES `acct_legal_businesses` (`id`);
 ```
 
+## acct_document_signatures
+
+Definition: [migrations/119_esignatures.sql](../../migrations/119_esignatures.sql) (line 7)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_document_signatures (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  doc_type VARCHAR(30) NOT NULL,
+  doc_id BIGINT UNSIGNED NOT NULL,
+  check_code VARCHAR(20) NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  person_label VARCHAR(150) NULL,
+  signed_by_name VARCHAR(150) NOT NULL,
+  signed_by_title VARCHAR(150) NULL,
+  signed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_doc_sig_doc (legal_business_id, doc_type, doc_id),
+  UNIQUE KEY uq_doc_sig_code (check_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_employee_documents
 
 Definition: [migrations/093_staff_folder_and_papers.sql](../../migrations/093_staff_folder_and_papers.sql) (line 14)
@@ -1974,6 +2247,24 @@ Change: [migrations/095_staff_id_and_contact.sql](../../migrations/095_staff_id_
 ALTER TABLE acct_employees ADD UNIQUE KEY IF NOT EXISTS uq_employee_code (legal_business_id, employee_code);
 ```
 
+Change: [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS user_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/111_staff_requests.sql](../../migrations/111_staff_requests.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS reports_to_employee_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/117_staff_photo.sql](../../migrations/117_staff_photo.sql)
+
+```sql
+ALTER TABLE acct_employees ADD COLUMN IF NOT EXISTS photo_key VARCHAR(60) NULL;
+```
+
 ## acct_expense_payments
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 675)
@@ -2035,6 +2326,29 @@ Change: [migrations/076_owner_accounts_cash_destinations.sql](../../migrations/0
 
 ```sql
 ALTER TABLE acct_expense_payments ADD COLUMN IF NOT EXISTS owner_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/118_advance_taken_off_salary.sql](../../migrations/118_advance_taken_off_salary.sql)
+
+```sql
+ALTER TABLE acct_expense_payments DROP CONSTRAINT IF EXISTS chk_exp_pay_source;
+```
+
+## acct_expense_shares
+
+Definition: [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) (line 42)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_expense_shares (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  expense_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  amount DECIMAL(18,2) NOT NULL,
+  KEY idx_expense_shares_expense (legal_business_id, expense_id),
+  CONSTRAINT fk_expense_shares_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_expenses
@@ -2141,6 +2455,28 @@ Change: [migrations/090_gst.sql](../../migrations/090_gst.sql)
 
 ```sql
 ALTER TABLE acct_expenses ADD COLUMN IF NOT EXISTS igst_amount DECIMAL(14,2) NOT NULL DEFAULT 0;
+```
+
+## acct_festivals
+
+Definition: [migrations/154_festivals_and_place_budgets.sql](../../migrations/154_festivals_and_place_budgets.sql) (line 15)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_festivals (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  festival_name VARCHAR(80) NOT NULL,
+  starts_on DATE NOT NULL,
+  ends_on DATE NOT NULL,
+  status ENUM('ACTIVE','REMOVED') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  removed_by BIGINT UNSIGNED NULL,
+  removed_at TIMESTAMP NULL,
+  PRIMARY KEY (id),
+  KEY idx_festivals_business (legal_business_id, status, starts_on),
+  CONSTRAINT fk_festivals_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_financial_scenarios
@@ -2515,6 +2851,18 @@ Change: [migrations/047_investor_returns.sql](../../migrations/047_investor_retu
 ```sql
 ALTER TABLE acct_funding_transactions
   ADD COLUMN IF NOT EXISTS return_treatment ENUM('PROFIT_SHARE','COST') NULL;
+```
+
+Change: [migrations/130_person_links_paid_to.sql](../../migrations/130_person_links_paid_to.sql)
+
+```sql
+ALTER TABLE acct_funding_transactions ADD COLUMN IF NOT EXISTS paid_to_bank_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/130_person_links_paid_to.sql](../../migrations/130_person_links_paid_to.sql)
+
+```sql
+ALTER TABLE acct_funding_transactions ADD COLUMN IF NOT EXISTS transfer_no VARCHAR(30) NULL;
 ```
 
 ## acct_gst_payments
@@ -3141,6 +3489,32 @@ CREATE TABLE IF NOT EXISTS acct_letter_templates (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
+## acct_loan_paper_items
+
+Definition: [migrations/132_loan_papers.sql](../../migrations/132_loan_papers.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_loan_paper_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  paper_key VARCHAR(40) NOT NULL,                  -- a standard paper (KYC_PAN, ITR ...) or CUSTOM
+  custom_name VARCHAR(150) NULL,                   -- name of a paper the bank added (CUSTOM)
+  document_id BIGINT UNSIGNED NULL,                -- the uploaded business document
+  period_label VARCHAR(60) NULL,                   -- e.g. FY 2025-26, Apr 2026 to Nov 2026, Main Road shop
+  expires_on DATE NULL,
+  not_needed TINYINT(1) NOT NULL DEFAULT 0,        -- the bank does not need this paper from us
+  note VARCHAR(300) NULL,
+  status ENUM('ACTIVE','REMOVED') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  removed_by BIGINT UNSIGNED NULL,
+  removed_at TIMESTAMP NULL,
+  PRIMARY KEY (id),
+  KEY idx_loan_papers (legal_business_id, status, paper_key),
+  CONSTRAINT fk_loan_papers_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_loan_year_figures
 
 Definition: [migrations/089_tax_and_year_end.sql](../../migrations/089_tax_and_year_end.sql) (line 73)
@@ -3603,6 +3977,55 @@ ALTER TABLE `acct_opening_investor_bank_balances`
   ADD KEY `idx_opening_investor_bank_business` (`legal_business_id`,`bank_account_id`);
 ```
 
+## acct_opening_stock
+
+Definition: [migrations/122_opening_stock.sql](../../migrations/122_opening_stock.sql) (line 6)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_opening_stock (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NOT NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  location_id BIGINT UNSIGNED NOT NULL,
+  entry_no VARCHAR(60) NOT NULL,
+  entry_date DATE NOT NULL,
+  brought_by ENUM('OWNER','INVESTOR') NOT NULL DEFAULT 'OWNER',
+  funding_party_id BIGINT UNSIGNED NULL,
+  funding_agreement_id BIGINT UNSIGNED NULL,
+  line_count INT UNSIGNED NOT NULL DEFAULT 0,
+  total_cost DECIMAL(18,2) NOT NULL DEFAULT 0,
+  remarks VARCHAR(500) NULL,
+  status ENUM('POSTED','VOID') NOT NULL DEFAULT 'POSTED',
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_opening_stock_no (legal_business_id, entry_no),
+  KEY idx_opening_stock_place (legal_business_id, location_id, entry_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_operation_keys
+
+Definition: [migrations/135_operation_keys.sql](../../migrations/135_operation_keys.sql) (line 11)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_operation_keys (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  op_key VARCHAR(80) NOT NULL,                 -- e.g. approval-12, ai-draft-40
+  record_type VARCHAR(40) NULL,                -- EXPENSE, SUPPLIER_PAYMENT, PURCHASE, ...
+  record_id BIGINT UNSIGNED NULL,
+  record_no VARCHAR(60) NULL,                  -- the number people read (EXP-..., PAY-...)
+  link VARCHAR(300) NULL,                      -- where the record opens
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_operation_key (legal_business_id, op_key),
+  CONSTRAINT fk_operation_keys_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_owner_accounts
 
 Definition: [migrations/076_owner_accounts_cash_destinations.sql](../../migrations/076_owner_accounts_cash_destinations.sql) (line 3)
@@ -3737,6 +4160,18 @@ Change: [migrations/076_owner_accounts_cash_destinations.sql](../../migrations/0
 ALTER TABLE acct_owner_money ADD COLUMN IF NOT EXISTS owner_account_id BIGINT UNSIGNED NULL;
 ```
 
+Change: [migrations/129_owner_money_place.sql](../../migrations/129_owner_money_place.sql)
+
+```sql
+ALTER TABLE acct_owner_money ADD COLUMN IF NOT EXISTS division_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/129_owner_money_place.sql](../../migrations/129_owner_money_place.sql)
+
+```sql
+ALTER TABLE acct_owner_money ADD COLUMN IF NOT EXISTS branch_id BIGINT UNSIGNED NULL;
+```
+
 ## acct_party_setoff_lines
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 1430)
@@ -3765,6 +4200,13 @@ Change: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql)
 ```sql
 ALTER TABLE `acct_party_setoff_lines`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+```
+
+Change: [migrations/155_automatic_setoffs.sql](../../migrations/155_automatic_setoffs.sql)
+
+```sql
+ALTER TABLE acct_party_setoff_lines
+  ADD INDEX IF NOT EXISTS idx_party_setoff_doc (side, doc_id);
 ```
 
 ## acct_party_setoffs
@@ -3804,6 +4246,23 @@ ALTER TABLE `acct_party_setoffs`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
 ```
 
+Change: [migrations/155_automatic_setoffs.sql](../../migrations/155_automatic_setoffs.sql)
+
+```sql
+ALTER TABLE acct_party_setoffs
+  MODIFY status ENUM('RECORDED','CANCELLED') NOT NULL DEFAULT 'RECORDED';
+```
+
+Change: [migrations/155_automatic_setoffs.sql](../../migrations/155_automatic_setoffs.sql)
+
+```sql
+ALTER TABLE acct_party_setoffs
+  ADD COLUMN IF NOT EXISTS is_auto TINYINT(1) NOT NULL DEFAULT 0 AFTER note,
+  ADD COLUMN IF NOT EXISTS cancelled_by BIGINT UNSIGNED NULL AFTER created_at,
+  ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP NULL AFTER cancelled_by,
+  ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(250) NULL AFTER cancelled_at;
+```
+
 ## acct_pay_components
 
 Definition: [migrations/088_payroll.sql](../../migrations/088_payroll.sql) (line 21)
@@ -3822,6 +4281,114 @@ CREATE TABLE IF NOT EXISTS acct_pay_components (
   PRIMARY KEY (id),
   UNIQUE KEY uq_pay_component (legal_business_id, code),
   CONSTRAINT fk_pay_components_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_payment_transfer_parts
+
+Definition: [migrations/139_payment_transfers_and_receipt_uploads.sql](../../migrations/139_payment_transfers_and_receipt_uploads.sql) (line 41)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_payment_transfer_parts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  transfer_id BIGINT UNSIGNED NOT NULL,
+  part_no INT UNSIGNED NOT NULL,
+  part_kind ENUM('SUPPLIER','CAPITAL','PROFIT') NOT NULL,
+  supplier_id BIGINT UNSIGNED NULL,
+  division_id BIGINT UNSIGNED NULL,
+  agreement_id BIGINT UNSIGNED NULL,
+  treatment VARCHAR(20) NULL,
+  amount DECIMAL(15,2) NOT NULL,
+  status ENUM('PENDING','SAVED','FAILED','CANCELLED') NOT NULL DEFAULT 'PENDING',
+  record_type VARCHAR(40) NULL,
+  record_no VARCHAR(40) NULL,
+  last_error VARCHAR(400) NULL,
+  attempts INT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_payment_transfer_part (legal_business_id, transfer_id, part_no),
+  KEY idx_payment_transfer_part_status (legal_business_id, status),
+  CONSTRAINT fk_payment_transfer_part_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/140_transfer_part_states_and_receipt_fingerprint.sql](../../migrations/140_transfer_part_states_and_receipt_fingerprint.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts MODIFY COLUMN status ENUM('PENDING','MAKING','SAVED','FAILED','CANCELLED','NEEDS_CHECK') NOT NULL DEFAULT 'PENDING';
+```
+
+Change: [migrations/140_transfer_part_states_and_receipt_fingerprint.sql](../../migrations/140_transfer_part_states_and_receipt_fingerprint.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts ADD COLUMN IF NOT EXISTS making_since TIMESTAMP NULL DEFAULT NULL;
+```
+
+Change: [migrations/141_transfer_attempt_and_checked_parts.sql](../../migrations/141_transfer_attempt_and_checked_parts.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts MODIFY COLUMN status ENUM('PENDING','MAKING','SAVED','FAILED','CANCELLED','NEEDS_CHECK','CHECKED') NOT NULL DEFAULT 'PENDING';
+```
+
+Change: [migrations/141_transfer_attempt_and_checked_parts.sql](../../migrations/141_transfer_attempt_and_checked_parts.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts ADD COLUMN IF NOT EXISTS making_attempt CHAR(36) NULL DEFAULT NULL;
+```
+
+Change: [migrations/141_transfer_attempt_and_checked_parts.sql](../../migrations/141_transfer_attempt_and_checked_parts.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts ADD COLUMN IF NOT EXISTS checked_by BIGINT UNSIGNED NULL DEFAULT NULL;
+```
+
+Change: [migrations/141_transfer_attempt_and_checked_parts.sql](../../migrations/141_transfer_attempt_and_checked_parts.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts ADD COLUMN IF NOT EXISTS checked_at DATETIME NULL DEFAULT NULL;
+```
+
+Change: [migrations/141_transfer_attempt_and_checked_parts.sql](../../migrations/141_transfer_attempt_and_checked_parts.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts ADD COLUMN IF NOT EXISTS check_note VARCHAR(500) NULL DEFAULT NULL;
+```
+
+Change: [migrations/142_transfer_check_outcomes.sql](../../migrations/142_transfer_check_outcomes.sql)
+
+```sql
+ALTER TABLE acct_payment_transfer_parts MODIFY COLUMN status ENUM('PENDING','MAKING','SAVED','FAILED','CANCELLED','NEEDS_CHECK','CHECKED','CHECKED_PAID','CHECKED_NOT_PAID') NOT NULL DEFAULT 'PENDING';
+```
+
+## acct_payment_transfers
+
+Definition: [migrations/139_payment_transfers_and_receipt_uploads.sql](../../migrations/139_payment_transfers_and_receipt_uploads.sql) (line 16)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_payment_transfers (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  op_key VARCHAR(80) NOT NULL,
+  transfer_no VARCHAR(20) NOT NULL,
+  party_id BIGINT UNSIGNED NOT NULL,
+  payment_date DATE NOT NULL,
+  payment_method VARCHAR(20) NOT NULL,
+  source_bank_account_id BIGINT UNSIGNED NOT NULL,
+  paid_to_bank_account_id BIGINT UNSIGNED NOT NULL,
+  payment_reference VARCHAR(120) NULL,
+  remarks VARCHAR(400) NULL,
+  total_amount DECIMAL(15,2) NOT NULL,
+  status ENUM('STARTED','PARTLY_SAVED','SAVED','CLOSED') NOT NULL DEFAULT 'STARTED',
+  attempts INT UNSIGNED NOT NULL DEFAULT 0,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_payment_transfer_key (legal_business_id, op_key),
+  UNIQUE KEY uq_payment_transfer_no (legal_business_id, transfer_no),
+  KEY idx_payment_transfer_party (legal_business_id, party_id, status),
+  CONSTRAINT fk_payment_transfer_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
@@ -3914,6 +4481,79 @@ CREATE TABLE IF NOT EXISTS acct_personal_entries (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
+Change: [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql)
+
+```sql
+ALTER TABLE acct_personal_entries MODIFY COLUMN kind ENUM('INCOME','EXPENSE','TRANSFER','LOAN_GIVEN','LOAN_TAKEN','LOAN_RECEIVED','LOAN_PAID','INVEST','REDEEM','ADJUST_IN','ADJUST_OUT') NOT NULL;
+```
+
+## acct_personal_form16
+
+Definition: [migrations/150_personal_form16.sql](../../migrations/150_personal_form16.sql) (line 9)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_form16 (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  tax_year SMALLINT UNSIGNED NOT NULL,            -- 2026 = 1 April 2026 to 31 March 2027
+  employer_name VARCHAR(150) NOT NULL,
+  employer_tan VARCHAR(10) NULL,
+  period_from DATE NULL,                          -- months worked there in that tax year
+  period_to DATE NULL,
+  gross_salary DECIMAL(14,2) NOT NULL DEFAULT 0,
+  exemptions DECIMAL(14,2) NOT NULL DEFAULT 0,     -- allowances exempt (few under the new regime)
+  standard_deduction DECIMAL(14,2) NOT NULL DEFAULT 0,
+  taxable_salary DECIMAL(14,2) NOT NULL DEFAULT 0, -- income from salary as Form 16 Part B states it
+  tds DECIMAL(14,2) NOT NULL DEFAULT 0,            -- tax the employer deducted and paid
+  file_key VARCHAR(64) NULL,                       -- the uploaded PDF, kept privately
+  file_name VARCHAR(200) NULL,
+  file_size INT UNSIGNED NULL,
+  file_sha256 CHAR(64) NULL,
+  read_by_assistant TINYINT(1) NOT NULL DEFAULT 0, -- figures first filled by the assistant, then checked by the owner
+  status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE',     -- ACTIVE, REMOVED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_form16_owner (legal_business_id, owner_user_id, tax_year, status),
+  CONSTRAINT fk_form16_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/152_form16_other_deductions.sql](../../migrations/152_form16_other_deductions.sql)
+
+```sql
+ALTER TABLE acct_personal_form16 ADD COLUMN IF NOT EXISTS other_deductions DECIMAL(14,2) NOT NULL DEFAULT 0 AFTER standard_deduction;
+```
+
+Change: [migrations/153_due_to_pay_remainders_and_form16_files.sql](../../migrations/153_due_to_pay_remainders_and_form16_files.sql)
+
+```sql
+ALTER TABLE acct_personal_form16 MODIFY COLUMN file_key VARCHAR(160) NULL;
+```
+
+## acct_personal_history
+
+Definition: [migrations/156_private_history.sql](../../migrations/156_private_history.sql) (line 14)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_history (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  action VARCHAR(80) NOT NULL,
+  subject_type VARCHAR(80) NOT NULL,
+  subject_id BIGINT UNSIGNED NULL,
+  details_json LONGTEXT NULL,
+  source_audit_id BIGINT UNSIGNED NULL,          -- the shared history line this was moved from (file 156), else NULL
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_personal_history_source (source_audit_id),
+  KEY idx_personal_history_owner (legal_business_id, owner_user_id, subject_type, subject_id),
+  CONSTRAINT fk_personal_history_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_personal_investments
 
 Definition: [migrations/098_personal_money.sql](../../migrations/098_personal_money.sql) (line 39)
@@ -3959,6 +4599,184 @@ CREATE TABLE IF NOT EXISTS acct_personal_loans (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_personal_loans_owner (legal_business_id, owner_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_note_updates
+
+Definition: [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) (line 56)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_note_updates (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  note_id BIGINT UNSIGNED NOT NULL,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  noted_on DATE NOT NULL,
+  words TEXT NULL,                                    -- a thought added on that date
+  status_from VARCHAR(10) NULL,                       -- the stage it moved from and to, when it moved
+  status_to VARCHAR(10) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_personal_note_updates (note_id, id),
+  CONSTRAINT fk_personal_note_updates_note FOREIGN KEY (note_id) REFERENCES acct_personal_notes (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_notes
+
+Definition: [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) (line 39)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_notes (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  noted_on DATE NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  body TEXT NULL,
+  kind ENUM('BUSINESS','PERSONAL','INVESTMENT','OTHER') NOT NULL DEFAULT 'OTHER',
+  status ENUM('IDEA','PLANNED','DOING','DONE','DROPPED') NOT NULL DEFAULT 'IDEA',
+  target_date DATE NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_personal_notes_owner (legal_business_id, owner_user_id, noted_on),
+  CONSTRAINT fk_personal_notes_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_settings
+
+Definition: [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) (line 15)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_settings (
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  start_date DATE NULL,                               -- My money counts from this date; entries before it are refused
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (legal_business_id, owner_user_id),
+  CONSTRAINT fk_personal_settings_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_personal_start_balances
+
+Definition: [migrations/146_my_money_start_and_plans.sql](../../migrations/146_my_money_start_and_plans.sql) (line 24)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_personal_start_balances (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  owner_user_id BIGINT UNSIGNED NOT NULL,
+  account_id BIGINT UNSIGNED NOT NULL,
+  start_date DATE NOT NULL,
+  balance DECIMAL(14,2) NOT NULL,                     -- the balance typed for the morning of the start date (a card: below zero when owed)
+  found_balance DECIMAL(14,2) NOT NULL,               -- what My money had for that morning when it was typed
+  entry_id BIGINT UNSIGNED NULL,                      -- the correcting line, when they differed
+  set_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_personal_start_balance (legal_business_id, owner_user_id, account_id, start_date),
+  CONSTRAINT fk_personal_start_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_place_budgets
+
+Definition: [migrations/154_festivals_and_place_budgets.sql](../../migrations/154_festivals_and_place_budgets.sql) (line 31)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_place_budgets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  month CHAR(7) NOT NULL,
+  budget_level ENUM('DIVISION','GROUP') NOT NULL,
+  division_id BIGINT UNSIGNED NOT NULL DEFAULT 0,      -- 0 for the group
+  sales_target BIGINT NOT NULL DEFAULT 0,              -- paise
+  expense_limit BIGINT NOT NULL DEFAULT 0,             -- paise
+  updated_by BIGINT UNSIGNED NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_place_budget (legal_business_id, month, budget_level, division_id),
+  CONSTRAINT fk_place_budgets_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_position_changes
+
+Definition: [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) (line 55)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_position_changes (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  position_id BIGINT UNSIGNED NOT NULL,
+  what VARCHAR(500) NOT NULL,
+  revision_id BIGINT UNSIGNED NULL,
+  changed_by BIGINT UNSIGNED NULL,
+  changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_position_change_open (legal_business_id, revision_id),
+  KEY idx_position_change_seat (legal_business_id, position_id),
+  CONSTRAINT fk_position_change_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_position_revisions
+
+Definition: [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) (line 39)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_position_revisions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  revision_no INT UNSIGNED NOT NULL,
+  summary VARCHAR(500) NOT NULL,
+  approved_by_name VARCHAR(150) NOT NULL,
+  approved_on DATE NOT NULL,
+  effective_from DATE NOT NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_position_revision (legal_business_id, revision_no),
+  CONSTRAINT fk_position_revision_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_positions
+
+Definition: [migrations/126_reporting_structure.sql](../../migrations/126_reporting_structure.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_positions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  position_code VARCHAR(30) NOT NULL,
+  unit_kind ENUM('GROUP','DIVISION','BRANCH','OTHER') NOT NULL DEFAULT 'GROUP',
+  division_id BIGINT UNSIGNED NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  unit_name VARCHAR(120) NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  reports_to_position_id BIGINT UNSIGNED NULL,
+  functional_to_position_id BIGINT UNSIGNED NULL,
+  functional_note VARCHAR(200) NULL,
+  responsibility TEXT NULL,
+  staffing ENUM('CONFIRMED','VACANT','PLANNED','TO_CONFIRM') NOT NULL DEFAULT 'TO_CONFIRM',
+  holder_employee_id BIGINT UNSIGNED NULL,
+  acting_employee_id BIGINT UNSIGNED NULL,
+  acting_approved_by VARCHAR(150) NULL,
+  acting_approved_on DATE NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  status ENUM('ACTIVE','CLOSED') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_position_code (legal_business_id, position_code),
+  KEY idx_position_parent (legal_business_id, reports_to_position_id),
+  KEY idx_position_holder (legal_business_id, holder_employee_id),
+  CONSTRAINT fk_position_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
@@ -4139,6 +4957,12 @@ Change: [migrations/071_serials.sql](../../migrations/071_serials.sql)
 
 ```sql
 ALTER TABLE acct_product_variants ADD COLUMN IF NOT EXISTS track_serial TINYINT(1) NOT NULL DEFAULT 0;
+```
+
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_product_variants ADD COLUMN IF NOT EXISTS track_batches TINYINT(1) NOT NULL DEFAULT 0;
 ```
 
 ## acct_products
@@ -4450,6 +5274,18 @@ Change: [migrations/070_lots.sql](../../migrations/070_lots.sql)
 ALTER TABLE acct_purchase_lines ADD COLUMN IF NOT EXISTS lot_no VARCHAR(60) NULL;
 ```
 
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_purchase_lines ADD COLUMN IF NOT EXISTS expiry_date DATE NULL;
+```
+
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_purchase_lines ADD COLUMN IF NOT EXISTS mrp DECIMAL(12,2) NULL;
+```
+
 ## acct_purchase_order_lines
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 1660)
@@ -4616,6 +5452,110 @@ Change: [migrations/076_owner_accounts_cash_destinations.sql](../../migrations/0
 
 ```sql
 ALTER TABLE acct_purchase_payments ADD COLUMN IF NOT EXISTS owner_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/130_person_links_paid_to.sql](../../migrations/130_person_links_paid_to.sql)
+
+```sql
+ALTER TABLE acct_purchase_payments ADD COLUMN IF NOT EXISTS paid_to_bank_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/130_person_links_paid_to.sql](../../migrations/130_person_links_paid_to.sql)
+
+```sql
+ALTER TABLE acct_purchase_payments ADD COLUMN IF NOT EXISTS transfer_no VARCHAR(30) NULL;
+```
+
+## acct_quality_doc_versions
+
+Definition: [migrations/134_quality_documents.sql](../../migrations/134_quality_documents.sql) (line 27)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_quality_doc_versions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  doc_id BIGINT UNSIGNED NOT NULL,
+  version_no INT UNSIGNED NOT NULL,
+  body MEDIUMTEXT NULL,                              -- the text, when written in the app
+  business_document_id BIGINT UNSIGNED NULL,         -- or an uploaded file (Business documents)
+  change_note VARCHAR(300) NOT NULL,
+  status ENUM('DRAFT','CURRENT','REPLACED','REJECTED') NOT NULL DEFAULT 'DRAFT',
+  prepared_by BIGINT UNSIGNED NOT NULL,
+  prepared_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  decided_by BIGINT UNSIGNED NULL,                   -- approved or rejected by
+  decided_at TIMESTAMP NULL,
+  decision_note VARCHAR(300) NULL,
+  review_due DATE NULL,                              -- set when approved
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_quality_doc_version (doc_id, version_no),
+  KEY idx_quality_doc_versions (legal_business_id, doc_id, status),
+  CONSTRAINT fk_quality_doc_versions_doc FOREIGN KEY (doc_id) REFERENCES acct_quality_docs (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_quality_docs
+
+Definition: [migrations/134_quality_documents.sql](../../migrations/134_quality_documents.sql) (line 7)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_quality_docs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  doc_code VARCHAR(30) NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  kind ENUM('PROCEDURE','FORM','WORK_INSTRUCTION','POLICY','PRICE_LIST','OTHER') NOT NULL,
+  keeper_user_id BIGINT UNSIGNED NULL,               -- keeps it up to date
+  review_months SMALLINT UNSIGNED NOT NULL DEFAULT 12,
+  status ENUM('ACTIVE','WITHDRAWN') NOT NULL DEFAULT 'ACTIVE',
+  withdraw_reason VARCHAR(300) NULL,
+  withdrawn_by BIGINT UNSIGNED NULL,
+  withdrawn_at TIMESTAMP NULL,
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_quality_docs_code (legal_business_id, doc_code),
+  KEY idx_quality_docs_status (legal_business_id, status),
+  CONSTRAINT fk_quality_docs_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_quality_issues
+
+Definition: [migrations/133_quality_issues.sql](../../migrations/133_quality_issues.sql) (line 7)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_quality_issues (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  issue_no VARCHAR(30) NOT NULL,
+  kind ENUM('CUSTOMER_COMPLAINT','SUPPLIER_PROBLEM','OUR_MISTAKE','AUDIT_FINDING') NOT NULL,
+  raised_on DATE NOT NULL,
+  division_id BIGINT UNSIGNED NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  customer_id BIGINT UNSIGNED NULL,
+  supplier_id BIGINT UNSIGNED NULL,
+  reference VARCHAR(80) NULL,                       -- bill number or anything to find it by
+  what_happened TEXT NOT NULL,
+  fixed_now TEXT NULL,                              -- correction (what was done right away)
+  why_happened TEXT NULL,                           -- root cause
+  action_plan TEXT NULL,                            -- corrective action
+  action_owner_id BIGINT UNSIGNED NULL,             -- the login who does it
+  action_due DATE NULL,
+  action_done_on DATE NULL,
+  check_result TEXT NULL,                           -- did it work (effectiveness)
+  status ENUM('OPEN','ACTION_PLANNED','CHECKING','CLOSED','CANCELLED') NOT NULL DEFAULT 'OPEN',
+  closed_on DATE NULL,
+  closed_by BIGINT UNSIGNED NULL,
+  cancel_reason VARCHAR(300) NULL,
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_quality_no (legal_business_id, issue_no),
+  KEY idx_quality_status (legal_business_id, status, action_due),
+  KEY idx_quality_place (legal_business_id, division_id, branch_id),
+  CONSTRAINT fk_quality_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_reel_tracks
@@ -4812,6 +5752,24 @@ Change: [migrations/090_gst.sql](../../migrations/090_gst.sql)
 
 ```sql
 ALTER TABLE acct_sales_headers ADD COLUMN IF NOT EXISTS shipping_igst DECIMAL(14,2) NOT NULL DEFAULT 0;
+```
+
+Change: [migrations/109_sold_by.sql](../../migrations/109_sold_by.sql)
+
+```sql
+ALTER TABLE acct_sales_headers ADD COLUMN IF NOT EXISTS sold_by_kind ENUM('OWNER','STAFF') NOT NULL DEFAULT 'OWNER';
+```
+
+Change: [migrations/109_sold_by.sql](../../migrations/109_sold_by.sql)
+
+```sql
+ALTER TABLE acct_sales_headers ADD COLUMN IF NOT EXISTS sold_by_employee_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/113_helper_and_targets.sql](../../migrations/113_helper_and_targets.sql)
+
+```sql
+ALTER TABLE acct_sales_headers ADD COLUMN IF NOT EXISTS helper_employee_id BIGINT UNSIGNED NULL AFTER sold_by_employee_id;
 ```
 
 ## acct_sales_lines
@@ -5147,6 +6105,59 @@ ALTER TABLE `acct_scenario_assumptions`
   ADD CONSTRAINT `acct_scenario_assumptions_ibfk_1` FOREIGN KEY (`scenario_id`) REFERENCES `acct_financial_scenarios` (`id`);
 ```
 
+## acct_scheduled_payments
+
+Definition: [migrations/151_scheduled_payments.sql](../../migrations/151_scheduled_payments.sql) (line 12)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_scheduled_payments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NULL,               -- the division of the expense, or the division paying the supplier
+  branch_id BIGINT UNSIGNED NULL,                 -- the expense's branch (staff of that branch see it)
+  kind VARCHAR(10) NOT NULL,                      -- EXPENSE (one confirmed expense) or SUPPLIER (a supplier's bills)
+  expense_id BIGINT UNSIGNED NULL,
+  supplier_id BIGINT UNSIGNED NULL,
+  amount DECIMAL(14,2) NOT NULL,
+  due_date DATE NOT NULL,                         -- the day it is planned to be paid
+  payment_source VARCHAR(20) NOT NULL,            -- planned: BUSINESS_BANK, BUSINESS_CASH, OWNER_PERSONAL, ...
+  payment_method VARCHAR(20) NOT NULL,            -- planned: CASH, UPI, BANK_TRANSFER, ...
+  bank_account_id BIGINT UNSIGNED NULL,
+  cash_account_id BIGINT UNSIGNED NULL,
+  note VARCHAR(300) NULL,
+  status VARCHAR(10) NOT NULL DEFAULT 'SCHEDULED', -- SCHEDULED, PAID, CANCELLED
+  paid_record_type VARCHAR(30) NULL,              -- EXPENSE_PAYMENT or SUPPLIER_PAYMENT
+  paid_record_id BIGINT UNSIGNED NULL,            -- the expense payment
+  paid_record_no VARCHAR(40) NULL,                -- the supplier payment number
+  paid_on DATE NULL,                              -- the day it was really paid (the payment's own date)
+  paid_by BIGINT UNSIGNED NULL,
+  cancelled_by BIGINT UNSIGNED NULL,
+  cancelled_at TIMESTAMP NULL,
+  cancel_reason VARCHAR(300) NULL,
+  version INT UNSIGNED NOT NULL DEFAULT 1,        -- raised on every change, so an old screen cannot overwrite a newer one
+  created_by BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_sched_due (legal_business_id, status, due_date),
+  KEY idx_sched_expense (legal_business_id, expense_id, status),
+  KEY idx_sched_supplier (legal_business_id, supplier_id, status),
+  CONSTRAINT fk_sched_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/153_due_to_pay_remainders_and_form16_files.sql](../../migrations/153_due_to_pay_remainders_and_form16_files.sql)
+
+```sql
+ALTER TABLE acct_scheduled_payments ADD COLUMN IF NOT EXISTS remainder_of BIGINT UNSIGNED NULL AFTER note;
+```
+
+Change: [migrations/153_due_to_pay_remainders_and_form16_files.sql](../../migrations/153_due_to_pay_remainders_and_form16_files.sql)
+
+```sql
+ALTER TABLE acct_scheduled_payments ADD UNIQUE KEY IF NOT EXISTS uq_sched_remainder_of (remainder_of);
+```
+
 ## acct_selling_prices
 
 Definition: [migrations/060_selling_prices.sql](../../migrations/060_selling_prices.sql) (line 3)
@@ -5472,6 +6483,98 @@ ALTER TABLE `acct_staff_advances`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
 ```
 
+## acct_staff_postings
+
+Definition: [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_staff_postings (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  from_date DATE NOT NULL,
+  to_date DATE NULL,
+  note VARCHAR(200) NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_staff_postings_person (legal_business_id, employee_id, from_date),
+  CONSTRAINT fk_staff_postings_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_staff_requests
+
+Definition: [migrations/111_staff_requests.sql](../../migrations/111_staff_requests.sql) (line 14)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_staff_requests (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  kind ENUM('LEAVE','ATTENDANCE_FIX','SHIFT_MOVE','ADVANCE') NOT NULL,
+  from_date DATE NULL,
+  to_date DATE NULL,
+  day_status ENUM('PRESENT','HALF_DAY','ABSENT','LEAVE','WEEKLY_OFF','HOLIDAY') NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  amount DECIMAL(18,2) NULL,
+  reason VARCHAR(300) NULL,
+  status ENUM('WAITING','APPROVED','REJECTED','CANCELLED') NOT NULL DEFAULT 'WAITING',
+  step ENUM('MANAGER','OWNER') NOT NULL DEFAULT 'MANAGER',
+  manager_employee_id BIGINT UNSIGNED NULL,
+  manager_decided_by BIGINT UNSIGNED NULL,
+  manager_decided_at TIMESTAMP NULL,
+  decided_by BIGINT UNSIGNED NULL,
+  decided_at TIMESTAMP NULL,
+  decision_note VARCHAR(300) NULL,
+  advance_id BIGINT UNSIGNED NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_staff_requests_person (legal_business_id, employee_id, created_at),
+  KEY idx_staff_requests_waiting (legal_business_id, status, step, manager_employee_id),
+  CONSTRAINT fk_staff_requests_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_staff_shift_moves
+
+Definition: [migrations/110_staff_postings_and_shifts.sql](../../migrations/110_staff_postings_and_shifts.sql) (line 28)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_staff_shift_moves (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  branch_id BIGINT UNSIGNED NOT NULL,
+  work_date DATE NOT NULL,
+  note VARCHAR(200) NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_shift_move_day (legal_business_id, employee_id, work_date),
+  KEY idx_shift_moves_branch (legal_business_id, branch_id, work_date),
+  CONSTRAINT fk_shift_moves_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_staff_targets
+
+Definition: [migrations/113_helper_and_targets.sql](../../migrations/113_helper_and_targets.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_staff_targets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  target_month CHAR(7) NOT NULL,
+  sales_target DECIMAL(18,2) NOT NULL,
+  updated_by BIGINT UNSIGNED NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_staff_target (legal_business_id, employee_id, target_month),
+  CONSTRAINT fk_staff_targets_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_statutory_login_views
 
 Definition: [migrations/091_staff_attendance_statutory.sql](../../migrations/091_staff_attendance_statutory.sql) (line 54)
@@ -5538,6 +6641,27 @@ CREATE TABLE IF NOT EXISTS acct_statutory_remittances (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
+## acct_stock_batches
+
+Definition: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql) (line 8)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_stock_batches (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NOT NULL,
+  variant_id BIGINT UNSIGNED NOT NULL,
+  batch_no VARCHAR(60) NOT NULL,
+  expiry_date DATE NULL,
+  mrp DECIMAL(12,2) NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_batch (legal_business_id, variant_id, batch_no, expiry_date),
+  KEY idx_batch_expiry (legal_business_id, division_id, expiry_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
 ## acct_stock_count_lines
 
 Definition: [db/base_schema_2026-10-28.sql](../../db/base_schema_2026-10-28.sql) (line 2017)
@@ -5578,6 +6702,27 @@ Change: [migrations/043_stock_finds.sql](../../migrations/043_stock_finds.sql)
 ALTER TABLE acct_stock_count_lines
   ADD COLUMN IF NOT EXISTS found TINYINT(1) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS find_id BIGINT UNSIGNED DEFAULT NULL;
+```
+
+Change: [migrations/125_stock_count_batches.sql](../../migrations/125_stock_count_batches.sql)
+
+```sql
+ALTER TABLE acct_stock_count_lines ADD COLUMN IF NOT EXISTS batch_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/125_stock_count_batches.sql](../../migrations/125_stock_count_batches.sql)
+
+```sql
+ALTER TABLE acct_stock_count_lines ADD COLUMN IF NOT EXISTS batch_key BIGINT UNSIGNED AS (COALESCE(batch_id, 0)) STORED;
+```
+
+Change: [migrations/125_stock_count_batches.sql](../../migrations/125_stock_count_batches.sql)
+
+```sql
+ALTER TABLE acct_stock_count_lines
+  DROP INDEX IF EXISTS uq_count_line,
+  DROP INDEX IF EXISTS uq_count_line_v2,
+  ADD UNIQUE INDEX uq_count_line_v2 (count_id, variant_id, batch_key);
 ```
 
 ## acct_stock_counts
@@ -5825,6 +6970,26 @@ ALTER TABLE acct_stock_movements
   DROP INDEX IF EXISTS uq_stock_source_line_movement,
   DROP INDEX IF EXISTS uq_stock_source_line_v2,
   ADD UNIQUE INDEX uq_stock_source_line_v2 (legal_business_id, movement_type, source_type, source_id, source_line_id);
+```
+
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_stock_movements ADD COLUMN IF NOT EXISTS batch_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_stock_movements ADD COLUMN IF NOT EXISTS batch_key BIGINT UNSIGNED AS (COALESCE(batch_id, 0)) STORED;
+```
+
+Change: [migrations/124_batches_expiry_mrp.sql](../../migrations/124_batches_expiry_mrp.sql)
+
+```sql
+ALTER TABLE acct_stock_movements
+  DROP INDEX IF EXISTS uq_stock_source_line_v2,
+  ADD UNIQUE INDEX uq_stock_source_line_v2 (legal_business_id, movement_type, source_type, source_id, source_line_id, batch_key);
 ```
 
 ## acct_stock_reporters
@@ -6228,6 +7393,18 @@ Change: [migrations/090_gst.sql](../../migrations/090_gst.sql)
 ALTER TABLE acct_suppliers ADD COLUMN IF NOT EXISTS gst_composition TINYINT(1) NOT NULL DEFAULT 0;
 ```
 
+Change: [migrations/112_supplier_short_code.sql](../../migrations/112_supplier_short_code.sql)
+
+```sql
+ALTER TABLE acct_suppliers ADD COLUMN IF NOT EXISTS short_code VARCHAR(4) NULL AFTER supplier_name;
+```
+
+Change: [migrations/130_person_links_paid_to.sql](../../migrations/130_person_links_paid_to.sql)
+
+```sql
+ALTER TABLE acct_suppliers ADD COLUMN IF NOT EXISTS funding_party_id BIGINT UNSIGNED NULL;
+```
+
 ## acct_tax_challans
 
 Definition: [migrations/089_tax_and_year_end.sql](../../migrations/089_tax_and_year_end.sql) (line 9)
@@ -6250,6 +7427,36 @@ CREATE TABLE IF NOT EXISTS acct_tax_challans (
   KEY idx_tax_challans_year (legal_business_id, tax_year, status),
   CONSTRAINT fk_tax_challans_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/137_tax_challan_paid_from.sql](../../migrations/137_tax_challan_paid_from.sql)
+
+```sql
+ALTER TABLE acct_tax_challans ADD COLUMN IF NOT EXISTS paid_from ENUM('BUSINESS_BANK','BUSINESS_CASH','OWNER_OWN','OWNER_MONEY_ENTRY') NULL;
+```
+
+Change: [migrations/137_tax_challan_paid_from.sql](../../migrations/137_tax_challan_paid_from.sql)
+
+```sql
+ALTER TABLE acct_tax_challans ADD COLUMN IF NOT EXISTS bank_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/137_tax_challan_paid_from.sql](../../migrations/137_tax_challan_paid_from.sql)
+
+```sql
+ALTER TABLE acct_tax_challans ADD COLUMN IF NOT EXISTS cash_account_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/138_tax_challan_owner_money_link.sql](../../migrations/138_tax_challan_owner_money_link.sql)
+
+```sql
+ALTER TABLE acct_tax_challans ADD COLUMN IF NOT EXISTS owner_money_id BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/138_tax_challan_owner_money_link.sql](../../migrations/138_tax_challan_owner_money_link.sql)
+
+```sql
+ALTER TABLE acct_tax_challans ADD UNIQUE KEY IF NOT EXISTS uq_tax_challan_owner_money (legal_business_id, owner_money_id);
 ```
 
 ## acct_tax_documents
@@ -6275,6 +7482,18 @@ CREATE TABLE IF NOT EXISTS acct_tax_documents (
   KEY idx_tax_docs_year (legal_business_id, tax_year, status),
   CONSTRAINT fk_tax_docs_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/139_payment_transfers_and_receipt_uploads.sql](../../migrations/139_payment_transfers_and_receipt_uploads.sql)
+
+```sql
+ALTER TABLE acct_tax_documents MODIFY COLUMN status ENUM('ACTIVE','REMOVED','UPLOADING','FAILED') NOT NULL DEFAULT 'ACTIVE';
+```
+
+Change: [migrations/140_transfer_part_states_and_receipt_fingerprint.sql](../../migrations/140_transfer_part_states_and_receipt_fingerprint.sql)
+
+```sql
+ALTER TABLE acct_tax_documents ADD COLUMN IF NOT EXISTS file_sha256 CHAR(64) NULL;
 ```
 
 ## acct_tax_statement_lines
@@ -6346,6 +7565,12 @@ ALTER TABLE `acct_user_access`
   ADD CONSTRAINT `acct_user_access_ibfk_3` FOREIGN KEY (`division_id`,`legal_business_id`) REFERENCES `acct_divisions` (`id`, `legal_business_id`);
 ```
 
+Change: [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql)
+
+```sql
+ALTER TABLE acct_user_access ADD COLUMN IF NOT EXISTS custom_access TINYINT(1) NOT NULL DEFAULT 0;
+```
+
 ## acct_user_backup_codes
 
 Definition: [migrations/065_two_step_login.sql](../../migrations/065_two_step_login.sql) (line 10)
@@ -6358,6 +7583,43 @@ CREATE TABLE IF NOT EXISTS acct_user_backup_codes (
   used_at DATETIME NULL,
   KEY idx_backup_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+## acct_user_permissions
+
+Definition: [migrations/108_staff_logins_and_access.sql](../../migrations/108_staff_logins_and_access.sql) (line 18)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_user_permissions (
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  feature VARCHAR(40) NOT NULL,
+  level ENUM('VIEW','EDIT') NOT NULL,
+  updated_by BIGINT UNSIGNED NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (legal_business_id, user_id, feature),
+  KEY idx_user_permissions_user (user_id),
+  CONSTRAINT fk_user_permissions_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id),
+  CONSTRAINT fk_user_permissions_user FOREIGN KEY (user_id) REFERENCES acct_app_users (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+## acct_user_scopes
+
+Definition: [migrations/114_user_work_scope.sql](../../migrations/114_user_work_scope.sql) (line 7)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_user_scopes (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  legal_business_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  division_id BIGINT UNSIGNED NOT NULL,
+  branch_id BIGINT UNSIGNED NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_user_scopes_user (legal_business_id, user_id),
+  CONSTRAINT fk_user_scopes_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_user_totp
@@ -6471,6 +7733,119 @@ CREATE TABLE IF NOT EXISTS acct_wa_status_log (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_wa_status_msg (wa_message_id)
 );
+```
+
+## acct_whatsapp_inbox
+
+Definition: [migrations/143_ai_draft_key_and_whatsapp_inbox.sql](../../migrations/143_ai_draft_key_and_whatsapp_inbox.sql) (line 15)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_whatsapp_inbox (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  provider_message_id VARCHAR(128) NOT NULL,          -- WhatsApp's own id for the message (wamid...), unique worldwide
+  legal_business_id BIGINT UNSIGNED NULL,             -- NULL while the company could not be told (status HELD)
+  phone_number_id VARCHAR(64) NULL,                   -- which of our WhatsApp numbers it came to
+  from_phone VARCHAR(20) NULL,
+  status ENUM('RECEIVED','DONE','HELD') NOT NULL DEFAULT 'RECEIVED',
+  note VARCHAR(300) NULL,
+  received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  done_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_whatsapp_inbox_message (provider_message_id),
+  KEY idx_whatsapp_inbox_business (legal_business_id, status, id),
+  CONSTRAINT fk_whatsapp_inbox_business FOREIGN KEY (legal_business_id) REFERENCES acct_legal_businesses (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS payload_json MEDIUMTEXT NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS contact_name VARCHAR(120) NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS attempts INT UNSIGNED NOT NULL DEFAULT 1;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS claimed_at DATETIME NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS last_error VARCHAR(300) NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS closed_by BIGINT UNSIGNED NULL;
+```
+
+Change: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox MODIFY COLUMN status ENUM('RECEIVED','DONE','HELD','FAILED','CLOSED') NOT NULL DEFAULT 'RECEIVED';
+```
+
+Change: [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS work_done TINYINT(1) NOT NULL DEFAULT 0;
+```
+
+Change: [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS reply_text TEXT NULL;
+```
+
+Change: [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS replied_at DATETIME NULL;
+```
+
+Change: [migrations/145_ai_requests_and_whatsapp_replies.sql](../../migrations/145_ai_requests_and_whatsapp_replies.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS hold_reason ENUM('LOOKUP_FAILED','UNLINKED') NULL;
+```
+
+Change: [migrations/147_ai_action_plans_and_reply_sending.sql](../../migrations/147_ai_action_plans_and_reply_sending.sql)
+
+```sql
+ALTER TABLE acct_whatsapp_inbox ADD COLUMN IF NOT EXISTS reply_sending_at DATETIME NULL;
+```
+
+## acct_whatsapp_inbox_history
+
+Definition: [migrations/144_whatsapp_retry_and_request_refs.sql](../../migrations/144_whatsapp_retry_and_request_refs.sql) (line 22)
+
+```sql
+CREATE TABLE IF NOT EXISTS acct_whatsapp_inbox_history (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  inbox_id BIGINT UNSIGNED NOT NULL,
+  attempt INT UNSIGNED NOT NULL,
+  status VARCHAR(20) NOT NULL,                        -- the status this change set
+  note VARCHAR(300) NULL,
+  changed_by BIGINT UNSIGNED NULL,                    -- NULL when WhatsApp's delivery did it
+  changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_whatsapp_inbox_history (inbox_id, id),
+  CONSTRAINT fk_whatsapp_inbox_history FOREIGN KEY (inbox_id) REFERENCES acct_whatsapp_inbox (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 ```
 
 ## acct_whatsapp_outbox
