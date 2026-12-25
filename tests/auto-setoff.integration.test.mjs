@@ -281,3 +281,28 @@ test("D37 (D36-03): when payments waiting for their check take all we owe, the m
   const a = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 500]], drafts: [500] });
   await assert.rejects(byHand(a.C, a.U, a.S, 10000n), /waiting for payments to be checked/);
 });
+
+// Author: Ravi Shanker Vidapalapati
+// Created (25 Dec 2026, review D38, D36-05 residual): the customer page and Both sides use the same figures when the
+// supplier owes us. ₹1,000 invoice unpaid; their ₹1,000 bill fully paid; ₹400 returned to them (credit due to us).
+// Before: the customer page said "owes you ₹1,000" (only unpaid supplier bills were set against it) while Both sides
+// said ₹1,400. Failed on c4e90fa.
+test("D38: customer page and Both sides agree when the supplier owes us (₹1,400)", { skip: !enabled }, async () => {
+  const { customerBalance } = await import("../src/lib/customer-balance.ts");
+  const { loadLinkedPeople } = await import("../src/lib/party-link.ts");
+  const { C, U, S, CU, D, purchaseIds } = await company({ sales: [["2026-12-02", 1000]], purchases: [["2026-12-05", 1000]] });
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, created_by, status)
+    VALUES (?, ?, ?, ?, '2026-12-06', 1000, 'BANK_TRANSFER', 'BUSINESS_BANK', ?, 'VERIFIED')`, [C, D, purchaseIds[0], `PP-${C}-full`, U]);
+  await pool.query(`INSERT INTO acct_supplier_returns (legal_business_id, division_id, supplier_id, purchase_id, location_id, return_no, return_date, reason, cost_value, agreed_value, status, created_by)
+    VALUES (?, ?, ?, ?, 1, ?, '2026-12-07', 'DAMAGED', 400, 400, 'POSTED', ?)`, [C, D, S, purchaseIds[0], `SR-${C}`, U]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  const people = await loadLinkedPeople(pool, C);
+  const both = (await so.realBalances(pool, C, people)).get(S);
+  assert.equal(both.theyOwe - both.weOwe, 140000n, "Both sides: they owe us ₹1,400");
+  const page = await customerBalance(pool, C, CU, true);
+  assert.equal(page.net, 140000n, "the customer page shows the same ₹1,400");
+  assert.equal(page.supplierOwed, -40000n, "the supplier side is below zero: they owe us ₹400");
+  // Without the right to see the supplier side, the customer page shows the customer side alone (unchanged).
+  assert.equal((await customerBalance(pool, C, CU, false)).net, 100000n);
+});

@@ -5,6 +5,7 @@ import { creditBalance, type CreditEntry } from "@/lib/customer-credit-math";
 import { withNet, ZERO_PARTS, type Balance, type BalanceParts } from "@/lib/customer-balance-math";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { loadLinkedPeople } from "@/lib/party-link";
+import { loadSupplierBalances } from "@/lib/supplier-ledger";
 
 type Queryable = Pool | PoolConnection;
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -87,9 +88,18 @@ export async function customerBalances(
     if (!isMissingTable(e)) throw e; // migration 082 not run yet
   }
 
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (25 Dec 2026, review D38, D36-05 residual): the supplier side is the supplier's real balance, the same
+   * figure Buying > Both sides uses (after payments, returns to them and refunds, supplier-ledger.ts), and it may be
+   * below zero (they owe us). Before: only their unpaid bills, never below zero, so with a ₹1,000 bill fully paid and
+   * ₹400 credit due from a return, the customer page said "owes you ₹1,000" while Both sides said ₹1,400.
+   */
   if (opts.includeSupplier) {
-    for (const p of await loadLinkedPeople(db, businessId)) {
-      if (!ids || ids.includes(p.customerId)) bump(p.customerId, "supplierOwed", p.weOweThem);
+    const linked = (await loadLinkedPeople(db, businessId)).filter((p) => !ids || ids.includes(p.customerId));
+    if (linked.length) {
+      const sup = await loadSupplierBalances(db, businessId);
+      for (const p of linked) bump(p.customerId, "supplierOwed", sup.get(p.supplierId)?.balance ?? 0n);
     }
   }
 

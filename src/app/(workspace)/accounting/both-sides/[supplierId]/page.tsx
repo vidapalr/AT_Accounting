@@ -110,7 +110,19 @@ async function Content({ params, searchParams }: Props) {
       {query.error && <p style={{ color: "#b91c1c", fontSize: 17 }}>{query.error.slice(0, 300)}</p>}
 
       {most <= 0n ? (
-        <p style={box}>Nothing to set off: one side has nothing unpaid.</p>
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (25 Dec 2026, review D38, D36-03 residual): the reason is shown before anyone presses Set off.
+         * Before: always "one side has nothing unpaid", even when what we owe was taken up by payments waiting to be
+         * checked. Now: that case names the waiting amount; credit or returns already covering it are named too.
+         */
+        <p style={box}>
+          {limit.waiting > 0n && limit.customerNet > 0n
+            ? <>Nothing can be set off now: what we owe them is taken up by supplier payments of {rupees(limit.waiting)} waiting to be checked. Check or cancel those payments first.</>
+            : limit.billsAllow > 0n
+              ? <>Nothing to set off: the customer&rsquo;s unused credit or returns, or payments and returns with the supplier, already cover what is unpaid.</>
+              : <>Nothing to set off: one side has nothing unpaid.</>}
+        </p>
       ) : (
         <form action={setOffAction}>
           <input type="hidden" name="supplier_id" value={String(supplierId)} />

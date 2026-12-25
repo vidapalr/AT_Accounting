@@ -5,9 +5,9 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
 import { requireAccess, requireGroupOwner } from "@/lib/auth";
-import { approveCore, closeCheckedCore, move, postAgainCore } from "@/lib/approval-request-core";
-import { APPROVAL_KINDS, canCancel, canCheck, canReject, limitKey, rupeesToLimit } from "@/lib/approval-rules";
-import { loadApprovalDesign, saveApprovalDesign } from "@/lib/approval-design";
+import { approveCore, cancelCore, checkCore, closeCheckedCore, postAgainCore, rejectCore } from "@/lib/approval-request-core";
+import { APPROVAL_KINDS, limitKey, rupeesToLimit } from "@/lib/approval-rules";
+import { saveApprovalDesign } from "@/lib/approval-design";
 import { DESIGN_KINDS } from "@/lib/approval-rules";
 
 const PAGE = "/accounting/approvals";
@@ -24,12 +24,10 @@ function idOf(form: FormData): number {
 /** The accountant checks and passes the request on. */
 export async function checkRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
-  const id = idOf(form);
-  const res = await move(id, user.legal_business_id, user, (r) => canCheck(user.role, user.id, r),
-    `UPDATE acct_approval_requests SET status = 'WAITING_FINAL', checked_by = ?, checked_at = UTC_TIMESTAMP() WHERE id = ?`, [user.id],
-    { userId: user.id, action: "APPROVAL_CHECKED", details: () => ({}) });
+  // Review D35-03 (25 Dec 2026), Ravi Shanker Vidapalapati: the step and its rules are in checkCore (locked rule read).
+  const done = await checkCore(user, idOf(form));
   refreshScreens(PAGE);
-  redirect(`${PAGE}?result=${res.ok ? "checked" : "not-allowed"}`);
+  redirect(`${PAGE}?result=${done}`);
 }
 
 /**
@@ -77,29 +75,23 @@ export async function closeCheckedRequestAction(form: FormData): Promise<void> {
   redirect(`${PAGE}?result=${done}`);
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (25 Dec 2026, review D35-03): the step is in rejectCore. Before: the design was read here, before the
+ * step's transaction, so a rule tightened at that moment was missed. Now: read inside the locked step.
+ */
 export async function rejectRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
-  const id = idOf(form);
-  const reason = String(form.get("reason") ?? "").trim().slice(0, 300);
-  if (!reason) redirect(`${PAGE}?result=reason-needed`);
-  // 4.1 (23 Dec 2026): rejecting follows the kind's design too (an owner-only kind is rejected by the owner).
-  const designs = await loadApprovalDesign(db, user.legal_business_id).catch(() => null);
-  if (!designs) redirect(`${PAGE}?result=design-unread`);
-  const res = await move(id, user.legal_business_id, user, (r) => canReject(user.role, user.id, r, designs[r.kind]),
-    `UPDATE acct_approval_requests SET status = 'REJECTED', final_by = ?, final_at = UTC_TIMESTAMP(), reject_reason = ? WHERE id = ?`, [user.id, reason],
-    { userId: user.id, action: "APPROVAL_REJECTED", details: () => ({ reason }) });
+  const done = await rejectCore(user, idOf(form), String(form.get("reason") ?? ""));
   refreshScreens(PAGE);
-  redirect(`${PAGE}?result=${res.ok ? "rejected" : "not-allowed"}`);
+  redirect(`${PAGE}?result=${done}`);
 }
 
 export async function cancelRequestAction(form: FormData): Promise<void> {
   const user = await requireAccess("approval_requests");
-  const id = idOf(form);
-  const res = await move(id, user.legal_business_id, user, (r) => canCancel(user.id, r),
-    `UPDATE acct_approval_requests SET status = 'CANCELLED', final_at = UTC_TIMESTAMP() WHERE id = ?`, [],
-    { userId: user.id, action: "APPROVAL_CANCELLED", details: () => ({}) });
+  const done = await cancelCore(user, idOf(form));
   refreshScreens(PAGE);
-  redirect(`${PAGE}?result=${res.ok ? "cancelled" : "not-allowed"}`);
+  redirect(`${PAGE}?result=${done}`);
 }
 
 /** Owner only: the limit for each kind. Blank means no limit, so nothing of that kind needs approval. */

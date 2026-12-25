@@ -33,6 +33,9 @@ before(async () => {
     await pool.query("INSERT INTO acct_app_users (id, full_name, email, password_hash, status, role, legal_business_id) VALUES (?, ?, ?, 'x', 'ACTIVE', ?, ?)",
       [id, role, `ap-${id}@t.test`, role, B]).catch(async () =>
       pool.query("INSERT INTO acct_app_users (id, full_name, email, password_hash, status) VALUES (?, ?, ?, 'x', 'ACTIVE')", [id, role, `ap-${id}@t.test`]));
+  // Review D35-03 (25 Dec 2026): approval steps read the person's access again in the locked step, so each needs a row.
+  for (const [id, role] of [[CASHIER, "CASHIER"], [MANAGER, "DIVISION_MANAGER"], [OWNER, "GROUP_OWNER"]])
+    await pool.query("INSERT INTO acct_user_access (user_id, legal_business_id, role) VALUES (?, ?, ?)", [id, B, role]);
 });
 
 after(async () => {
@@ -41,6 +44,7 @@ after(async () => {
   try {
     for (const t of ["acct_approval_request_history", "acct_approval_requests", "acct_operation_keys", "acct_business_settings", "acct_audit_events"])
       await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [B]).catch(() => undefined);
+    await pool.query("DELETE FROM acct_user_access WHERE user_id IN (?, ?, ?)", [CASHIER, MANAGER, OWNER]).catch(() => undefined);
     await pool.query("DELETE FROM acct_app_users WHERE id IN (?, ?, ?)", [CASHIER, MANAGER, OWNER]).catch(() => undefined);
   } finally {
     await pool.end();
@@ -68,7 +72,7 @@ test("one step sends a cashier's request straight to the final approver; owner o
 
   // The owner tightens to owner only while that request waits: the manager can no longer approve it.
   assert.equal(await design.saveApprovalDesign(pool, B, OWNER, all("1", "OWNER_ONLY")), true);
-  assert.equal(await core.approveCore(who(MANAGER, "DIVISION_MANAGER"), Number(waiting.id), appDb), "not-allowed");
+  assert.equal(await core.approveCore(who(MANAGER, "DIVISION_MANAGER"), Number(waiting.id), appDb), "owner-only");
   assert.equal((await latest()).status, "WAITING_FINAL", "nothing changed");
   // The owner can (the payload is not a real expense, so posting fails, but the approval step was allowed).
   assert.notEqual(await core.approveCore(who(OWNER, "GROUP_OWNER"), Number(waiting.id), appDb), "not-allowed");

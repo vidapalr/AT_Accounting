@@ -149,6 +149,8 @@ function BranchBlock({ name, b, untraced }: { name: string; b: BranchInvestment;
           {line("Paid by an investor", money(b.stock.investor), "can be another branch's investor when the stock came from that branch; shown only, not added to this branch's investor share")}
           {line("Paid by you", money(b.stock.owner))}
           {line("Still owed to the supplier", money(b.stock.owed))}
+          {/* Review D38 (25 Dec 2026): a bill settled against what the supplier owed us is shown apart (not group cash). */}
+          {(b.stock.setoff ?? 0n) > 0n && line("Settled against what the supplier owed us (set-off)", money(b.stock.setoff ?? 0n), "no money moved: not counted as the group's cash")}
           {/* Review D37 (25 Dec 2026): stock with no supplier bill behind it is shown, never left out silently. */}
           {untraced > 0n && line("Stock with no supplier bill behind it (at cost)", money(untraced), "opening stock, stock found in a count or returned with no invoice: not counted as anyone's investment")}
           {head("3. This branch's money in the group's own bank and cash")}
@@ -157,8 +159,12 @@ function BranchBlock({ name, b, untraced }: { name: string; b: BranchInvestment;
           {line("Your money paid in for this branch", money(b.ownerInViaGroup))}
           {line("Less: paid to the investor from the group", money(b.paidToInvestorsByGroup))}
           {line("Branch money available in the group", inr(b.available), undefined, true)}
-          {line("Group paid for this branch: expenses and deposits", money(b.groupPaidBills), "supplier bills are counted once, through the stock they bought (part 2)")}
+          {/* Review D38 (25 Dec 2026): bills paid from this branch count from the day paid (an advance included); the
+              part of its stock they already paid is taken off below, so nothing is counted twice. */}
+          {line("Group paid from this branch's money: supplier bills, expenses and deposits", money(b.groupPaidBills),
+            b.paidAhead > 0n ? `includes ${inr(b.paidAhead)} of supplier bills for stock not in this branch (paid ahead of the stock, or stock that went elsewhere)` : undefined)}
           {line("Group paid for its stock (from part 2)", money(b.stock.group))}
+          {b.paidHere > 0n && line("Less: stock already paid from this branch's money (above)", `− ${money(b.paidHere)}`, "counted once")}
           {line("Total the group paid for this branch", inr(b.groupPaid), undefined, true)}
           {b.groupBeyond > 0n
             ? line("Group paid beyond this branch's own and investor money", inr(b.groupBeyond), "counted as the group's investment in this branch", true)

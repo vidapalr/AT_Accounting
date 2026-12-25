@@ -27,6 +27,10 @@ const MESSAGES: Record<string, [string, boolean]> = {
   cancelled: ["Withdrawn.", true],
   "reason-needed": ["Please type a reason to reject.", false],
   "not-allowed": ["That is no longer possible (someone else may have acted, or it is your own request).", false],
+  // Review D35-03 (25 Dec 2026), Ravi Shanker Vidapalapati: the rule or the person's access changed after the page opened.
+  "owner-only": ["The approval rule changed: this kind now needs the owner's approval. Nothing was changed. Please open the request again.", false],
+  "step-failed": ["It could not be saved just now, so nothing was changed. Please try again.", false],
+  "access-changed": ["Your access was changed after this page was opened, so nothing was changed. Please open the page again.", false],
   invalid: ["Something was wrong with that request.", false],
   // Tracker 1.59 part 4 (review 4.3), Ravi Shanker Vidapalapati: a late posting attempt shows the request's latest state.
   "already-posted": ["This was already posted by a later attempt. Nothing was posted twice.", true],

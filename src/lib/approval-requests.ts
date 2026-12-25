@@ -178,6 +178,14 @@ export type PostingActor = { id: number; legal_business_id: number; full_name: s
 export class PostingRefused extends Error {}
 export function postingGuard(businessId: number, requestId: number, attempt: number | null) {
   return async (conn: PoolConnection): Promise<void> => {
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (25 Dec 2026, review D35-03): the company row is held (shared) before the request. Before: the request
+     * first; the save's own rows then waited for the company row (their link to the company), while an approval step,
+     * which now holds the company first and then the request, could wait the other way round (a deadlock, and a
+     * posting rolled back). Now: every path takes the company, then the request.
+     */
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? LOCK IN SHARE MODE`, [businessId]);
     const [rows] = await conn.execute<Row[]>(
       `SELECT status${attempt === null ? "" : ", post_attempt"} FROM acct_approval_requests WHERE id = ? AND legal_business_id = ? FOR UPDATE`,
       [requestId, businessId]);
@@ -219,6 +227,9 @@ export async function postApprovedRequest(db: Pool, id: number, row: RowDataPack
      * had saved the entry meanwhile. Now: an entry saved under this request's reference makes it "Approved and posted"
      * with that entry, whichever attempt saved it.
      */
+    // 25 Dec 2026 (review D35-03): the company row first (shared), then the request: the same order as every
+    // approval step, so this result step and a step on the same request wait for each other instead of deadlocking.
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? LOCK IN SHARE MODE`, [actor.legal_business_id]);
     await conn.execute(`SELECT id FROM acct_approval_requests WHERE id = ? AND legal_business_id = ? FOR UPDATE`, [id, actor.legal_business_id]);
     let posted: ReplayResult = replayed;
     if (!replayed.ok) {

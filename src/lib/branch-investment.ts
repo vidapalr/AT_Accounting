@@ -18,9 +18,18 @@
 import type { PlaceNode } from "./capital-by-place.ts";
 import type { Held } from "./held-by-place.ts";
 
-/** Stock sent to the branch at cost, split by who paid its supplier bills. */
-export type StockFunding = { cost: bigint; group: bigint; investor: bigint; owner: bigint; owed: bigint };
-export const NO_STOCK: StockFunding = { cost: 0n, group: 0n, investor: 0n, owner: 0n, owed: 0n };
+/**
+ * Stock sent to the branch at cost, split by who paid its supplier bills.
+ *
+ * Author: Ravi Shanker Vidapalapati
+ * Change (25 Dec 2026, review D38, D36-04 / D37-01 residuals): two more figures.
+ * - setoff: the part of a bill settled against what the supplier owed us (set-off, no money moved). Before: counted
+ *   as the group's cash (a set-off is saved as a group payment). Now: its own part, not the group's cash and not owed.
+ * - paidHere: of the group's part, what this branch's own money paid (supplier bills paid from this branch's drawer or
+ *   its bank lines). Optional: missing is none.
+ */
+export type StockFunding = { cost: bigint; group: bigint; investor: bigint; owner: bigint; owed: bigint; setoff?: bigint; paidHere?: bigint };
+export const NO_STOCK: StockFunding = { cost: 0n, group: 0n, investor: 0n, owner: 0n, owed: 0n, setoff: 0n, paidHere: 0n };
 
 export type BranchInvestment = {
   investorIn: bigint; investorBack: bigint; investorStillIn: bigint;
@@ -30,7 +39,13 @@ export type BranchInvestment = {
   /** In the group's own bank and cash, for this branch. */
   salesIn: bigint; investorInViaGroup: bigint; ownerInViaGroup: bigint; paidToInvestorsByGroup: bigint;
   available: bigint;
-  groupPaidBills: bigint; stock: StockFunding; groupPaid: bigint;
+  /** Everything the group paid from this branch's money (bills, expenses, deposits). 25 Dec 2026 (D38): bills included. */
+  groupPaidBills: bigint;
+  /** Of the stock's group part, already paid from this branch's money (not counted twice). */
+  paidHere: bigint;
+  /** Supplier bills paid from this branch for stock not here (paid ahead of the stock, or stock that went elsewhere). */
+  paidAhead: bigint;
+  stock: StockFunding; groupPaid: bigint;
   groupBeyond: bigint; groupHolds: bigint;
   capitalDueToInvestor: bigint; leftAfterCapital: bigint;
   groupStillIn: bigint; total: bigint;
@@ -48,12 +63,19 @@ export function branchInvestment(node: PlaceNode, held: Held, stock: StockFundin
   const available = salesIn + held.investorIn + held.ownerIn - held.ownerOut - held.paidInvestors;
   /*
    * Author: Ravi Shanker Vidapalapati
-   * Change (25 Dec 2026, review D37-01): supplier bills paid by the group are counted once, through the stock they
-   * bought (traced lot by lot to wherever it is now). Before: a bill for stock bought straight into the branch was
-   * counted twice, as money the branch paid out and again as the group's part of its stock (₹10,000 showed ₹20,000).
-   * A bill paid before its stock is received counts once the stock arrives.
+   * Change (25 Dec 2026, review D37-01): supplier bills paid by the group are counted once.
+   * Change (25 Dec 2026, review D38, D37-01 residual "advance before the stock"): exactly once, and from the day paid.
+   * Before (D37-01): the branch's own bill payments were left out and counted only through the stock they bought, so
+   * an advance paid to a supplier before the stock arrived counted nowhere (₹1,000 in, ₹500 advance: "holding ₹1,000"
+   * with only ₹500 in hand). Now: everything the group paid from this branch's money (bills included, from the day
+   * paid) plus the group's part of the stock here, less the part of that stock this branch's own money already paid
+   * (paidHere, traced bill by bill): a direct purchase counts ₹10,000 once, an advance counts when paid, stock paid
+   * from the group's bank and sent here counts through the stock.
    */
-  const groupPaid = held.paidFor - held.paidBills + stock.group;
+  // paidHere comes from the loader, bill by bill. When it is not known (figures made without it), the branch's own
+  // bill payments are taken as paying for its own stock first, up to the group's part of that stock.
+  const paidHere = stock.paidHere ?? min(held.paidBills, stock.group);
+  const groupPaid = held.paidFor + stock.group - paidHere;
   const groupBeyond = max0(groupPaid - available);
   const groupHolds = max0(available - groupPaid);
   const capitalDueToInvestor = min(groupHolds, max0(investorStillIn));
@@ -65,7 +87,7 @@ export function branchInvestment(node: PlaceNode, held: Held, stock: StockFundin
     investorIn: t.investorsIn, investorBack: t.investorsBack, investorStillIn, investorOverPaid: investorStillIn < 0n,
     ownerIn: t.ownerIn, ownerBack: t.ownerBack, ownerStillIn,
     salesIn, investorInViaGroup: held.investorIn, ownerInViaGroup: held.ownerIn - held.ownerOut, paidToInvestorsByGroup: held.paidInvestors,
-    available, groupPaidBills: held.paidFor - held.paidBills, stock, groupPaid, groupBeyond, groupHolds,
+    available, groupPaidBills: held.paidFor, paidHere, paidAhead: max0(held.paidBills - paidHere), stock, groupPaid, groupBeyond, groupHolds,
     capitalDueToInvestor, leftAfterCapital: groupHolds - capitalDueToInvestor,
     groupStillIn, total, investorShareBp, groupShareBp: investorShareBp === null ? null : 10000 - investorShareBp,
   };
@@ -76,18 +98,22 @@ export function branchInvestment(node: PlaceNode, held: Held, stock: StockFundin
  * bill's total (after returns). Unpaid is the rest. Rounded down per payer; the rest goes to "owed", so the parts add
  * up to the cost exactly. A bill paid more than its total is split by what was paid.
  */
-export function splitByPayer(cost: bigint, bill: { total: bigint; group: bigint; investor: bigint; owner: bigint }): StockFunding {
-  const paid = bill.group + bill.investor + bill.owner;
+// 25 Dec 2026 (review D38): `setoff` is the part settled against what the supplier owed us (missing: none).
+export function splitByPayer(cost: bigint, bill: { total: bigint; group: bigint; investor: bigint; owner: bigint; setoff?: bigint }): StockFunding {
+  const setoffPaid = bill.setoff ?? 0n;
+  const paid = bill.group + bill.investor + bill.owner + setoffPaid;
   const base = bill.total > paid ? bill.total : paid;
-  if (base <= 0n) return { cost, group: 0n, investor: 0n, owner: 0n, owed: cost };
+  if (base <= 0n) return { cost, group: 0n, investor: 0n, owner: 0n, owed: cost, setoff: 0n };
   const group = (cost * bill.group) / base;
   const investor = (cost * bill.investor) / base;
   const owner = (cost * bill.owner) / base;
-  return { cost, group, investor, owner, owed: cost - group - investor - owner };
+  const setoff = (cost * setoffPaid) / base;
+  return { cost, group, investor, owner, owed: cost - group - investor - owner - setoff, setoff };
 }
 
 export function addFunding(a: StockFunding, b: StockFunding): StockFunding {
-  return { cost: a.cost + b.cost, group: a.group + b.group, investor: a.investor + b.investor, owner: a.owner + b.owner, owed: a.owed + b.owed };
+  return { cost: a.cost + b.cost, group: a.group + b.group, investor: a.investor + b.investor, owner: a.owner + b.owner, owed: a.owed + b.owed,
+    setoff: (a.setoff ?? 0n) + (b.setoff ?? 0n), paidHere: (a.paidHere ?? 0n) + (b.paidHere ?? 0n) };
 }
 
 /** "82.50%" from basis points; "—" when there is nothing to share. */

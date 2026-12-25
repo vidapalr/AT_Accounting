@@ -140,8 +140,9 @@ test("stock moved from one branch to another takes its part of the investment wi
   const all = await loadStockFunding(pool, C, "2026-12-19");
   // The 4 moved are bill A sarees (¾ group, ¼ investor): ₹3,000 group and ₹1,000 investor go with them (traced by lot,
   // review D36-04). Branch 2 keeps ₹8,000: group 4,500, investor 1,500, and bill B's ₹2,000 still owed.
-  assert.deepEqual(all.get(BR2), { cost: 800000n, group: 450000n, investor: 150000n, owner: 0n, owed: 200000n });
-  assert.deepEqual(all.get(BR3), { cost: 400000n, group: 300000n, investor: 100000n, owner: 0n, owed: 0n });
+  // 25 Dec 2026 (review D38): with the set-off part and the part paid from the branch itself (none here).
+  assert.deepEqual(all.get(BR2), { cost: 800000n, group: 450000n, investor: 150000n, owner: 0n, owed: 200000n, setoff: 0n, paidHere: 0n });
+  assert.deepEqual(all.get(BR3), { cost: 400000n, group: 300000n, investor: 100000n, owner: 0n, owed: 0n, setoff: 0n, paidHere: 0n });
   // Before the move date nothing has moved.
   assert.equal((await loadStockFunding(pool, C, "2026-12-14")).get(BR3), undefined);
 });
@@ -173,4 +174,60 @@ test("D25-F04 regression: bill C +1, 2 sent, +1 later on the same bill: the late
   assert.equal(t.steps[0].qtyMilli, 1000n, "only the morning piece went with TRF-4");
   assert.equal(unmatched.length, 1, "the second piece sent had nothing to cover it: flagged");
   assert.equal(unmatched[0].ref, "TRF-4");
+});
+
+// Author: Ravi Shanker Vidapalapati
+// Created (25 Dec 2026, review D38, D37-01 / D36-04 residuals), read from the real tables (dated after the other tests'
+// dates so their figures are untouched). A branch of its own (BR4) buys ₹10,000 straight in and pays it from its
+// drawer; pays a ₹500 advance on a bill whose stock has not come; gets ₹1,000 of stock settled by set-off; and
+// returns a fully unpaid ₹2,000 bill to the supplier. Expected: the ₹10,000 counts once, the advance counts when paid,
+// the set-off is not the group's cash, the returned stock leaves nothing owed. Failed on c4e90fa.
+test("D38: direct purchase once, advance when paid, set-off not group cash, returned unpaid stock not owed", { skip: !enabled }, async () => {
+  const { loadStockFundingDetail } = await import("../src/lib/stock-funding-data.ts");
+  const { addLine, NO_HELD } = await import("../src/lib/held-by-place.ts");
+  const { branchInvestment } = await import("../src/lib/branch-investment.ts");
+  const BR4 = BR2 + 4, S4 = C + 4, base = C + 40;
+  const [D_, E_, F_, G_] = [base, base + 1, base + 2, base + 3];
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query(`INSERT INTO acct_inventory_locations (id, legal_business_id, division_id, branch_id, location_code, location_name, location_type, created_by)
+                    VALUES (?, ?, 1, ?, 'B4', 'Branch 4 shop', 'RETAIL', 1)`, [S4, C, BR4]);
+  for (const [id, no, total] of [[D_, "BILL-D", "10000.00"], [E_, "BILL-E", "500.00"], [F_, "BILL-F", "1000.00"], [G_, "BILL-G", "2000.00"]]) {
+    await pool.query(`INSERT INTO acct_purchase_headers (id, legal_business_id, division_id, supplier_id, receiving_location_id, purchase_no, invoice_date, status, created_by)
+                      VALUES (?, ?, 1, 1, ?, ?, '2026-12-20', 'POSTED', 1)`, [id, C, S4, no]);
+    await pool.query(`INSERT INTO acct_purchase_lines (legal_business_id, division_id, purchase_id, line_no, variant_id, quantity, unit_cost, line_amount) VALUES (?, 1, ?, 1, ?, 1, 1, ?)`, [C, id, 40 + id - base, total]);
+  }
+  // Payments: D ₹10,000 and E ₹500 from Branch 4's drawer (with their books entries); F settled by set-off.
+  const pay = async (bill, amount, method, source) => (await pool.query(`INSERT INTO acct_purchase_payments (legal_business_id, division_id, purchase_id, payment_no, payment_date, amount, payment_method, payment_source, status, created_by)
+      VALUES (?, 1, ?, ?, '2026-12-20', ?, ?, ?, 'VERIFIED', 1)`, [C, bill, `PD-${bill}`, amount, method, source]))[0].insertId;
+  for (const [bill, amount] of [[D_, "10000.00"], [E_, "500.00"]]) {
+    const id = await pay(bill, amount, "CASH", "BUSINESS_CASH");
+    n += 1;
+    const [j] = await pool.query(`INSERT INTO acct_journal_entries (legal_business_id, financial_year_id, accounting_period_id, journal_no, entry_date, description, source_type, source_id, status, created_by)
+       VALUES (?, ?, ?, ?, '2026-12-20', 'test', 'PURCHASE_PAYMENT', ?, 'DRAFT', 1)`, [C, C, C, `H-${C}-${n}`, id]);
+    await pool.query(`INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, division_id, branch_id, debit, credit)
+       VALUES (?, ?, 1, ?, 1, ?, 0, ?), (?, ?, 2, ?, 1, ?, ?, 0)`, [j.insertId, C, ACC.drawer, BR4, amount, j.insertId, C, ACC.sales, BR4, amount]);
+    await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [j.insertId]);
+  }
+  await pay(F_, "1000.00", "SET_OFF", "BUSINESS_BANK");
+  let line = 5000;
+  const mv = (variant, type, qty, cost, src, sourceType) => pool.query(`INSERT INTO acct_stock_movements (legal_business_id, division_id, location_id, variant_id, movement_date, movement_type, source_type, source_id, source_line_id, quantity_change, unit_cost, total_cost, created_by)
+     VALUES (?, 1, ?, ?, '2026-12-21', ?, ?, ?, ?, ?, 1, ?, 1)`, [C, S4, variant, type, sourceType, src, ++line, qty, cost]);
+  await mv(40, "PURCHASE_RECEIPT", 1, "10000.00", D_, "PURCHASE");
+  await mv(42, "PURCHASE_RECEIPT", 1, "1000.00", F_, "PURCHASE");
+  await mv(43, "PURCHASE_RECEIPT", 2, "2000.00", G_, "PURCHASE");
+  await mv(43, "PURCHASE_RETURN", -2, "2000.00", G_, "PURCHASE_EDIT"); // all of bill G goes back to the supplier
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+
+  const { got } = await loadStockFundingDetail(pool, C, "2026-12-22");
+  const s = got.get(BR4);
+  assert.deepEqual(s, { cost: 1100000n, group: 1000000n, investor: 0n, owner: 0n, owed: 0n, setoff: 100000n, paidHere: 1000000n });
+  // The branch's money: ₹10,500 paid out from its drawer (₹10,000 bill + ₹500 advance).
+  let h = NO_HELD;
+  for (const l of await load(C, "2026-12-22")) if (l.branchId === BR4) h = addLine(h, l);
+  assert.equal(h.paidBills, 1050000n);
+  const node = { key: "B4", label: "Branch 4", level: 2, divisionId: 1, branchId: BR4, stillIn: 0n, people: [], own: [],
+    totals: { ownerIn: 0n, ownerBack: 0n, investorsIn: 0n, investorsBack: 0n, profitPaid: 0n } };
+  const b = branchInvestment(node, h, s);
+  assert.equal(b.groupPaid, 1050000n, "₹10,000 once plus the ₹500 advance; the set-off is not group cash");
+  assert.equal(b.paidAhead, 50000n, "the advance is shown as paid ahead of its stock");
 });
