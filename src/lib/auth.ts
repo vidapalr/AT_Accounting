@@ -8,6 +8,7 @@ import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
+import { endSessionSafely, logSignIn } from "@/lib/sign-in-log";
 import { canAccess, homePath, LOGIN_ROLES, type AccessLevel, type Feature } from "@/lib/access";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { loginId } from "@/lib/staff-login-rules";
@@ -153,16 +154,17 @@ export async function createSession(userId: number) {
   );
 
   // Sign-ins are logged (ISO 27001 A.8.15): who, when, from which address. Never blocks signing in.
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (25 Dec 2026, review FR-01, FR-AUTH-04): logged against the company signed in to.
+   * Before: the person's first access row of any company, so someone in two companies could have a sign-in to one
+   * recorded in the other's history. Now: the company this sign-in is for (the same one verifyCredentials and every
+   * session check use), and only if the person has access there.
+   */
   try {
-    const [u] = await db.execute<RowDataPacket[]>(`SELECT legal_business_id FROM acct_user_access WHERE user_id = ? LIMIT 1`, [userId]);
     const h = await headers();
     const ip = (h.get("x-forwarded-for") ?? "").split(",")[0].trim() || h.get("x-real-ip") || "";
-    if (u[0]) {
-      await db.execute(
-        `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'SIGNED_IN', 'USER', ?, ?)`,
-        [Number(u[0].legal_business_id), userId, userId, JSON.stringify({ ip: ip.slice(0, 45), device: (h.get("user-agent") ?? "").slice(0, 120) })]
-      );
-    }
+    await logSignIn(db, { userId, businessId: await currentBusinessId(), ip, device: h.get("user-agent") ?? "" });
   } catch (e) {
     console.error("Sign-in log failed:", (e as Error).message);
   }
@@ -317,18 +319,21 @@ export async function requireAccess(feature: Feature) {
   return user;
 }
 
-export async function destroySession() {
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (25 Dec 2026, review FR-01, FR-AUTH-05): signing out always signs this device out.
+ * Before: the server session was deleted first and the cookie only after; if the delete failed, the error went up
+ * unhandled and the cookie stayed, so the person was still signed in while believing they had signed out.
+ * Now: the delete is tried (once more if it fails), the cookie is removed in every case, and the result says whether
+ * the server session was ended ("server-kept": it ends by itself when it expires; the page says so).
+ */
+export async function destroySession(): Promise<"ended" | "server-kept"> {
   const cookieStore = await cookies();
   const token = cookieStore.get(COOKIE_NAME)?.value;
-
-  if (token && /^[a-f0-9]{64}$/.test(token)) {
-    await db.execute(
-      `DELETE FROM acct_sessions WHERE token_hash = ?`,
-      [hashToken(token)]
-    );
-  }
-
-  cookieStore.delete(COOKIE_NAME);
+  const end = token && /^[a-f0-9]{64}$/.test(token)
+    ? () => db.execute(`DELETE FROM acct_sessions WHERE token_hash = ?`, [hashToken(token)])
+    : null;
+  return endSessionSafely(end, () => { cookieStore.delete(COOKIE_NAME); });
 }
 
 /**

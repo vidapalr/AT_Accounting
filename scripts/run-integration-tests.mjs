@@ -24,7 +24,7 @@ const REQUIRED = [
   "tax-challan-save", "auto-post-fair", "pay-person-transfer", "money-form-references", "cash-drawer",
   "refunds", "expense-recovery", "payroll-pay", "supplier-verify-date", "gst-payment", "advance-cancel", "funding-receipt", "held-by-place", "bill-payment",
   "backup-company", "ai-draft-once", "review-d25-probes", "whatsapp-retry",
-  "backup-restore", "review-d26-probes", "my-money-start", "review-d27-probes", "purchase-list", "contacts-broadcast", "broadcast-send", "bot-replies", "order-to-shop", "my-money-tax", "form16-reading", "scheduled-payments", "review-d33", "ai-provider", "review-d34", "forecasts", "festivals", "budgets-ageing", "approval-design", "bot-ai", "auto-setoff", "approval-race",
+  "backup-restore", "review-d26-probes", "my-money-start", "review-d27-probes", "purchase-list", "contacts-broadcast", "broadcast-send", "bot-replies", "order-to-shop", "my-money-tax", "form16-reading", "scheduled-payments", "review-d33", "ai-provider", "review-d34", "forecasts", "festivals", "budgets-ageing", "approval-design", "bot-ai", "auto-setoff", "approval-race", "auth-fr01",
 ];
 /** Suites that run without tsx (plain type stripping). */
 const PLAIN = new Set(["money-flow"]);
@@ -56,7 +56,9 @@ for (const name of found) {
   rows.push({ ...row, result: problem || "ok" });
   if (problem) {
     bad = true;
-    console.log(out.split("\n").filter((l) => /^not ok|^\s+error:|^#|^ok /.test(l)).slice(0, 80).join("\n"));
+    // 25 Dec 2026 (Ravi Shanker Vidapalapati): the failure's own lines (message, expected, actual, database code) are
+    // printed too, so an intermittent failure leaves its evidence in the log (before: only "error:" was shown).
+    console.log(out.split("\n").filter((l) => /^not ok|^\s+(error|expected|actual|code|errno|sqlMessage|failureType):|^\s{4,}\S|^#|^ok /.test(l) && !/^\s+at /.test(l)).slice(0, 160).join("\n"));
   }
 }
 console.log("\nDatabase test suites (executed, passed, failed, skipped):");

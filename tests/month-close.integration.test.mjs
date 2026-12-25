@@ -70,6 +70,7 @@ test("an unfinished bill and a sale not yet in the books hold the month back", {
 
 test("a business with nothing unfinished passes those two checks", { skip: !enabled }, async () => {
   const checks = await monthCloseChecks(pool, CLEAN, "2026-11");
-  assert.equal(byKey(checks, "drafts").ok, true, byKey(checks, "drafts").detail);
-  assert.equal(byKey(checks, "ledger").ok, true, byKey(checks, "ledger").detail);
+  // 25 Dec 2026: the whole check is printed on failure (an intermittent failure on a fresh database left no detail).
+  assert.equal(byKey(checks, "drafts").ok, true, JSON.stringify(byKey(checks, "drafts")));
+  assert.equal(byKey(checks, "ledger").ok, true, JSON.stringify(byKey(checks, "ledger")));
 });

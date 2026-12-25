@@ -61,6 +61,8 @@ async function LoginContent({
               ? "That sign-in step timed out. Please start again."
               : params.error === "5"
               ? "Too many wrong codes. Please sign in again."
+              : params.error === "6"
+              ? "You are signed out on this device. The server could not close the sign-in just now; it closes by itself within 8 hours. If you think someone else may use it, sign in and change your password."
               : "Unable to sign in. Please try again."}
           </div>
         )}
