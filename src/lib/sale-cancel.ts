@@ -5,7 +5,7 @@ import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { moveExcessToCustomerCredit, MONEY_METHODS } from "@/lib/sale-payments";
 import { todayInIndia } from "@/lib/reports/money";
-import { cancelSetoffInTx, hasSetoffLifecycle, SetoffStop, setoffsOf } from "@/lib/party-setoff";
+import { cancelSetoffInTx, hasSetoffLifecycle, SetoffClosed, SetoffStop, setoffsOf } from "@/lib/party-setoff";
 
 /**
  * Cancels a whole bill inside the caller's transaction (business row already locked). Nothing is deleted:
@@ -50,7 +50,8 @@ export async function cancelSaleInTx(conn: PoolConnection, o: { businessId: numb
         try {
           await cancelSetoffInTx(conn, { businessId, userId: user.id, setoffId: id, reason: `Invoice ${invoiceNo} cancelled: ${why}`.slice(0, 250) });
         } catch (e) {
-          if (e instanceof SetoffStop) throw new Error(/closed month/.test(e.message) ? "cancel-period-closed" : "failed");
+          if (e instanceof SetoffClosed || (e instanceof SetoffStop && /closed/.test(e.message))) throw new Error("cancel-period-closed");
+          if (e instanceof SetoffStop) throw new Error("failed");
           throw e;
         }
       }

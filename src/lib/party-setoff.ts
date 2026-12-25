@@ -10,8 +10,8 @@
  * - recordSetoffInTx: the one way a set-off is written (by hand or automatic). It locks the company row and then the
  *   supplier row (the same order as posting and reversing), and counts the bills again under the lock, so two runs at
  *   once, or a run and a person, can never use the same bill twice.
- * - autoSettle: for one linked person, sets off the most that can be (the smaller side), every open bill, dated today
- *   (so nothing lands in a closed month); a supplier payment still waiting for its check is left out of the amount. Off when the company switch "setoff_auto" is "0"; needs file 155.
+ * - autoSettle: for one linked person, sets off the most that can be, every open bill, dated today; the checks
+ *   (closed month, switch, payments waiting for their check, real balances) are in recordSetoffInTx (D36, 25 Dec). Off when the company switch "setoff_auto" is "0"; needs file 155.
  * - cancelSetoffInTx: the set-off's entry in the books is reversed (kept as reversed), its payments on both sides are
  *   voided, and the row keeps who, when and why. Refused when the month of its entry is closed.
  */
@@ -21,7 +21,10 @@ import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql
 import { nextCode } from "@/lib/codes";
 import { todayInIndia } from "@/lib/format";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
+import { customerBalance } from "@/lib/customer-balance";
+import { customerSide } from "@/lib/customer-balance-math";
 import { loadCustomerBills, loadSupplierBills } from "@/lib/party-link";
+import { loadSupplierBalances } from "@/lib/supplier-ledger";
 import { maxSetoff, spreadOldestFirst, totalDue } from "@/lib/setoff-math";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
@@ -57,8 +60,40 @@ export type SetoffInput = {
 };
 
 /** Writes one set-off inside the caller's transaction. Returns null when there is nothing to set off (automatic only). */
+/**
+ * Change (25 Dec 2026, review D36-01/02/03/05, Ravi Shanker Vidapalapati). Under the company lock, before anything is
+ * written:
+ * - D36-01: the month of the set-off date must be open (the same period check the books use, with the period row
+ *   locked so a close cannot slip in between). Before: assumed open, so a closed month got payments the books could
+ *   not post.
+ * - D36-02: an automatic set-off reads the company switch again here. Before: read before the lock, so one could still
+ *   be made just after the owner switched it off.
+ * - D36-03: supplier payments waiting for their check are left alone by hand too. Before: only the automatic one did.
+ * - D36-05: the most that can be set off is what the customer really owes after their unused credit and returns not
+ *   yet given back (the Customers rule, customer-balance.ts), and what we really owe the supplier after payments,
+ *   returns and refunds (the supplier statement rule); credit is not used up by a set-off, it stays for the counter.
+ *   Before: gross unpaid invoices and bills, so a customer whose credit already covered the bill was still set off.
+ */
+export class SetoffClosed extends SetoffStop {}
+
+/** Is the month of `date` open in the books? Locks the period row (like posting and reversing do). */
+export async function periodOpenFor(conn: PoolConnection, businessId: number, date: string): Promise<boolean> {
+  const [periods] = await conn.execute<Row[]>(
+    `SELECT p.status FROM acct_accounting_periods p
+       JOIN acct_financial_years y ON y.legal_business_id = p.legal_business_id AND p.start_date >= y.starts_on AND p.end_date <= y.ends_on
+      WHERE p.legal_business_id = ? AND p.start_date <= ? AND p.end_date >= ? FOR UPDATE`,
+    [businessId, date, date]);
+  return periods.length > 0 && String(periods[0].status) === "OPEN";
+}
+
+const pretty = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+
 export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Promise<{ id: number; setoffNo: string; amount: bigint; customerId: number } | null> {
   await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [o.businessId]);
+  if (o.auto && !(await autoSetoffOn(conn, o.businessId))) return null; // D36-02: switched off a moment ago
+  if (!(await periodOpenFor(conn, o.businessId, o.date))) {
+    throw new SetoffClosed(`${pretty(o.date)} is closed in the books, so no set-off can be dated in it`);
+  }
   const [rows] = await conn.execute<Row[]>(
     `SELECT s.id, s.linked_customer_id, c.linked_supplier_id
        FROM acct_suppliers s LEFT JOIN acct_customers c ON c.legal_business_id = s.legal_business_id AND c.id = s.linked_customer_id
@@ -68,13 +103,15 @@ export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Pr
   const link = rows[0];
   if (!link || !link.linked_customer_id || Number(link.linked_supplier_id) !== o.supplierId) throw new SetoffStop("This supplier is not linked to a customer");
   const customerId = Number(link.linked_customer_id);
+  // The customer's row too: their credit cannot change while this is worked out.
+  await conn.execute(`SELECT id FROM acct_customers WHERE legal_business_id = ? AND id = ? FOR UPDATE`, [o.businessId, customerId]);
 
   // Counted again under the lock, so a bill already used by someone else a moment ago is seen as it is now.
   const sales = (await loadCustomerBills(conn, o.businessId, customerId, true)).filter((b) => !o.saleIds || o.saleIds.has(b.id));
   let purchases = (await loadSupplierBills(conn, o.businessId, o.supplierId, true)).filter((b) => !o.purchaseIds || o.purchaseIds.has(b.id));
-  if (o.auto && purchases.length) {
-    // A payment waiting for the accountant's check is not yet counted as paid; an automatic set-off leaves that part
-    // alone, so the bill is not paid twice once the payment is checked. (By hand, the person sees the bills and decides.)
+  if (purchases.length) {
+    // D36-03: a payment waiting for the accountant's check is not yet counted as paid; a set-off (automatic or by
+    // hand) leaves that part alone, so the bill is not paid twice once the payment is checked.
     const [pend] = await conn.execute<Row[]>(
       `SELECT purchase_id, SUM(ROUND(amount * 100)) AS p FROM acct_purchase_payments
         WHERE legal_business_id = ? AND status = 'DRAFT' AND purchase_id IN (${purchases.map(() => "?").join(",")})
@@ -83,13 +120,23 @@ export async function recordSetoffInTx(conn: PoolConnection, o: SetoffInput): Pr
     const waiting = new Map(pend.map((r) => [Number(r.purchase_id), BigInt(String(r.p))]));
     purchases = purchases.map((b) => ({ ...b, due: b.due - (waiting.get(b.id) ?? 0n) })).filter((b) => b.due > 0n);
   }
-  const most = maxSetoff(totalDue(sales), totalDue(purchases));
-  const amount = o.amount ?? most;
+  // D36-05: what each side really owes, by the same rules as the Customers screens and the supplier statement.
+  const customerNet = customerSide(await customerBalance(conn, o.businessId, customerId, false));
+  const supplierNet = (await loadSupplierBalances(conn, o.businessId)).get(o.supplierId)?.balance ?? 0n;
+  const billsAllow = maxSetoff(totalDue(sales), totalDue(purchases));
+  const most = [billsAllow, customerNet, supplierNet].reduce((m, v) => (v < m ? v : m));
+  const amount = most <= 0n ? 0n : o.amount ?? most;
   if (amount <= 0n) {
     if (o.auto) return null;
+    if (billsAllow > 0n && customerNet <= 0n) throw new SetoffStop("The customer's unused credit and returns already cover what they owe, so there is nothing to set off");
+    if (billsAllow > 0n && supplierNet <= 0n) throw new SetoffStop("After payments and returns we owe this supplier nothing, so there is nothing to set off");
     throw new SetoffStop("There is nothing to set off on the ticked bills");
   }
-  if (amount > most) throw new SetoffStop(`The ticked bills allow at most ₹${rupees(most)} to be set off`);
+  if (amount > most) {
+    throw new SetoffStop(most === billsAllow
+      ? `The ticked bills allow at most ₹${rupees(most)} to be set off`
+      : `At most ₹${rupees(most > 0n ? most : 0n)} can be set off: the rest is covered by the customer's credit or returns, or by payments and returns with the supplier`);
+  }
   const saleShares = spreadOldestFirst(sales, amount);
   const purchaseShares = spreadOldestFirst(purchases, amount);
   if (!saleShares || !purchaseShares) throw new SetoffStop("The ticked bills cannot take that amount");
@@ -156,7 +203,7 @@ async function ownerOf(pool: Pick<Pool, "execute">, businessId: number): Promise
 
 export type AutoSettleResult =
   | { done: true; setoffNo: string; amount: bigint }
-  | { done: false; why: "off" | "nothing" | "needs155" | "no-owner" | "not-linked" };
+  | { done: false; why: "off" | "nothing" | "needs155" | "no-owner" | "not-linked" | "closed" };
 
 /** Automatic set-off for one linked person, in its own transaction. */
 export async function autoSettle(pool: Pool, businessId: number, supplierId: number, today = todayInIndia()): Promise<AutoSettleResult> {
@@ -172,6 +219,7 @@ export async function autoSettle(pool: Pool, businessId: number, supplierId: num
       r = await recordSetoffInTx(conn, { businessId, userId: owner, supplierId, saleIds: null, purchaseIds: null, amount: null, date: today, note: "Automatic: they buy from us and sell to us", auto: true });
     } catch (e) {
       await conn.rollback();
+      if (e instanceof SetoffClosed) return { done: false, why: "closed" };
       if (e instanceof SetoffStop) return { done: false, why: "not-linked" };
       throw e;
     }
@@ -197,7 +245,7 @@ export async function autoSettleAll(pool: Pool, businessId: number, today = toda
     try {
       const r = await autoSettle(pool, businessId, Number(l.id), today);
       if (r.done) made.push(r.setoffNo);
-      else if (r.why === "off" || r.why === "needs155" || r.why === "no-owner") break;
+      else if (r.why === "off" || r.why === "needs155" || r.why === "no-owner" || r.why === "closed") break; // same for every person today
     } catch (e) {
       console.error(`Automatic set-off failed for supplier ${l.id}; tried again on the next run:`, e);
       failed.push(Number(l.id));
@@ -227,12 +275,18 @@ export async function autoSettleAfterSave(pool: Pool, businessId: number, who: {
 export async function cancelSetoffInTx(conn: PoolConnection, o: { businessId: number; userId: number; setoffId: number; reason: string }): Promise<{ setoffNo: string }> {
   await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [o.businessId]);
   const [rows] = await conn.execute<Row[]>(
-    `SELECT id, setoff_no, status, supplier_id, customer_id, amount, is_auto FROM acct_party_setoffs WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
+    `SELECT id, setoff_no, status, supplier_id, customer_id, amount, is_auto, DATE_FORMAT(setoff_date, '%Y-%m-%d') AS d
+       FROM acct_party_setoffs WHERE legal_business_id = ? AND id = ? FOR UPDATE`,
     [o.businessId, o.setoffId]);
   const so = rows[0];
   if (!so) throw new SetoffStop("That set-off was not found");
   if (so.status !== "RECORDED") throw new SetoffStop(`Set-off ${so.setoff_no} is already cancelled`);
   const setoffNo = String(so.setoff_no);
+  // D36-01 (25 Dec 2026): its payments are dated in its month, posted to the books or not; a closed month is not
+  // changed. Before: only a set-off already in the books was checked (by the reversal).
+  if (!(await periodOpenFor(conn, o.businessId, String(so.d)))) {
+    throw new SetoffClosed(`Set-off ${setoffNo} is in ${pretty(String(so.d))}, which is closed in the books. Reopen that month first.`);
+  }
   const undone = await autoReverseForEdit(conn, { businessId: o.businessId, userId: o.userId, sourceType: "PARTY_SETOFF", sourceId: o.setoffId, reason: `Set-off ${setoffNo} cancelled: ${o.reason}` });
   if (!undone.ok) throw new SetoffStop(undone.reason === "period-closed"
     ? `Set-off ${setoffNo} is in a closed month, so it cannot be undone. Reopen that month first.`
@@ -283,4 +337,28 @@ export async function autoSettleForDoc(pool: Pool, businessId: number, side: "SA
   } catch (e) {
     console.error("Automatic set-off after a save failed; the timed run will try again:", e);
   }
+}
+
+/**
+ * For the Both sides page (25 Dec 2026, review D36-05): the most a set-off can be right now, by the same rule as
+ * recordSetoffInTx (read without locks, for showing only; the save checks again under the lock).
+ */
+export async function setoffLimit(db: Pool, businessId: number, customerId: number, supplierId: number) {
+  const sales = await loadCustomerBills(db, businessId, customerId);
+  let purchases = await loadSupplierBills(db, businessId, supplierId);
+  let waiting = 0n;
+  if (purchases.length) {
+    const [pend] = await db.execute<Row[]>(
+      `SELECT purchase_id, SUM(ROUND(amount * 100)) AS p FROM acct_purchase_payments
+        WHERE legal_business_id = ? AND status = 'DRAFT' AND purchase_id IN (${purchases.map(() => "?").join(",")}) GROUP BY purchase_id`,
+      [businessId, ...purchases.map((b) => b.id)]);
+    const w = new Map(pend.map((r) => [Number(r.purchase_id), BigInt(String(r.p))]));
+    waiting = [...w.values()].reduce((a, b) => a + b, 0n);
+    purchases = purchases.map((b) => ({ ...b, due: b.due - (w.get(b.id) ?? 0n) })).filter((b) => b.due > 0n);
+  }
+  const customerNet = customerSide(await customerBalance(db, businessId, customerId, false));
+  const supplierNet = (await loadSupplierBalances(db, businessId)).get(supplierId)?.balance ?? 0n;
+  const billsAllow = maxSetoff(totalDue(sales), totalDue(purchases));
+  const least = [billsAllow, customerNet, supplierNet].reduce((m, v) => (v < m ? v : m));
+  return { most: least > 0n ? least : 0n, billsAllow, customerNet, supplierNet, waiting };
 }

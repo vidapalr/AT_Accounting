@@ -7,9 +7,9 @@ import { db } from "@/lib/db";
 import { requireAccess } from "@/lib/auth";
 import { todayInIndia } from "@/lib/reports/money";
 import { loadCustomerBills, loadSupplierBills } from "@/lib/party-link";
-import { maxSetoff, netSentence, totalDue } from "@/lib/setoff-math";
+import { netSentence, totalDue } from "@/lib/setoff-math";
 import { cancelSetoffAction, setOffAction } from "@/lib/party-actions";
-import { autoSetoffOn, hasSetoffLifecycle } from "@/lib/party-setoff";
+import { autoSetoffOn, hasSetoffLifecycle, setoffLimit } from "@/lib/party-setoff";
 import SubmitButton from "@/components/SubmitButton";
 import { cellTop as cell, box, fieldFull as field } from "@/lib/ui/styles";
 
@@ -49,7 +49,10 @@ async function Content({ params, searchParams }: Props) {
   ]);
   const theyOweUs = totalDue(sales);
   const weOweThem = totalDue(purchases);
-  const most = maxSetoff(theyOweUs, weOweThem);
+  // 25 Dec 2026 (review D36-05/03): the most uses the same rule as the save: after the customer's unused credit and
+  // returns, after supplier payments and returns, and leaving payments waiting for their check alone.
+  const limit = await setoffLimit(db, businessId, customerId, supplierId);
+  const most = limit.most;
 
   /*
    * Author: Ravi Shanker Vidapalapati
@@ -114,6 +117,8 @@ async function Content({ params, searchParams }: Props) {
             <p style={{ color: "#64748b" }}>
               No cash or bank is involved. The amount is taken off the oldest ticked bills on both sides.
               The most you can cancel with everything ticked is {rupees(most)}.
+              {limit.billsAllow > most && " (Less than the bills show: the customer's unused credit or returns, or payments and returns with the supplier, already cover part.)"}
+              {limit.waiting > 0n && ` ${rupees(limit.waiting)} of supplier payments waiting for their check is left alone.`}
             </p>
             <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", alignItems: "end" }}>
               <label>Amount (₹)<input name="amount" inputMode="decimal" defaultValue={plain(most)} required style={field} /></label>

@@ -236,6 +236,8 @@ export async function setAutoSetoffAction(form: FormData): Promise<void> {
   if (user.role !== "GROUP_OWNER") redirect(`${PAGE}?error=${encodeURIComponent("Only the owner can change this")}`);
   const on = form.get("auto") === "1" ? "1" : "0";
   await inTransaction(PAGE, async (conn) => {
+    // D36-02 (25 Dec 2026): the company lock, as a set-off takes it, so a run cannot slip in with the old setting.
+    await conn.execute(`SELECT id FROM acct_legal_businesses WHERE id = ? FOR UPDATE`, [user.legal_business_id]);
     await conn.execute(
       `INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value, updated_by) VALUES (?, 'setoff_auto', ?, ?)
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
