@@ -4,7 +4,7 @@ import {
   createSession,
 } from "@/lib/auth";
 import { hasTwoStep, startChallenge } from "@/lib/two-step";
-import { tooManyAttempts, recordWrongPassword, tidyAfterLogin } from "@/lib/login-guard";
+import { reserveAttempt, releaseAttempt, tidyAfterLogin } from "@/lib/login-guard";
 import { fromThisSite, siteOrigin } from "@/lib/same-origin";
 import { loginId } from "@/lib/staff-login-rules";
 
@@ -37,7 +37,13 @@ export async function POST(request: NextRequest) {
   const ip = (request.headers.get("x-forwarded-for") ?? "").split(",")[0].trim().slice(0, 64);
 
   try {
-    if (await tooManyAttempts(cleanEmail, ip)) {
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (25 Dec 2026, review FR-01, FR-AUTH-01): the try is written before the password is checked, and a
+     * database error stops the sign-in. Before: counted after, and a failed count let every password through.
+     */
+    const attempt = await reserveAttempt(cleanEmail, ip);
+    if (attempt.locked) {
       loginUrl.searchParams.set("error", "3");
       return NextResponse.redirect(loginUrl, 303);
     }
@@ -45,10 +51,10 @@ export async function POST(request: NextRequest) {
     const user = await verifyCredentials(email, password);
 
     if (!user) {
-      await recordWrongPassword(cleanEmail, ip);
-      loginUrl.searchParams.set("error", "1");
+      loginUrl.searchParams.set("error", "1"); // the reserved try stays: it was a wrong password
       return NextResponse.redirect(loginUrl, 303);
     }
+    await releaseAttempt(attempt.id);
 
     if (await hasTwoStep(user.id)) {
       await startChallenge(user.id);

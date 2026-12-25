@@ -7,7 +7,9 @@ export async function POST(request: NextRequest) {
     return new NextResponse("Forbidden", { status: 403 });
   }
 
-  await destroySession();
-
-  return NextResponse.redirect(new URL("/login", siteOrigin(request)), 303);
+  // Review FR-01, FR-AUTH-05 (25 Dec 2026), Ravi Shanker Vidapalapati: this device is always signed out; when the
+  // server session could not be ended the login page says so (error 6).
+  const to = new URL("/login", siteOrigin(request));
+  if ((await destroySession()) === "server-kept") to.searchParams.set("error", "6");
+  return NextResponse.redirect(to, 303);
 }

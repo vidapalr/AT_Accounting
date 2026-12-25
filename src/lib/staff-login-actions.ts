@@ -1,5 +1,7 @@
 "use server";
 
+import { setPasswordInTx } from "@/lib/password-change";
+
 import { randomBytes } from "node:crypto";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -140,9 +142,24 @@ export async function newStaffPasswordAction(_prev: LoginPanelState, form: FormD
   try {
     const r = await staffLogin(businessId, Number(form.get("employee_id")));
     const password = newPassword();
-    await db.execute(`UPDATE acct_app_users SET password_hash = ? WHERE id = ?`, [await bcrypt.hash(password, 12), r.user_id]);
-    await db.execute(`DELETE FROM acct_sessions WHERE user_id = ?`, [r.user_id]);
-    await audit(db, businessId, owner.id, "USER_PASSWORD_RESET", Number(r.user_id), { employeeId: r.employee_id });
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (25 Dec 2026, review FR-01, FR-AUTH-03): the new password, signing out, cancelling half-finished
+     * two-step sign-ins and the history line are saved together (setPasswordInTx). Before: three separate writes.
+     */
+    const hash = await bcrypt.hash(password, 12);
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await setPasswordInTx(conn, { userId: Number(r.user_id), hash,
+        audit: { businessId, actorId: owner.id, action: "USER_PASSWORD_RESET", details: { employeeId: r.employee_id } } });
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => undefined);
+      throw e;
+    } finally {
+      conn.release();
+    }
     const signInWith = String(r.login_phone || r.email);
     return { ok: true, message: "New password made. They are signed out everywhere.", password, signInWith, whatsapp: await whatsappFor(businessId, r, signInWith, password) };
   } catch (e) {

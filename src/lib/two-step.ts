@@ -58,8 +58,36 @@ export async function endChallenge(hash: string) {
   (await cookies()).delete(CHALLENGE_COOKIE);
 }
 
-export async function countWrongCode(hash: string) {
-  await db.execute(`UPDATE acct_login_challenges SET attempts = attempts + 1 WHERE token_hash = ?`, [hash]);
+/*
+ * Author: Ravi Shanker Vidapalapati
+ * Change (25 Dec 2026, review FR-01, FR-AUTH-02): the code screen's tries and its finish are single steps.
+ * Before: the route read the try count, checked the code, then counted a wrong code or deleted the challenge, each a
+ * separate step: tries sent at the same moment all passed the "fewer than 5" check, and two right codes (two backup
+ * codes, say) could both finish and make two sessions, because the delete was not checked.
+ * Now: claimTry takes one try in one UPDATE that also checks the expiry and the limit, before the code is checked
+ * (so at most 5 codes are ever checked per challenge, whatever arrives together); finishChallenge deletes the
+ * challenge and only the request whose delete removed it may make the session.
+ */
+export type TryClaim = "ok" | "expired" | "locked";
+export async function claimTry(hash: string): Promise<TryClaim> {
+  const [u] = await db.execute<ResultSetHeader>(
+    `UPDATE acct_login_challenges SET attempts = attempts + 1
+      WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP() AND attempts < ?`, [hash, MAX_CODE_TRIES]);
+  if (u.affectedRows === 1) return "ok";
+  const [r] = await db.execute<RowDataPacket[]>(
+    `SELECT attempts FROM acct_login_challenges WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP()`, [hash]);
+  return r[0] && Number(r[0].attempts) >= MAX_CODE_TRIES ? "locked" : "expired";
+}
+
+/** True only for the one request that removed the challenge (the one allowed to sign in). */
+export async function finishChallenge(hash: string): Promise<boolean> {
+  const [d] = await db.execute<ResultSetHeader>(
+    `DELETE FROM acct_login_challenges WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP()`, [hash]);
+  return d.affectedRows === 1;
+}
+
+export async function clearChallengeCookie() {
+  (await cookies()).delete(CHALLENGE_COOKIE);
 }
 
 /** Check an app code (6 digits) or a backup code. A used code never works twice. */

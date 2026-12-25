@@ -1,5 +1,7 @@
 "use server";
 
+import { setPasswordInTx } from "@/lib/password-change";
+
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
@@ -237,9 +239,10 @@ export async function resetPasswordAction(form: FormData) {
     const conn = await db.getConnection();
     try {
       await conn.beginTransaction();
-      await conn.execute(`UPDATE acct_app_users SET password_hash = ? WHERE id = ?`, [hash, userId]);
-      await conn.execute(`DELETE FROM acct_sessions WHERE user_id = ?`, [userId]);
-      await audit(conn, owner.legal_business_id, owner.id, "USER_PASSWORD_RESET", userId, { email: target.email });
+      // Review FR-01, FR-AUTH-03 (25 Dec 2026), Ravi Shanker Vidapalapati: through setPasswordInTx, which also
+      // cancels their half-finished two-step sign-ins (before: those were left, started with the old password).
+      await setPasswordInTx(conn, { userId, hash,
+        audit: { businessId: owner.legal_business_id, actorId: owner.id, action: "USER_PASSWORD_RESET", details: { email: target.email } } });
       await conn.commit();
     } catch (error) {
       await conn.rollback();
