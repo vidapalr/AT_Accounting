@@ -400,9 +400,10 @@ async function Content({ searchParams }: Props) {
       {tab === "overview" && (
         <Section title="Start My money again">
           <p style={muted}>
-            Removes all your My money records: entries, opening balances, notes, investments, loans, Form 16 and tax
-            figures, and settings. A full private copy is kept in your history first. Not touched: your accounts list,
-            Owner money entries and the business books. Take a <Link href="/accounting/backup">backup</Link> first if you
+            Removes all your My money records: entries, notes, investments, loans, Form 16 and tax figures, settings,
+            and each account&rsquo;s opening balance (set to zero). A full private copy is kept in your history first.
+            Not touched: your accounts list, and money that really moved through the business (Owner money, cash taken
+            to an account, bills paid from it), which still shows on the account. Take a <Link href="/accounting/backup">backup</Link> first if you
             want your own copy too.
           </p>
           <form action={startMyMoneyAgainAction} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>

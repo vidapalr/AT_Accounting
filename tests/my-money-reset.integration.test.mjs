@@ -43,7 +43,7 @@ before(async () => {
   await pool.query("SET FOREIGN_KEY_CHECKS = 0");
   for (const biz of [B, B2]) await pool.query("INSERT INTO acct_legal_businesses (id, legal_name) VALUES (?, ?)", [biz, `MM reset ${biz}`]);
   for (const id of [U, U2]) await pool.query("INSERT INTO acct_app_users (id, full_name, email, password_hash, status) VALUES (?, 'O', ?, 'x', 'ACTIVE')", [id, `mmr-${id}@t.test`]);
-  await pool.query("INSERT INTO acct_owner_accounts (legal_business_id, account_name, owner_user_id) VALUES (?, 'My SBI', ?)", [B, U]);
+  await pool.query("INSERT INTO acct_owner_accounts (legal_business_id, account_name, owner_user_id, opening_balance, opening_date) VALUES (?, 'My SBI', ?, 27119.18, '2026-12-01'), (?, 'Their bank', ?, 500, '2026-12-01')", [B, U, B, U2]);
   await seed(B, U); await seed(B, U2); await seed(B2, U);
   await pool.query("SET FOREIGN_KEY_CHECKS = 1");
 });
@@ -81,19 +81,27 @@ test("wrong words, or a failure part-way: nothing is removed and no copy is writ
 test("the owner's own records in this company are removed together, with a private copy; nothing else is touched", { skip: !enabled }, async () => {
   const res = await reset.startMyMoneyAgain(appDb, { businessId: B, ownerId: U, typed: " Start Again " });
   assert.equal(res.ok, true);
-  assert.equal(res.removed.reduce((a, r) => a + r.rows, 0), 8);
+  assert.equal(res.removed.reduce((a, r) => a + r.rows, 0), 9, "8 kinds of records and 1 account opening balance");
   assert.deepEqual(await counts(B, U), all(0), "all of this owner's My money in this company");
   assert.deepEqual(await counts(B, U2), all(1), "another owner's records stay");
   assert.deepEqual(await counts(B2, U), all(1), "another company's records stay");
   const [[{ acc }]] = await pool.query("SELECT COUNT(*) AS acc FROM acct_owner_accounts WHERE legal_business_id = ? AND owner_user_id = ?", [B, U]);
   assert.equal(Number(acc), 1, "the accounts list stays");
+  // Owner 31 Dec 13:34: the opening balance is set to zero (it kept the old balance showing); another owner's stays.
+  const [[mine]] = await pool.query("SELECT opening_balance, opening_date FROM acct_owner_accounts WHERE legal_business_id = ? AND owner_user_id = ?", [B, U]);
+  assert.equal(String(mine.opening_balance), "0.00");
+  assert.equal(mine.opening_date, null);
+  const [[theirs]] = await pool.query("SELECT opening_balance FROM acct_owner_accounts WHERE legal_business_id = ? AND owner_user_id = ?", [B, U2]);
+  assert.equal(String(theirs.opening_balance), "500.00");
   const h = await history();
-  assert.equal(h.filter((r) => r.subject_type === "PERSONAL_COPY").length, 8, "one copy line per kind");
+  assert.equal(h.filter((r) => r.subject_type === "PERSONAL_COPY").length, 9, "one copy line per kind, and the opening balances");
+  const openings = h.map((r) => JSON.parse(r.details_json)).find((d) => String(d.table).startsWith("acct_owner_accounts"));
+  assert.equal(String(openings.rows[0].opening_balance), "27119.18", "the old opening balance is in the copy");
   const entries = h.map((r) => JSON.parse(r.details_json)).find((d) => d.table === "acct_personal_entries");
   assert.equal(entries.rows.length, 1);
   assert.equal(String(entries.rows[0].amount), "250.50", "the copy keeps the exact figures");
   const summary = JSON.parse(h.find((r) => r.subject_type === "PERSONAL_ALL").details_json);
-  assert.equal(summary.removed.length, 8);
+  assert.equal(summary.removed.length, 9);
   // A second press: nothing left to remove.
   const again = await reset.startMyMoneyAgain(appDb, { businessId: B, ownerId: U, typed: "START AGAIN" });
   assert.equal(again.ok && again.removed.every((r) => r.rows === 0), true);

@@ -8,8 +8,13 @@
  * Before anything is removed, every row is copied into the owner's private history (one line per kind, action
  * MY_MONEY_STARTED_AGAIN), so the records can be brought back if ever needed; the uploaded Form 16 files are not
  * deleted (they stay stored privately and are shown nowhere).
- * Not touched: the owner accounts list (also used by the business books), Owner money entries and anything in the
- * business books, another owner's records, another company's records.
+ * Not touched: the owner accounts list itself (also used by the business books), Owner money entries and anything in
+ * the business books, another owner's records, another company's records.
+ *
+ * Change (31 Dec 2026, owner 13:34 "clicked start again but the balances are not cleared"):
+ * Before: the accounts' opening balances (typed in My money, used only by My money) were kept, so each account still
+ * showed its old balance. Now: they are copied with the rest and set to zero with no date; an account then shows only
+ * money that really moved through the business (Owner money, cash taken to it, bills paid from it), which stays.
  * Refused (nothing removed) when the private history table is missing (file 156): the copy must be kept privately.
  */
 import "server-only";
@@ -63,6 +68,14 @@ export async function startMyMoneyAgain(db: Pick<Pool, "getConnection">, p: { bu
       removed.push({ label: k.label, rows: rows.length });
     }
     // The private copy first, then the removal: both in this transaction.
+    // The accounts' opening balances (My money only): copied, then set to zero.
+    const OPENING_WHERE = `legal_business_id = ? AND (owner_user_id = ? OR owner_user_id IS NULL) AND (opening_balance <> 0 OR opening_date IS NOT NULL)`;
+    const [openings] = await conn.execute<RowDataPacket[]>(
+      `SELECT id, account_name, opening_balance, opening_date FROM acct_owner_accounts WHERE ${OPENING_WHERE} FOR UPDATE`, [p.businessId, p.ownerId]);
+    if (openings.length) {
+      copies.push({ table: "acct_owner_accounts (opening balances)", rows: openings });
+      removed.push({ label: "account opening balances", rows: openings.length });
+    }
     for (const c of copies) {
       if (!c.rows.length) continue;
       await conn.execute(
@@ -72,6 +85,9 @@ export async function startMyMoneyAgain(db: Pick<Pool, "getConnection">, p: { bu
     for (const k of KINDS) {
       if (!copies.some((c) => c.table === k.table)) continue;
       await conn.execute(`DELETE FROM ${k.table} WHERE ${k.where}`, [p.businessId, p.ownerId]);
+    }
+    if (openings.length) {
+      await conn.execute(`UPDATE acct_owner_accounts SET opening_balance = 0, opening_date = NULL WHERE ${OPENING_WHERE}`, [p.businessId, p.ownerId]);
     }
     await conn.execute(
       `INSERT INTO acct_personal_history (legal_business_id, owner_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'MY_MONEY_STARTED_AGAIN', 'PERSONAL_ALL', NULL, ?)`,

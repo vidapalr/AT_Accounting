@@ -351,5 +351,5 @@ export async function startMyMoneyAgainAction(form: FormData): Promise<void> {
   }
   const total = res.removed.reduce((a, r) => a + r.rows, 0);
   done("overview", total === 0 ? "My money was already empty; nothing to remove."
-    : `My money starts again: ${res.removed.filter((r) => r.rows > 0).map((r) => `${r.rows} ${r.label}`).join(", ")} removed (a private copy is kept). Your accounts list is kept: set each opening balance again.`);
+    : `My money starts again: ${res.removed.filter((r) => r.rows > 0).map((r) => `${r.rows} ${r.label}`).join(", ")} removed (a private copy is kept). Your accounts are kept with opening balances at zero: set each one again.`);
 }
