@@ -6,6 +6,7 @@ import type { RowDataPacket } from "mysql2";
 
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
+import { START_AGAIN_WORDS, startMyMoneyAgain } from "@/lib/my-money-reset";
 import { isDate, parseRupees, todayInIndia } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
 import type { EntryKind } from "@/lib/personal-money";
@@ -333,4 +334,22 @@ export async function updatePersonalInvestmentAction(form: FormData): Promise<vo
     [rupeesText(value), todayInIndia(), id, user.legal_business_id, user.id]
   );
   done("investments", "Value updated.");
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (31 Dec 2026, owner 31 Dec 12:19): "Start My money again" (owner only; the words START AGAIN typed). The
+ * work, its private copy and the all-or-nothing rule are in my-money-reset.ts.
+ */
+export async function startMyMoneyAgainAction(form: FormData): Promise<void> {
+  const user = await requireGroupOwner();
+  const res = await startMyMoneyAgain(db, { businessId: user.legal_business_id, ownerId: user.id, typed: String(form.get("words") ?? "").slice(0, 40) });
+  if (!res.ok) {
+    fail("overview", res.why === "words" ? `Nothing was removed: type ${START_AGAIN_WORDS} to confirm.`
+      : res.why === "needs156" ? "Nothing was removed: the database file 156_private_history is needed first (it keeps the private copy)."
+      : "Nothing was removed: it could not be done just now. Please try again.");
+  }
+  const total = res.removed.reduce((a, r) => a + r.rows, 0);
+  done("overview", total === 0 ? "My money was already empty; nothing to remove."
+    : `My money starts again: ${res.removed.filter((r) => r.rows > 0).map((r) => `${r.rows} ${r.label}`).join(", ")} removed (a private copy is kept). Your accounts list is kept: set each opening balance again.`);
 }
