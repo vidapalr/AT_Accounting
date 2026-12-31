@@ -8,6 +8,7 @@
 import type { Connection, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { randomBytes } from "node:crypto";
 
+import { isMissingTable } from "../db-errors.ts";
 import { formatMoney, type JournalDraft } from "./posting-rules.ts";
 import type { ChartAccount } from "./source-events.ts";
 
@@ -97,6 +98,7 @@ export async function postDrafts(
     }
     if (existing.length > 0) {
       result.skipped.push(draft);
+      await clearFailure(conn, businessId, draft);
       continue;
     }
 
@@ -176,7 +178,26 @@ export async function postDrafts(
     );
 
     result.posted.push({ journalId, journalNo, draft });
+    await clearFailure(conn, businessId, draft);
   }
 
   return result;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (31 Dec 2026, owner 31 Dec 18:02 "posted both of them but they still showed" on Health): a record that is
+ * in the books (posted now, or found already posted) is no longer listed as "could not be posted", whichever screen
+ * posted it. Before: only the timed posting run cleared the note, so a record posted from the Ledger page stayed on
+ * the failed list. In the caller's transaction; only a missing table (before 051) is ignored.
+ */
+async function clearFailure(conn: PoolConnection | Connection, businessId: number, d: JournalDraft): Promise<void> {
+  try {
+    await conn.execute(
+      `UPDATE acct_posting_failures SET resolved_at = CURRENT_TIMESTAMP
+        WHERE legal_business_id = ? AND source_type = ? AND source_id = ? AND resolved_at IS NULL`,
+      [businessId, d.sourceType, d.sourceId]);
+  } catch (e) {
+    if (!isMissingTable(e)) throw e;
+  }
 }

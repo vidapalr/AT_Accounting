@@ -4,22 +4,50 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 import { loadAccountFlow } from "@/lib/reports/account-flow";
 import { getAccountPositions } from "@/lib/reports/report-data";
 import { todayInIndia } from "@/lib/reports/money";
-import { compareCashFlow, type CashTieRow } from "@/lib/reports/cash-compare";
+import { compareCashFlow, traceCashDocs, type CashTieRow, type TracedDoc } from "@/lib/reports/cash-compare";
 
-export type { CashTieRow };
-export type CashTieRowWithWhy = CashTieRow & { why: Array<{ label: string; amount: bigint }> };
+export type { CashTieRow, TracedDoc };
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (31 Dec 2026, phase 1 financial integrity; owner 31 Dec 18:02 "accounts not matching, I don't know where
+ * and how to fix them"): the comparison is traced record by record.
+ * Before: Records (the Account Balances page) were compared with the books as two totals, and the books' kinds of
+ * money the page does not list (cash taken to the bank, owner money, refunds, funding, corrections) were only named
+ * underneath. So an account showed a "difference" even when every rupee was explained, and an unexplained part could
+ * not be found. Now: the books are read entry by entry, each correction is counted with the record it corrected,
+ * kinds the page does not list are set aside (shown as "The books also have"), and each record the page lists is
+ * matched with its own entry in the books. "difference" is only what is left unexplained, and `docs` lists the
+ * records whose amounts differ (or are on one side only), so each can be opened and fixed.
+ */
+export type CashTieRowWithWhy = CashTieRow & {
+  /** Records minus books before setting aside what the page does not list (the old figure). */
+  rawDifference: bigint;
+  why: Array<{ label: string; amount: bigint }>;
+  docs: TracedDoc[];
+};
 
-// Ledger movement types the Account Balances page does not list, in plain words.
-// Anything else the page already covers (sales collections, supplier and expense
-// payments, staff advances, asset purchases and sales).
+// Ledger kinds whose records the Account Balances page lists, and the record each points at.
+const LISTED: Record<string, string> = {
+  SALES_RECEIPT: "SALE", PURCHASE_PAYMENT: "PURCHASE", EXPENSE_PAYMENT: "EXPENSE",
+  STAFF_ADVANCE: "ADV", FIXED_ASSET: "FA", ASSET_DISPOSAL: "FAS",
+};
+// The others, in plain words (any kind not named here is shown by its own name).
 const NOT_LISTED: Record<string, string> = {
   SALES_REFUND: "Money refunded to customers",
   SUPPLIER_REFUND: "Money received back from suppliers",
   OWNER_MONEY: "Owner money put in or taken out",
-  CASH_TAKEN: "Cash taken to the bank (or from it)",
+  CASH_TAKEN: "Cash taken away at a closing",
+  CASH_DEPOSIT: "Cash deposited to the bank (or drawn)",
+  CHANGE_SETTLEMENT: "Change given another way (UPI)",
   FUNDING_RECEIPT: "Funding received",
   GST_PAYMENT: "GST paid to the government",
-  JOURNAL_REVERSAL: "Corrections (reversed entries)",
+  TAX_CHALLAN: "Tax paid (challans)",
+  CUSTOMER_CREDIT_IN: "Customer advances received",
+  CUSTOMER_CREDIT_REFUND: "Customer advances refunded",
+  DEPOSIT_PAID: "Deposits paid",
+  DEPOSIT_REFUND: "Deposits refunded",
+  SALARY_PAYMENT: "Salaries paid",
+  AUDITOR_ADJUSTMENT: "Auditor adjustments",
 };
 
 /** For each business bank and cash account: do the records and the books show the same money movement? */
@@ -35,6 +63,7 @@ export async function getCashTieOut(db: Pool, businessId: number): Promise<CashT
     .filter((a) => a.category === "GROUP_BANK" || a.category === "CASH")
     .map((a) => ({ key: a.key, name: a.name, net: a.net }));
   const rows = compareCashFlow(records, books);
+
   const glByKey = new Map<string, number>();
   const [bk] = await db.execute<RowDataPacket[]>(
     "SELECT id, gl_account_id FROM acct_bank_accounts WHERE legal_business_id = ? AND gl_account_id IS NOT NULL", [businessId]);
@@ -43,32 +72,41 @@ export async function getCashTieOut(db: Pool, businessId: number): Promise<CashT
   for (const b of bk) glByKey.set(`BANK:${b.id}`, Number(b.gl_account_id));
   for (const c of ca) glByKey.set(`CASH:${c.id}`, Number(c.gl_account_id));
   const glIds = [...new Set(glByKey.values())];
-  const moves = new Map<number, Map<string, bigint>>();
+
+  // Book entries per account and record: a correction (reversal) is counted with the record it reversed; the
+  // opening balance is left out (as in the books figure above).
+  const entries = new Map<number, Array<{ type: string; id: number; paise: bigint }>>();
   if (glIds.length > 0) {
     const [lines] = await db.execute<RowDataPacket[]>(
-      `SELECT l.account_id AS a, j.source_type AS t,
+      `SELECT l.account_id AS a, COALESCE(o.source_type, j.source_type) AS t, COALESCE(o.source_id, j.source_id) AS s,
               CAST(ROUND(SUM(l.debit - l.credit) * 100) AS SIGNED) AS v
          FROM acct_journal_lines l
          JOIN acct_journal_entries j ON j.id = l.journal_entry_id AND j.legal_business_id = l.legal_business_id
-        WHERE l.legal_business_id = ? AND j.status = 'POSTED'
+         LEFT JOIN acct_journal_reversals r ON r.reversal_journal_id = j.id AND r.legal_business_id = j.legal_business_id
+         LEFT JOIN acct_journal_entries o ON o.id = r.original_journal_id AND o.legal_business_id = r.legal_business_id
+        WHERE l.legal_business_id = ? AND j.status = 'POSTED' AND j.source_type <> 'OPENING_BALANCE'
           AND l.account_id IN (${glIds.map(() => "?").join(",")})
-        GROUP BY l.account_id, j.source_type`,
-      [businessId, ...glIds]
-    );
+        GROUP BY l.account_id, COALESCE(o.source_type, j.source_type), COALESCE(o.source_id, j.source_id)`,
+      [businessId, ...glIds]);
     for (const r of lines) {
-      const m = moves.get(Number(r.a)) ?? new Map<string, bigint>();
-      m.set(String(r.t), BigInt(r.v));
-      moves.set(Number(r.a), m);
+      const list = entries.get(Number(r.a)) ?? [];
+      list.push({ type: String(r.t), id: Number(r.s), paise: BigInt(r.v) });
+      entries.set(Number(r.a), list);
     }
   }
+
   return rows.map((r) => {
     const gl = glByKey.get(r.key);
-    const m = gl ? moves.get(gl) : undefined;
-    const why = m
-      ? [...m.entries()]
-          .filter(([t, v]) => NOT_LISTED[t] && v !== 0n)
-          .map(([t, v]) => ({ label: NOT_LISTED[t], amount: v }))
-      : [];
-    return { ...r, why };
+    const mine = flow.movements.filter((m) => m.accountKey === r.key)
+      .map((m) => ({ key: m.key, label: `${m.purpose} ${m.reference}`.trim(), paise: m.credit - m.debit }));
+    const traced = traceCashDocs(mine, gl === undefined ? [] : entries.get(gl) ?? [], LISTED, NOT_LISTED);
+    // What the books have beyond the traced entries (for example an entry with no record behind it in a kind the
+    // page lists is already in docs; anything the line read could not see shows here as not traced).
+    const tracedBooks = traced.docs.reduce((a, d) => a + d.books, 0n) + traced.why.reduce((a, w) => a + w.amount, 0n)
+      + traced.matchedBooks;
+    const untraced = r.booksNet - tracedBooks;
+    const docs = untraced === 0n ? traced.docs : [...traced.docs, { key: "UNTRACED", label: "Books entries not traced to a record", records: 0n, books: untraced }];
+    const difference = docs.reduce((a, d) => a + d.records - d.books, 0n);
+    return { ...r, rawDifference: r.difference, difference, why: traced.why, docs };
   });
 }
