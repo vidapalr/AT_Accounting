@@ -23,11 +23,14 @@ export async function saveBudgetsAction(form: FormData): Promise<void> {
   if (!monthRange(month)) redirect(`${PAGE}?result=invalid`);
   let result: Awaited<ReturnType<typeof saveBudgets>>;
   try {
-    result = await saveBudgets(db, biz, user.id, month, (k) => String(form.get(k) ?? ""));
+    // 31 Dec 2026 (review D35-05): a box missing from the form is null (not ""), and the version the page was opened
+    // with is checked when saving (an older form is refused: "changed").
+    result = await saveBudgets(db, biz, user.id, month, (k) => { const v = form.get(k); return v === null ? null : String(v); },
+      form.get("budget_version") === null ? null : String(form.get("budget_version")));
   } catch {
     redirect(`${PAGE}?month=${month}&result=failed`);
   }
-  if (!result.ok) redirect(`${PAGE}?month=${month}&result=${result.reason === "needs154" ? "needs154" : "invalid"}`);
+  if (!result.ok) redirect(`${PAGE}?month=${month}&result=${result.reason}`);
   revalidatePath(PAGE);
   redirect(`${PAGE}?month=${month}&result=saved`);
 }

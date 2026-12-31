@@ -34,3 +34,14 @@ test("rupees to paise", () => {
   assert.equal(rupeesToPaise("abc"), null);
   assert.equal(rupeesToPaise("-5"), null);
 });
+
+// Author: Ravi Shanker Vidapalapati
+// Created (31 Dec 2026, review D35-05 note): decided on exact paise, not the rounded percentage.
+test("a limit passed by a paisa is over; 90% is compared exactly", () => {
+  assert.equal(expenseVerdict(1000050n, 1000000n), "over", "₹10,000.50 of ₹10,000 (100% rounded) is over");
+  assert.equal(expenseVerdict(1000000n, 1000000n), "watch", "exactly the limit is not over");
+  assert.equal(expenseVerdict(899999n, 1000000n), "ok", "89.9999% is not yet 90%");
+  assert.equal(expenseVerdict(900000n, 1000000n), "watch");
+  assert.equal(salesVerdict(999999n, 1000000n, true), "over", "a paisa short of the target is not reached");
+  assert.equal(salesVerdict(1n, 0n, true), "none");
+});

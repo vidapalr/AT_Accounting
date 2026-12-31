@@ -20,18 +20,21 @@ export function reached(actual: bigint, budget: bigint): number | null {
 
 export type Verdict = "none" | "ok" | "watch" | "over";
 
-/** Sales: below target is "watch" until the month is over. Expenses: over the limit is "over". */
+/**
+ * Sales: below target is "watch" until the month is over. Expenses: over the limit is "over".
+ * Change (31 Dec 2026, review D35-05 note), Ravi Shanker Vidapalapati: decided on the exact paise, not the rounded
+ * percentage. Before: ₹10,000.50 spent of a ₹10,000 limit showed 100% and "ok"/"watch", not "over". Now: anything
+ * above the limit is "over"; 90% is compared exactly (actual × 100 ≥ limit × 90).
+ */
 export function expenseVerdict(actual: bigint, limit: bigint): Verdict {
-  const p = reached(actual, limit);
-  if (p === null) return "none";
-  if (p > 100) return "over";
-  if (p >= 90) return "watch";
+  if (limit <= 0n) return "none";
+  if (actual > limit) return "over";
+  if (actual * 100n >= limit * 90n) return "watch";
   return "ok";
 }
 export function salesVerdict(actual: bigint, target: bigint, monthOver: boolean): Verdict {
-  const p = reached(actual, target);
-  if (p === null) return "none";
-  if (p >= 100) return "ok";
+  if (target <= 0n) return "none";
+  if (actual >= target) return "ok";
   return monthOver ? "over" : "watch";
 }
 
