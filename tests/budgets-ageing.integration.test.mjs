@@ -126,25 +126,84 @@ test("the entries behind every budget figure add up to it, also past 500 entries
   assert.equal(officeSpent, R(900));
 });
 
+// 31 Dec 2026 (review D35-05): the form carries every box the page shows (empty is ""), and the version it was opened
+// with; full() builds that the way the page does, for the branches and divisions there are now.
+async function full(v = {}) {
+  const [br] = await pool.query("SELECT id FROM acct_branches WHERE legal_business_id = ?", [B]);
+  const [dv] = await pool.query("SELECT id FROM acct_divisions WHERE legal_business_id = ?", [B]);
+  const boxes = { own_budgets: "1", sales_group: "", exp_group: "" };
+  for (const b of br) { boxes[`sales_${b.id}`] = ""; boxes[`exp_${b.id}`] = ""; }
+  for (const d of dv) { boxes[`sales_div${d.id}`] = ""; boxes[`exp_div${d.id}`] = ""; }
+  const all = { ...boxes, ...v };
+  return { form: (k) => (k in all ? all[k] : null), version: await save.budgetVersion(pool, B, MONTH) };
+}
+const saveWith = async (f) => save.saveBudgets(pool, B, USER, MONTH, f.form, f.version);
+
 test("own budgets save with branch budgets in one step; a wrong amount saves nothing", { skip: !enabled }, async () => {
-  const form = (v) => (k) => v[k] ?? "";
-  const bad = await save.saveBudgets(pool, B, USER, MONTH, form({ own_budgets: "1", [`sales_${BR1}`]: "1000", [`exp_div${D1}`]: "abc" }));
+  const bad = await saveWith(await full({ [`sales_${BR1}`]: "1000", [`exp_div${D1}`]: "abc" }));
   assert.deepEqual(bad, { ok: false, reason: "invalid" });
   const [none] = await pool.query("SELECT COUNT(*) AS n FROM acct_budgets WHERE legal_business_id = ?", [B]);
   assert.equal(Number(none[0].n), 0);
-  const ok = await save.saveBudgets(pool, B, USER, MONTH, form({ own_budgets: "1", [`sales_${BR1}`]: "1,000", [`exp_div${D1}`]: "250.50", exp_group: "800" }));
+  const ok = await saveWith(await full({ [`sales_${BR1}`]: "1,000", [`exp_div${D1}`]: "250.50", exp_group: "800" }));
   assert.deepEqual(ok, { ok: true });
   const own = await save.loadPlaceBudgets(pool, B, MONTH);
   assert.deepEqual(own.get(`DIVISION:${D1}`), { sales: 0n, expenses: 25050n });
   assert.deepEqual(own.get("GROUP:0"), { sales: 0n, expenses: 80000n });
-  assert.deepEqual(own.get(`DIVISION:${D2}`), { sales: 0n, expenses: 0n });
+  assert.deepEqual(own.get(`DIVISION:${D2}`), { sales: 0n, expenses: 0n }, "an empty box is no budget");
   // Saving again changes, never duplicates.
-  await save.saveBudgets(pool, B, USER, MONTH, form({ own_budgets: "1", exp_group: "900" }));
+  assert.deepEqual(await saveWith(await full({ exp_group: "900" })), { ok: true });
   const [rows] = await pool.query("SELECT COUNT(*) AS n FROM acct_place_budgets WHERE legal_business_id = ? AND budget_level = 'GROUP'", [B]);
   assert.equal(Number(rows[0].n), 1);
   assert.deepEqual((await save.loadPlaceBudgets(pool, B, MONTH)).get("GROUP:0"), { sales: 0n, expenses: 90000n });
   const [h] = await pool.query("SELECT COUNT(*) AS n FROM acct_audit_events WHERE legal_business_id = ? AND action = 'BUDGETS_SAVED'", [B]);
   assert.equal(Number(h[0].n), 2);
+});
+
+// Author: Ravi Shanker Vidapalapati
+// Created (31 Dec 2026, review D35-05): an old budget form never overwrites a newer budget. Each failed on fc8183c /
+// 1784589 (the old form wrote zero over the other owner's figure).
+test("D35-05: a form opened before another owner saved is refused; their figure stays", { skip: !enabled }, async () => {
+  const old = await full({ [`sales_${BR2}`]: "5000" });        // owner A opens the page
+  assert.deepEqual(await saveWith(await full({ exp_group: "1234" })), { ok: true }); // owner B saves meanwhile
+  assert.deepEqual(await saveWith(old), { ok: false, reason: "changed" });
+  assert.deepEqual((await save.loadPlaceBudgets(pool, B, MONTH)).get("GROUP:0"), { sales: 0n, expenses: 123400n }, "B's figure kept");
+  const [[b2]] = await pool.query("SELECT COUNT(*) AS n FROM acct_budgets WHERE legal_business_id = ? AND branch_id = ? AND sales_target = 500000", [B, BR2]);
+  assert.equal(Number(b2.n), 0, "nothing of A's form was saved");
+  assert.deepEqual(await saveWith({ form: old.form, version: null }), { ok: false, reason: "changed" }, "no version: refused");
+});
+
+test("D35-05: a division added after the form was opened: the old form is refused, never zeroing the new budget", { skip: !enabled }, async () => {
+  const old = await full({ exp_group: "1234" });
+  const D3 = B + 2;
+  await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+  await pool.query("INSERT INTO acct_divisions (id, legal_business_id, code, name) VALUES (?, ?, 'D3', 'Third')", [D3, B]);
+  await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  try {
+    // Owner B sets the new division's budget.
+    assert.deepEqual(await saveWith(await full({ [`exp_div${D3}`]: "700", exp_group: "1234" })), { ok: true });
+    assert.deepEqual(await saveWith(old), { ok: false, reason: "changed" });
+    assert.deepEqual((await save.loadPlaceBudgets(pool, B, MONTH)).get(`DIVISION:${D3}`), { sales: 0n, expenses: 70000n });
+    // Even with the right version, a form missing a box the page now shows is refused (not read as 0).
+    const now = await full({ exp_group: "1234" });
+    const missing = { form: (k) => (k === `exp_div${D3}` || k === `sales_div${D3}` ? null : now.form(k)), version: now.version };
+    assert.deepEqual(await saveWith(missing), { ok: false, reason: "changed" });
+    assert.deepEqual((await save.loadPlaceBudgets(pool, B, MONTH)).get(`DIVISION:${D3}`), { sales: 0n, expenses: 70000n });
+  } finally {
+    await pool.query("DELETE FROM acct_place_budgets WHERE legal_business_id = ? AND division_id = ?", [B, D3]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 0");
+    await pool.query("DELETE FROM acct_divisions WHERE id = ?", [D3]);
+    await pool.query("SET FOREIGN_KEY_CHECKS = 1");
+  }
+});
+
+test("D35-05: two owners saving the same opened page at once: one saves, the other is refused", { skip: !enabled }, async () => {
+  const a = await full({ exp_group: "1111" });
+  const b = await full({ exp_group: "2222" });
+  const both = await Promise.all([saveWith(a), saveWith(b)]);
+  assert.equal(both.filter((r) => r.ok).length, 1, JSON.stringify(both));
+  assert.equal(both.filter((r) => !r.ok && r.reason === "changed").length, 1);
+  const g = (await save.loadPlaceBudgets(pool, B, MONTH)).get("GROUP:0").expenses;
+  assert.ok(g === 111100n || g === 222200n);
 });
 
 test("supplier ageing for the list agrees with balances and with each statement", { skip: !enabled }, async () => {

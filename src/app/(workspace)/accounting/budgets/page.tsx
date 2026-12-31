@@ -9,7 +9,7 @@ import { inr, todayInIndia } from "@/lib/reports/money";
 import { saveBudgetsAction } from "@/lib/budget-actions";
 import { ZERO_BUDGET, expenseVerdict, monthRange, reached, salesVerdict, sumBudgets, type Budget, type Verdict } from "@/lib/budget-math";
 import SubmitButton from "@/components/SubmitButton";
-import { loadPlaceBudgets } from "@/lib/budget-save";
+import { budgetVersion, loadPlaceBudgets } from "@/lib/budget-save";
 
 type Props = { searchParams: Promise<{ month?: string; result?: string }> };
 const MSG: Record<string, string> = {
@@ -17,6 +17,7 @@ const MSG: Record<string, string> = {
   invalid: "Check the month and the amounts (numbers only).",
   failed: "The budgets could not be saved. Nothing was changed.",
   needs154: "Division and group budgets need the database file 154. Run it, then save again. Nothing was changed.",
+  changed: "These budgets were changed (or a branch or division was added) after you opened this page, so nothing was saved. The page now shows the latest figures: enter yours again and save.",
 };
 const cell: React.CSSProperties = { padding: "10px", borderBottom: "1px solid #e2e8f0", textAlign: "right", whiteSpace: "nowrap" };
 const left: React.CSSProperties = { ...cell, textAlign: "left", whiteSpace: "normal" };
@@ -38,6 +39,8 @@ async function Content({ searchParams }: Props) {
   const range = monthRange(month)!;
   const monthOver = today > range.to;
   const canEdit = user.role === "GROUP_OWNER";
+  // 31 Dec 2026 (review D35-05): read first, so anything saved while the page loads makes this form "older" (refused).
+  const version = canEdit ? await budgetVersion(db, biz, month).catch(() => "") : "";
 
   const [branches] = await db.execute<RowDataPacket[]>(
     `SELECT b.id, b.branch_name, b.division_id, d.name AS division_name
@@ -146,6 +149,8 @@ async function Content({ searchParams }: Props) {
           <h2 style={{ marginTop: 0 }}>Set budgets for {month}</h2>
           <form action={saveBudgetsAction} style={{ display: "grid", gap: 12, maxWidth: 560 }}>
             <input type="hidden" name="month" value={month} />
+            {/* 31 Dec 2026 (review D35-05): the version these figures were read at; an older form is refused on save. */}
+            <input type="hidden" name="budget_version" value={version} />
             {branches.map((b) => {
               const cur = budgets.get(Number(b.id));
               return (
