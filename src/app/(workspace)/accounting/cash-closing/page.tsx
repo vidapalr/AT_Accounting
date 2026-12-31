@@ -297,10 +297,21 @@ async function CashClosingContent({ searchParams }: Props) {
 
   const [history] = account
     ? await db.execute<Row[]>(
-        `SELECT DATE_FORMAT(closing_date, '%Y-%m-%d') AS d, ROUND(expected_amount*100) AS e, ROUND(counted_amount*100) AS c,
-                ROUND(difference*100) AS df, note
-           FROM acct_cash_closings WHERE legal_business_id = ? AND cash_account_id = ?
-          ORDER BY closing_date DESC LIMIT 30`,
+        /*
+         * Author: Ravi Shanker Vidapalapati
+         * Change (31 Dec 2026, owner 31 Dec 12:19): each closing also shows the cash taken away and where it went.
+         * Before: only Expected (already after the cash taken away), Counted and Difference, so a day with ₹31,000
+         * taken to deposit showed "Expected ₹1,300, Counted ₹1,300, Matched" and the ₹31,000 was not visible.
+         */
+        `SELECT DATE_FORMAT(k.closing_date, '%Y-%m-%d') AS d, ROUND(k.expected_amount*100) AS e, ROUND(k.counted_amount*100) AS c,
+                ROUND(k.difference*100) AS df, k.note, ROUND(k.taken_out*100) AS t, k.taken_to,
+                b.bank_name, b.account_label, ca.cash_name AS to_drawer, oa.account_name AS to_owner
+           FROM acct_cash_closings k
+           LEFT JOIN acct_bank_accounts b ON b.id = k.taken_bank_id AND b.legal_business_id = k.legal_business_id
+           LEFT JOIN acct_cash_accounts ca ON ca.id = k.taken_cash_id AND ca.legal_business_id = k.legal_business_id
+           LEFT JOIN acct_owner_accounts oa ON oa.id = k.taken_owner_account_id AND oa.legal_business_id = k.legal_business_id
+          WHERE k.legal_business_id = ? AND k.cash_account_id = ?
+          ORDER BY k.closing_date DESC LIMIT 30`,
         [businessId, accountId]
       )
     : [[] as Row[]];
@@ -329,8 +340,8 @@ async function CashClosingContent({ searchParams }: Props) {
       <section style={box}>
         <h2>Earlier closings</h2>
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
-            <thead><tr><th style={cell}>Day</th><th style={right}>Expected</th><th style={right}>Counted</th><th style={right}>Difference</th><th style={cell}>Note</th></tr></thead>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 640 }}>
+            <thead><tr><th style={cell}>Day</th><th style={right}>Expected</th><th style={right}>Counted</th><th style={right}>Difference</th><th style={right}>Taken away</th><th style={cell}>Note</th></tr></thead>
             <tbody>
               {history.map((h) => (
                 <tr key={String(h.d)}>
@@ -338,10 +349,11 @@ async function CashClosingContent({ searchParams }: Props) {
                   <td style={right}>{inr(BigInt(h.e))}</td>
                   <td style={right}>{inr(BigInt(h.c))}</td>
                   <td style={{ ...right, color: Number(h.df) === 0 ? "#166534" : "#b91c1c" }}>{Number(h.df) === 0 ? "Matched" : inr(BigInt(h.df))}</td>
+                  <td style={right}>{Number(h.t) > 0 ? <>{inr(BigInt(h.t))}<br /><span style={{ color: "#64748b", fontSize: 13 }}>{takenWords(h)}</span></> : "—"}</td>
                   <td style={cell}>{h.note ?? ""}</td>
                 </tr>
               ))}
-              {history.length === 0 && <tr><td style={cell} colSpan={5}>No day has been closed yet.</td></tr>}
+              {history.length === 0 && <tr><td style={cell} colSpan={6}>No day has been closed yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -356,4 +368,12 @@ export default function CashClosingPage(props: Props) {
       <CashClosingContent {...props} />
     </Suspense>
   );
+}
+
+/** Where cash taken away at a closing went, in plain words (31 Dec 2026). */
+function takenWords(h: Row): string {
+  if (h.taken_to === "BANK") return `to the bank${h.bank_name ? ` (${String(h.bank_name)}${h.account_label ? ` ${String(h.account_label)}` : ""})` : ""}`;
+  if (h.taken_to === "CASH") return `to drawer ${String(h.to_drawer ?? "")}`.trim();
+  if (h.taken_to === "OWNER") return h.to_owner ? `by the owner (${String(h.to_owner)})` : "by the owner";
+  return "not entered in the books";
 }
