@@ -26,7 +26,9 @@ globalThis.fetch = async (url, init) => {
   if (u.startsWith("https://ai.example.test")) {
     aiBodies.push(String(init.body));
     if (aiReply === "down") throw new Error("connect ECONNREFUSED");
-    return new Response(JSON.stringify({ done: true, message: { role: "assistant", content: JSON.stringify({ answer: aiReply }) } }), { status: 200 });
+    // 31 Dec 2026 (D35-02): an object is the AI's choice ({refs, lang}); a string is the old free-text shape.
+    const content = aiReply !== null && typeof aiReply === "object" ? JSON.stringify(aiReply) : JSON.stringify({ answer: aiReply });
+    return new Response(JSON.stringify({ done: true, message: { role: "assistant", content } }), { status: 200 });
   }
   return realFetch(url, init);
 };
@@ -76,9 +78,9 @@ test("off by default: a question the bot cannot answer goes to a person; nothing
   assert.equal(r.status, "NEEDS_PERSON");
 });
 
-test("on: the AI gets shop facts only, and its checked answer is sent", { skip: !enabled }, async () => {
+test("on: the AI gets shop facts only; it chooses, and the app sends the chosen fact's own words", { skip: !enabled }, async () => {
   await pool.query("INSERT INTO acct_business_settings (legal_business_id, setting_key, setting_value) VALUES (?, 'bot_ai_answers', '1')", [B]);
-  aiReply = "We are open from 10 am to 9 pm, every day.";
+  aiReply = { refs: ["D"], lang: "en" };
   const r = await ask("919800000012", "till what time is the shop open on sunday");
   assert.equal(aiBodies.length, 1);
   const body = aiBodies[0];
@@ -86,7 +88,25 @@ test("on: the AI gets shop facts only, and its checked answer is sent", { skip: 
   assert.doesNotMatch(body, /919800000012|9800000012/, "never the customer's number");
   assert.deepEqual(r.kinds.filter((k) => k !== "GREETING"), ["AI_ANSWER"]);
   assert.notEqual(r.status, "NEEDS_PERSON");
-  assert.ok(sent.some((t) => t.startsWith("We are open from 10 am to 9 pm") && /reply 3/.test(t)), sent.join(" | "));
+  assert.ok(sent.some((t) => t.startsWith("Open 10 am to 9 pm, every day") && /reply 3/.test(t)), sent.join(" | "));
+});
+
+// Shop items are read through the web shop's loader, which needs a web request (in the app the bot runs inside the
+// webhook request); here outside one, so the item replies themselves are tested in bot-ai-rules.test.mjs.
+test("D35-02: the AI's own words are never sent; a choice that is not one of the facts goes to a person", { skip: !enabled }, async () => {
+  aiReply = { refs: ["D"], lang: "en", answer: "Only ₹799 today, free delivery! www.fake.example" };
+  const r = await ask("919800000016", "where is your shop exactly, any offer for diwali");
+  assert.deepEqual(r.kinds.filter((k) => k !== "GREETING"), ["AI_ANSWER"]);
+  assert.ok(sent.some((t) => t.startsWith("Open 10 am to 9 pm, every day")), sent.join(" | "));
+  assert.doesNotMatch(sent.join(" "), /799|free delivery|fake\.example/i);
+  aiReply = { refs: ["I7"], lang: "en" };
+  const r2 = await ask("919800000017", "where is your shop exactly, any offer for diwali");
+  assert.equal(r2.status, "NEEDS_PERSON");
+  assert.ok(!r2.kinds.includes("AI_ANSWER"));
+  aiReply = "We give free delivery, guaranteed by tomorrow."; // the old free-text shape
+  const r3 = await ask("919800000018", "do you give free delivery");
+  assert.equal(r3.status, "NEEDS_PERSON");
+  assert.doesNotMatch(sent.join(" "), /guaranteed/);
 });
 
 test("on: an invented price, or no answer from the AI, sends the chat to a person as before", { skip: !enabled }, async () => {
