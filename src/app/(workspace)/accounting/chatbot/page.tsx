@@ -117,13 +117,15 @@ async function Chatbot({ searchParams }: Props) {
         ) : <p style={{ color: "#475569" }}>Only the owner can change this.</p>}
       </section>
 
-      {/* 4.6 (23 Dec 2026, Ravi Shanker Vidapalapati): AI answers from shop facts only, off by default. */}
+      {/* 4.6 (23 Dec 2026, Ravi Shanker Vidapalapati): AI answers from shop facts only, off by default.
+          31 Dec 2026 (review D35-02): the AI chooses facts; the app writes the reply. */}
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Smarter answers (AI)</h2>
         <p style={{ color: "#475569", marginTop: 0 }}>
           When on, a question the saved answers and the menu cannot answer is answered by the AI, using only: your shop details above, your saved answers,
           and shop items with their selling price and whether they are in stock. It never sees cost, profit, stock counts, other customers or the customer&apos;s number.
-          An answer with a price, time or link that is not in those facts is not sent; the chat then goes to a person, as now.
+          The AI only chooses which of these answers the customer; the app writes the reply itself, with the item&apos;s real price, stock and
+          link, or your saved answer word for word (English, Telugu or Hindi). Anything else, such as a discount or a promise, goes to a person, as now.
         </p>
         <p style={{ margin: "0 0 8px" }}>AI service: <strong>{aiProvider() === "ollama" ? "your own AI server (Ollama)" : aiProvider() === "claude" ? "Claude (Anthropic)" : "not set up correctly"}</strong>
           {!aiReady() && <> · <span style={{ color: "#b91c1c" }}>{aiNotReadyWords()}</span></>}</p>

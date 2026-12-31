@@ -93,5 +93,7 @@ its own.
 Chatbot page > "Smarter answers (AI)" is off by default. When on, a customer question that the saved answers and the
 menu cannot answer goes to the AI service above (the "ask" model on your own server), with only the shop details,
 saved answers, and shop items with selling price and in stock / out of stock. Never cost, profit, stock counts, other
-customers or the customer's number. An answer with a number or link that is not in those facts is not sent; the chat
-goes to a person as before. The AI has 15 seconds to answer; after that a person replies.
+customers or the customer's number. Since 31 Dec 2026 (review D35-02) the AI only chooses which of those facts answer
+the customer (and the language: English, Telugu or Hindi); the app writes the reply from the chosen item's real price,
+stock and link, or the saved answer word for word. The AI's own words are never sent; a choice that is not one of the
+facts, or no choice, sends the chat to a person as before. The AI has 15 seconds to answer; after that a person replies.
