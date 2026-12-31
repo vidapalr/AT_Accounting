@@ -15,6 +15,16 @@ Read `docs/ROADMAP.md` for goals, phases and the page audit. Read `AGENTS.md` be
 - **Say what is being built, in plain words (owner, 5 Dec 2026).** Before starting any piece of work, tell him in a few plain lines what will be built or fixed, why, and what he will see on screen. Every delivery starts with "What changed for you": the screens and buttons that are new or different, in plain words, before any detail.
 - Hosting auto-deploys from git. Merging to `main` is going live, and migrations are NOT applied automatically: run them in phpMyAdmin first (see ROADMAP section 7). Keep work on `feat/ledger-dry-run` until he says to go live.
 
+## Phase order (owner's instruction, 31 Dec 2026)
+
+Finish the open issues of each phase before the next; AI and the mobile app come last: 1 financial integrity
+(accounting, tax, BI), 2 branch handling, 3 My money (one income-tax package across all businesses, investment in
+and profit or loss from each business), 4 inventory and WMS integrity, 5 ERP, CRM, HRMS/HCM and BI, 6 retail and POS,
+7 forms for business verticals (construction, agriculture, software development, software consulting; the owner's
+consulting app to be joined in), 8 test users and a demo video of all features, 9 marketing strategy and videos,
+10 SEO strategy, 11 mobile app, 12 AI. Every piece follows the ISO-style standards below; public pages follow SEO
+rules. The Master Tracker's "Phase order" section holds the open items under each phase.
+
 ## Engineering standards: think before coding (owner's instruction, 16 Dec 2026)
 
 The full text is `docs/ENGINEERING_STANDARDS.md`: read it before every piece of work. In short:

@@ -15,6 +15,7 @@ import { FIXABLE_CHECKS } from "@/lib/ledger/integrity-fix";
 import { getStockTieOut } from "@/lib/ledger/stock-tieout";
 import { missingMigrations } from "@/lib/migration-check";
 import { getCashTieOut } from "@/lib/reports/cash-tieout";
+import { openPostingFailures } from "@/lib/ledger/posting-failures";
 
 type Row = RowDataPacket & Record<string, string | number | null>;
 const box: React.CSSProperties = { border: "1px solid #e2e8f0", borderRadius: 8, padding: 16, margin: "14px 0" };
@@ -71,13 +72,8 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
     `SELECT COUNT(*) AS n FROM information_schema.triggers WHERE trigger_schema = DATABASE() AND event_object_table LIKE 'acct\\_%'`
   ).catch(() => [[] as Row[]]);
 
-  const [failures] = await db.execute<Row[]>(
-    `SELECT source_type, source_id, reason, attempts,
-            DATE_FORMAT(CONVERT_TZ(last_failed_at, '+00:00', '+05:30'), '%d %b %Y, %H:%i') AS at
-       FROM acct_posting_failures
-      WHERE legal_business_id = ? AND resolved_at IS NULL
-      ORDER BY last_failed_at DESC LIMIT 50`, [businessId]
-  ).catch(() => [[] as Row[]]);
+  // 31 Dec 2026 (owner 18:02): records posted since (by any screen) are left out; a read failure is shown, not hidden.
+  const failures = await openPostingFailures(db, businessId).catch((e) => { console.error("Health: posting failures could not be read:", e); return null; });
   const fixMatch = /^fixed-(\d+)(?:-closed-(\d+))?$/.exec(retry ?? "");
   const fixText = retry === "fix-error" ? "Could not put them right. Nothing was changed."
     : fixMatch ? `Done: ${fixMatch[1]} old entr${fixMatch[1] === "1" ? "y" : "ies"} reversed.${fixMatch[2] ? ` ${fixMatch[2]} are in a closed month and were left: ${(closed ?? "").slice(0, 300)}. Open that month, then press again.` : ""}`
@@ -220,14 +216,26 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
             <>
               {off.length === 0
                 ? <p style={good}>Every bank and cash account shows the same money movement in the records and in the books.</p>
-                : <p style={{ color: "#b45309" }}><strong>{off.length} account(s) differ.</strong> A difference is normal while records are still waiting to be posted (see above); otherwise it needs a look.</p>}
+                : <p style={{ color: "#b45309" }}><strong>{off.length} account(s) differ.</strong> The records that differ are listed under each account: open each one and check its amount, date and account. A record still waiting to be posted (see above) fixes itself once posted.</p>}
+              {/* 31 Dec 2026 (phase 1, owner 31 Dec 18:02), Ravi Shanker Vidapalapati: "Difference" is only what is left
+                  after the kinds of money this page does not list are set aside; each differing record is listed. */}
+              <p style={{ color: "#64748b", margin: "0 0 8px" }}>Money the Account Balances page does not list (cash taken away, deposits, owner money, refunds, funding) is shown under each account and is not a difference.</p>
               <div style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead><tr>{["Account", "Records (Account Balances page)", "Books (ledger)", "Difference"].map((h) => <th key={h} style={{ textAlign: "left", padding: 8, borderBottom: "1px solid #e2e8f0" }}>{h}</th>)}</tr></thead>
                   <tbody>
                     {cashTie.map((r) => (
                       <tr key={r.key}>
-                        <td style={{ padding: 8 }}>{r.name}{r.why.length > 0 && <div style={{ color: "#64748b", fontSize: 12 }}>The books also have: {r.why.map((w) => `${w.label} ${rupees(w.amount)}`).join(", ")}</div>}</td>
+                        <td style={{ padding: 8 }}>{r.name}{r.why.length > 0 && <div style={{ color: "#64748b", fontSize: 12 }}>The books also have: {r.why.map((w) => `${w.label} ${rupees(w.amount)}`).join(", ")}</div>}
+                          {r.docs.length > 0 && (
+                            <details style={{ marginTop: 4 }}>
+                              <summary style={{ color: "#b45309", fontSize: 13 }}>{r.docs.length} record{r.docs.length === 1 ? "" : "s"} differ</summary>
+                              <ul style={{ fontSize: 13, margin: "4px 0" }}>{r.docs.slice(0, 40).map((d) => (
+                                <li key={d.key}>{d.label}: records {rupees(d.records)}, books {rupees(d.books)}
+                                  {d.books === 0n ? " (not in the books)" : d.records === 0n ? " (in the books, no record on this account)" : ""}</li>
+                              ))}{r.docs.length > 40 && <li>…and {r.docs.length - 40} more</li>}</ul>
+                            </details>
+                          )}</td>
                         <td style={{ padding: 8 }}>{rupees(r.recordsNet)}</td>
                         <td style={{ padding: 8 }}>{rupees(r.booksNet)}</td>
                         <td style={{ padding: 8, color: r.difference === 0n ? "#166534" : "#b45309", fontWeight: 600 }}>{r.difference === 0n ? "Agree" : rupees(r.difference)}</td>
@@ -269,7 +277,7 @@ async function Content({ searchParams }: { searchParams: Promise<Q> }) {
       <section style={box}>
         <h2 style={{ marginTop: 0 }}>Could not be posted</h2>
         {retryText && <p><strong>{retryText}</strong></p>}
-        {failures.length === 0 ? <p style={good}>Nothing has failed to post.</p> : (
+        {failures === null ? <p style={bad}>Could not read this list just now. Refresh the page.</p> : failures.length === 0 ? <p style={good}>Nothing has failed to post.</p> : (
           <ul style={bad}>
             {failures.map((f) => (
               <li key={`${f.source_type}-${f.source_id}`}>
