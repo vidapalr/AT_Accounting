@@ -31,6 +31,7 @@ export type NavModule =
   | "investors"
   | "personal"
   | "quality"
+  | "chits"
   | "setup";
 
 export type NavSection = {
@@ -54,6 +55,7 @@ export const OPTIONAL_MODULES: Array<{ key: NavModule; label: string }> = [
   { key: "investors", label: "Investors and owner money" },
   { key: "personal", label: "My money (owner's personal accounts)" },
   { key: "quality", label: "Quality (ISO: complaints and corrective actions)" },
+  { key: "chits", label: "Chit funds" },
 ];
 
 export const NAVIGATION: NavSection[] = [
@@ -279,6 +281,16 @@ export const NAVIGATION: NavSection[] = [
       { label: "My loans and EMIs", href: "/accounting/my-money?tab=loans" },
       { label: "My investments", href: "/accounting/my-money?tab=investments" },
       { label: "Plans and ideas", href: "/accounting/my-money?tab=plans", hint: "Your dated notebook of ideas and plans, to look back on (only you see this)" },
+    ],
+  },
+  // 1 Jan 2027 (migration 159), Ravi Shanker Vidapalapati: chit funds run by the business.
+  {
+    id: "chits",
+    label: "Chits",
+    icon: "money",
+    module: "chits",
+    items: [
+      { label: "Chit groups", href: "/chits", hint: "Each group's schedule, members, monthly payments and the lift" },
     ],
   },
   {

@@ -86,7 +86,8 @@ export type Feature =
   | "customers"
   | "tax"
   | "ai_work"
-  | "quality";
+  | "quality"
+  | "chits";
 
 const FEATURE_ROLES: Record<Feature, Role[]> = {
   dashboard: ["GROUP_OWNER", "ACCOUNTANT"],
@@ -125,6 +126,8 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   ai_work: ["GROUP_OWNER", "ACCOUNTANT"],
   // Quality (ISO 9001): anyone records a complaint or a problem; owner, accountant and managers work it through.
   quality: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER", "AUDITOR"],
+  // Chit funds run by the business (1 Jan 2027, migration 159): groups, members' payments and the monthly lift.
+  chits: ["GROUP_OWNER", "ACCOUNTANT"],
 };
 
 /** May this role work a quality problem through (cause, action, check, close)? Recording is open to all staff. */
@@ -157,7 +160,7 @@ export function roleDefaults(role: string): Partial<Record<Feature, AccessLevel>
  * Parts that show the whole business at once (all branches' money, staff costs, the books). A login limited to some
  * branches or divisions cannot open them, whatever its access form says, until they have branch views of their own.
  */
-export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns"];
+export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns", "chits"];
 
 export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
   /*
@@ -202,6 +205,7 @@ export const ACCESS_MODULES: { feature: Feature; name: string; hint: string }[] 
   { feature: "audit_view", name: "Change history", hint: "Every entry and who changed what" },
   { feature: "ai_work", name: "Assistant drafts", hint: "Drafts prepared by the assistant, dues reminders" },
   { feature: "quality", name: "Complaints and problems", hint: "Record complaints and mistakes; managers fix and close them" },
+  { feature: "chits", name: "Chit funds", hint: "Chit groups, members' payments and the monthly lift" },
 ];
 
 /** Keep only real parts and levels from a submitted form (pure; used before saving). */
@@ -273,6 +277,7 @@ const PATH_FEATURES: Array<[string, Feature]> = [
   ["/accounting/stock-value", "reports"],
   ["/accounting/security", "salary"],
   ["/accounting/staff-advances", "salary"],
+  ["/chits", "chits"],
   ["/accounting/letter-templates", "salary"],
   ["/accounting/payroll", "salary"],
   ["/accounting/both-sides", "both_sides"],

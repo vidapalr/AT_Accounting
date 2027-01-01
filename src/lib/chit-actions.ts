@@ -1,0 +1,163 @@
+"use server";
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 18:59 "Abhiram Chits", migration 159): the Chits screens' actions. Each reads the
+ * form, checks access on the server ("chits": owner and accountant) and calls the save routine in chit-save.ts. A money
+ * save that stops with an unclear error is looked up by the form's reference before anything is said, so "not saved"
+ * is never shown for something that was saved.
+ */
+import { redirect, unstable_rethrow } from "next/navigation";
+
+import { db } from "@/lib/db";
+import { requireAccess } from "@/lib/auth";
+import { parseRupees } from "@/lib/reports/money";
+import { isMissingTable } from "@/lib/db-errors";
+import { moneyFormKey } from "@/lib/operation-keys";
+import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
+import { refreshScreens } from "@/lib/refresh";
+import { NEEDS_159 } from "@/lib/chit-data";
+import {
+  ChitStop, cancelChitLift, cancelChitReceipt, compareLift, compareReceipt, createChitGroup, recordChitLift, recordChitReceipt,
+  saveChitMembers, saveChitSchedule, type MoneyPlace,
+} from "@/lib/chit-save";
+
+const text = (f: FormData, k: string, max = 200) => String(f.get(k) ?? "").trim().slice(0, max);
+const int = (f: FormData, k: string) => { const v = text(f, k, 12); return /^\d{1,9}$/.test(v) ? Number(v) : NaN; };
+const money = (f: FormData, k: string) => { const v = text(f, k, 20); return v ? parseRupees(v) : null; };
+const place = (f: FormData): MoneyPlace | null => {
+  const m = /^(CASH|BANK):([1-9]\d{0,9})$/.exec(text(f, "account", 30));
+  return m ? { kind: m[1] as "CASH" | "BANK", id: Number(m[2]) } : null;
+};
+const go = (path: string, key: "saved" | "error", msg: string): never => {
+  if (key === "saved") refreshScreens("/chits");
+  redirect(`${path}${path.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(msg)}`);
+};
+/** A plain refusal, a missing table (159 not run), or an unexpected error: said in plain words. */
+function said(e: unknown): string {
+  if (e instanceof ChitStop) return e.message;
+  if (isMissingTable(e)) return NEEDS_159;
+  console.error("Chits:", e);
+  return "It could not be saved. Nothing was changed.";
+}
+
+export async function createChitGroupAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const startMonth = text(form, "start_month", 7);
+  let id = 0;
+  try {
+    const r = await createChitGroup(db, user, {
+      name: text(form, "group_name", 120), value: money(form, "chit_value"), members: int(form, "members_count"), months: int(form, "months_count"),
+      startMonth: /^\d{4}-\d{2}$/.test(startMonth) ? `${startMonth}-01` : "", dueDay: int(form, "due_day"), divisionId: int(form, "division_id"),
+      note: text(form, "note", 300) || null,
+    });
+    id = r.id;
+  } catch (e) {
+    unstable_rethrow(e);
+    go("/chits", "error", said(e));
+  }
+  go(`/chits/${id}?tab=schedule`, "saved", "Group created. Enter the schedule from your sheet, then the members.");
+}
+
+export async function saveChitScheduleAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const months = int(form, "months_count");
+  if (!groupId || !months) redirect("/chits");
+  const rows = Array.from({ length: months }, (_, i) => ({
+    month: i + 1, notLifted: money(form, `not_lifted_${i + 1}`), lifted: money(form, `lifted_${i + 1}`), payout: money(form, `payout_${i + 1}`),
+  }));
+  try { await saveChitSchedule(db, user, groupId, rows); }
+  catch (e) { unstable_rethrow(e); go(`/chits/${groupId}?tab=schedule`, "error", said(e)); }
+  go(`/chits/${groupId}?tab=members`, "saved", "Schedule saved.");
+}
+
+export async function saveChitMembersAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const members = int(form, "members_count");
+  if (!groupId || !members) redirect("/chits");
+  const rows = Array.from({ length: members }, (_, i) => ({
+    ticketNo: i + 1, name: text(form, `name_${i + 1}`, 120), phone: text(form, `phone_${i + 1}`, 20), isOwner: form.get(`owner_${i + 1}`) === "1",
+  }));
+  try { await saveChitMembers(db, user, groupId, rows); }
+  catch (e) { unstable_rethrow(e); go(`/chits/${groupId}?tab=members`, "error", said(e)); }
+  go(`/chits/${groupId}`, "saved", "Members saved.");
+}
+
+export async function recordChitLiftAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const month = int(form, "month_no");
+  const back = `/chits/${groupId}?month=${month}`;
+  const where = place(form);
+  if (!where) go(back, "error", "Choose where the money is paid from.");
+  const input = { groupId, month, memberId: int(form, "member_id"), date: text(form, "lift_date", 10), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  let msg = "";
+  let unclear = false;
+  try {
+    const r = await recordChitLift(db, user, input);
+    msg = r.state === "already" ? `Already saved as ${r.no}. Nothing was paid twice.` : `${r.no} saved: month ${month} lifted.`;
+  } catch (e) {
+    unstable_rethrow(e);
+    if (e instanceof ChitStop || isMissingTable(e)) go(back, "error", said(e));
+    console.error("Chit lift stopped:", e);
+    unclear = true;
+  }
+  if (unclear) {
+    const f = await findAfterError(db, user.legal_business_id, input.opKey);
+    if (f.state === "not-saved") go(back, "error", NOT_SAVED_AFTER_ERROR);
+    if (f.state === "unknown") go(back, "error", WAITING_TO_CONFIRM);
+    const v = f.state === "saved" ? await compareLift(db, user.legal_business_id, f.used, input).catch(() => null) : null;
+    go(back, v?.ok ? "saved" : "error", v?.ok ? `Saved as ${f.state === "saved" ? f.used.recordNo : ""} (checked after the error).` : WAITING_TO_CONFIRM);
+  }
+  go(back, "saved", msg);
+}
+
+export async function recordChitReceiptAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const month = int(form, "month_no");
+  const back = `/chits/${groupId}?month=${month}`;
+  const where = place(form);
+  if (!where) go(back, "error", "Choose where the money came into.");
+  const input = { groupId, memberId: int(form, "member_id"), month, date: text(form, "receipt_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  let msg = "";
+  let unclear = false;
+  try {
+    const r = await recordChitReceipt(db, user, input);
+    msg = r.state === "already" ? `Already saved as ${r.no}. Nothing was taken twice.` : `${r.no} saved.`;
+  } catch (e) {
+    unstable_rethrow(e);
+    if (e instanceof ChitStop || isMissingTable(e)) go(back, "error", said(e));
+    console.error("Chit receipt stopped:", e);
+    unclear = true;
+  }
+  if (unclear) {
+    const f = await findAfterError(db, user.legal_business_id, input.opKey);
+    if (f.state === "not-saved") go(back, "error", NOT_SAVED_AFTER_ERROR);
+    if (f.state === "unknown") go(back, "error", WAITING_TO_CONFIRM);
+    const v = f.state === "saved" ? await compareReceipt(db, user.legal_business_id, f.used, input).catch(() => null) : null;
+    go(back, v?.ok ? "saved" : "error", v?.ok ? `Saved as ${f.state === "saved" ? f.used.recordNo : ""} (checked after the error).` : WAITING_TO_CONFIRM);
+  }
+  go(back, "saved", msg);
+}
+
+export async function cancelChitReceiptAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?month=${int(form, "month_no") || 1}`;
+  let no = "";
+  try { no = await cancelChitReceipt(db, user, groupId, int(form, "receipt_id"), text(form, "reason", 300)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", `${no} cancelled.`);
+}
+
+export async function cancelChitLiftAction(form: FormData): Promise<void> {
+  const user = await requireAccess("chits");
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?month=${int(form, "month_no") || 1}`;
+  let no = "";
+  try { no = await cancelChitLift(db, user, groupId, int(form, "lift_id"), text(form, "reason", 300)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", `${no} cancelled. The month can be lifted again.`);
+}

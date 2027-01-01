@@ -42,6 +42,8 @@ const NOT_LISTED: Record<string, string> = {
   FUNDING_RECEIPT: "Funding received",
   GST_PAYMENT: "GST paid to the government",
   TAX_CHALLAN: "Tax paid (challans)",
+  CHIT_RECEIPT: "Chit payments received", // 1 Jan 2027, migration 159
+  CHIT_LIFT: "Chit paid to the lifter",
   CUSTOMER_CREDIT_IN: "Customer advances received",
   CUSTOMER_CREDIT_REFUND: "Customer advances refunded",
   DEPOSIT_PAID: "Deposits paid",

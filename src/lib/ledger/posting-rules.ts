@@ -58,6 +58,9 @@ export const ACCOUNT = {
   GST_RCM_PAYABLE: "2315",
   GST_COMPOSITION: "6130",
   GST_INTEREST_FEES: "6140",
+  // Chit funds run by the business (1 Jan 2027, migration 159).
+  CHIT_DUES: "1140",
+  CHIT_INCOME: "4400",
 } as const;
 
 export const EXPENSE_ACCOUNT_BY_CATEGORY: Record<string, string> = {
@@ -108,7 +111,9 @@ export type SourceType =
   | "CASH_DEPOSIT"
   | "FUNDING_RECEIPT"
   | "GST_PAYMENT"
-  | "TAX_CHALLAN";
+  | "TAX_CHALLAN"
+  | "CHIT_LIFT"
+  | "CHIT_RECEIPT";
 
 export type Dimensions = {
   divisionId: number | null;
@@ -1016,4 +1021,39 @@ export function trialBalance(drafts: JournalDraft[]): TrialBalanceRow[] {
   return [...totals.values()].sort((a, b) =>
     a.accountCode.localeCompare(b.accountCode)
   );
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 18:59 "Abhiram Chits", migration 159): a month's lift. The members now owe the
+ * month's dues; the lifter's own instalment is kept back from the chit value (set-off), so the dues still to collect
+ * are the month's dues less the set-off; the chit value less the set-off leaves the bank or cash; the month's dues
+ * less the chit value is the foreman's income (a loss is a debit).
+ */
+export function chitLiftEntry(l: {
+  id: number; liftNo: string; groupName: string; memberName: string; date: string;
+  payout: string; setOff: string; dues: string; dims: Dimensions; settlement: Settlement;
+}): JournalDraft {
+  if (l.settlement.kind !== "ACCOUNT") throw new Error(`Chit lift ${l.id}: paid from a business bank or cash only`);
+  const payout = parseMoney(l.payout), setOff = parseMoney(l.setOff), dues = parseMoney(l.dues);
+  const income = dues - payout;
+  const memo = `Chit ${l.groupName} ${l.liftNo}: lifted by ${l.memberName}`;
+  return makeDraft("CHIT_LIFT", l.id, l.date, memo, [
+    debit(ACCOUNT.CHIT_DUES, dues - setOff, l.dims, `${memo} (dues of the month less the set-off)`),
+    credit(settlementAccount(l.settlement), payout - setOff, lineDims(l.settlement, l.dims), `${memo} (paid out)`),
+    income >= 0n ? credit(ACCOUNT.CHIT_INCOME, income, l.dims, `${memo} (foreman income)`) : debit(ACCOUNT.CHIT_INCOME, -income, l.dims, `${memo} (foreman loss)`),
+  ]);
+}
+
+/** A chit member's payment: bank or cash up, the dues from members down (1 Jan 2027, migration 159). */
+export function chitReceiptEntry(r: {
+  id: number; receiptNo: string; groupName: string; memberName: string; monthNo: number; date: string; amount: string; dims: Dimensions; settlement: Settlement;
+}): JournalDraft {
+  if (r.settlement.kind !== "ACCOUNT") throw new Error(`Chit receipt ${r.id}: paid into a business bank or cash only`);
+  const amount = parseMoney(r.amount);
+  const memo = `Chit ${r.groupName} ${r.receiptNo}: ${r.memberName}, month ${r.monthNo}`;
+  return makeDraft("CHIT_RECEIPT", r.id, r.date, memo, [
+    debit(settlementAccount(r.settlement), amount, lineDims(r.settlement, r.dims), memo),
+    credit(ACCOUNT.CHIT_DUES, amount, r.dims, memo),
+  ]);
 }

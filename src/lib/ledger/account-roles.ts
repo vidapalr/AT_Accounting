@@ -51,6 +51,8 @@ const LABELS: Record<keyof typeof ACCOUNT, [string, string]> = {
   GST_RCM_PAYABLE: ["GST to pay on reverse charge", "Liabilities"],
   GST_COMPOSITION: ["Composition GST", "Expenses"],
   GST_INTEREST_FEES: ["GST interest and late fee", "Expenses"],
+  CHIT_DUES: ["Chit dues from members", "Assets"],
+  CHIT_INCOME: ["Chit foreman income", "Income"],
 };
 
 const EXPENSE_LABELS: Record<string, string> = {
