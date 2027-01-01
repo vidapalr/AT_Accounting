@@ -182,6 +182,22 @@ export async function loadCashMovements(
         AND ((paid_on > ? AND paid_on <= ?) OR (paid_on <= ? AND created_at > ?))`,
     "OUT", () => "Income tax paid from the drawer", true
   );
+  // Change (1 Jan 2027, migration 159), Ravi Shanker Vidapalapati: chit members' payments taken in cash, and a lift paid
+  // out in cash (the chit value less the lifter's own instalment). Before: not there (chits are new).
+  await run(
+    `SELECT DATE_FORMAT(receipt_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, receipt_no
+       FROM acct_chit_receipts
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_into = 'CASH' AND status = 'RECORDED'
+        AND ((receipt_date > ? AND receipt_date <= ?) OR (receipt_date <= ? AND created_at > ?))`,
+    "IN", (r) => `Chit payment received, ${r.receipt_no}`, true
+  );
+  await run(
+    `SELECT DATE_FORMAT(lift_date, '%Y-%m-%d') AS d, ROUND(paid_amount * 100) AS paise, lift_no
+       FROM acct_chit_lifts
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_from = 'CASH' AND status = 'RECORDED'
+        AND ((lift_date > ? AND lift_date <= ?) OR (lift_date <= ? AND created_at > ?))`,
+    "OUT", (r) => `Chit paid to the lifter, ${r.lift_no}`, true
+  );
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 

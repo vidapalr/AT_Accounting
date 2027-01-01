@@ -42,6 +42,8 @@ import {
   fixedAssetPurchaseEntry,
   ownerMoneyEntry,
   taxChallanEntry,
+  chitLiftEntry,
+  chitReceiptEntry,
   cashTakenEntry,
   cashDepositEntry,
   changeSettlementEntry,
@@ -126,6 +128,8 @@ const SOURCE_ORDER: SourceType[] = [
   "CASH_DEPOSIT",
   "FUNDING_RECEIPT",
   "GST_PAYMENT",
+  "CHIT_LIFT",
+  "CHIT_RECEIPT",
 ];
 
 const str = (v: unknown): string => String(v ?? "");
@@ -764,6 +768,56 @@ export async function buildLedgerDrafts(
       const settlement = settle(label, str(c.paid_from), str(c.paid_from) === "BUSINESS_BANK" ? c.bank_account_id : null, str(c.paid_from) === "BUSINESS_CASH" ? c.cash_account_id : null);
       if (!settlement) return null;
       return taxChallanEntry({ id: Number(c.id), date: str(c.d), amount: str(c.amount), kind: str(c.kind), serial: str(c.challan_serial), settlement });
+    });
+  }
+
+  /*
+   * ------------------------------------ chit funds run by the business (1 Jan 2027, migration 159)
+   * Author: Ravi Shanker Vidapalapati. Recorded lifts and receipts of the company's chit groups, in the group's
+   * division. Before 159 the tables do not exist: none (selectOptional).
+   */
+  const chitLifts = await selectOptional(
+    conn,
+    `SELECT l.id, l.lift_no, DATE_FORMAT(l.lift_date, '%Y-%m-%d') AS d, l.payout_amount, l.set_off_amount, l.month_dues,
+            l.paid_from, l.bank_account_id, l.cash_account_id, g.group_name, g.division_id, m.member_name
+     FROM acct_chit_lifts l
+     JOIN acct_chit_groups g ON g.legal_business_id = l.legal_business_id AND g.id = l.group_id
+     JOIN acct_chit_members m ON m.legal_business_id = l.legal_business_id AND m.id = l.member_id
+     WHERE l.legal_business_id = ? AND l.status = 'RECORDED' ORDER BY l.lift_date, l.id`,
+    [businessId]
+  );
+  for (const l of chitLifts) {
+    const label = `Chit lift ${str(l.lift_no)}`;
+    add(label, () => {
+      const bank = str(l.paid_from) === "BANK";
+      const settlement = settle(label, bank ? "BANK" : "CASH", bank ? l.bank_account_id : null, bank ? null : l.cash_account_id);
+      if (!settlement) return null;
+      return chitLiftEntry({
+        id: Number(l.id), liftNo: str(l.lift_no), groupName: str(l.group_name), memberName: str(l.member_name), date: str(l.d),
+        payout: str(l.payout_amount), setOff: str(l.set_off_amount), dues: str(l.month_dues), dims: dims(l.division_id, null), settlement,
+      });
+    });
+  }
+  const chitReceipts = await selectOptional(
+    conn,
+    `SELECT r.id, r.receipt_no, r.month_no, DATE_FORMAT(r.receipt_date, '%Y-%m-%d') AS d, r.amount, r.paid_into,
+            r.bank_account_id, r.cash_account_id, g.group_name, g.division_id, m.member_name
+     FROM acct_chit_receipts r
+     JOIN acct_chit_groups g ON g.legal_business_id = r.legal_business_id AND g.id = r.group_id
+     JOIN acct_chit_members m ON m.legal_business_id = r.legal_business_id AND m.id = r.member_id
+     WHERE r.legal_business_id = ? AND r.status = 'RECORDED' ORDER BY r.receipt_date, r.id`,
+    [businessId]
+  );
+  for (const r of chitReceipts) {
+    const label = `Chit receipt ${str(r.receipt_no)}`;
+    add(label, () => {
+      const bank = str(r.paid_into) === "BANK";
+      const settlement = settle(label, bank ? "BANK" : "CASH", bank ? r.bank_account_id : null, bank ? null : r.cash_account_id);
+      if (!settlement) return null;
+      return chitReceiptEntry({
+        id: Number(r.id), receiptNo: str(r.receipt_no), groupName: str(r.group_name), memberName: str(r.member_name), monthNo: Number(r.month_no),
+        date: str(r.d), amount: str(r.amount), dims: dims(r.division_id, null), settlement,
+      });
     });
   }
 

@@ -11,6 +11,7 @@ export const APP_POSTED_SOURCES = [
   "FIXED_ASSET", "ASSET_DEPRECIATION", "ASSET_DISPOSAL", "STAFF_ADVANCE", "OWNER_MONEY", "CASH_TAKEN", "CHANGE_SETTLEMENT", "CASH_DEPOSIT", "FUNDING_RECEIPT",
   "CUSTOMER_CREDIT_IN", "CUSTOMER_CREDIT_REFUND", "GST_PAYMENT", "OPENING_STOCK",
   "TAX_CHALLAN", // tracker 1.61 part C (16 Dec 2026): income tax paid from the business
+  "CHIT_LIFT", "CHIT_RECEIPT", // 1 Jan 2027, migration 159: chit funds run by the business
 ] as const;
 
 export const isAppPostedSource = (source: string | null): boolean =>
