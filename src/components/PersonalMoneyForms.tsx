@@ -105,11 +105,35 @@ export function LoanPaymentForm({ loanId, direction, accounts, today, emi }: { l
       <input type="hidden" name="loan_id" value={loanId} />
       <input type="hidden" name="tab" value="loans" />
       <Field label={direction === "TAKEN" ? "Paid (₹)" : "Received (₹)"}><input name="amount" required inputMode="decimal" defaultValue={emi != null ? rupeesText(emi) : ""} style={field} /></Field>
-      <Field label="Of which interest (₹)" hint="Leave 0 if you don't know."><input name="interest_amount" inputMode="decimal" defaultValue="0" style={field} /></Field>
+      <Field label="Of which interest (₹)" hint="From the lender's app or statement, so what is still owed stays right."><input name="interest_amount" inputMode="decimal" defaultValue="0" style={field} /></Field>
       <AccountSelect accounts={accounts} label={direction === "TAKEN" ? "Paid from" : "Came into"} />
       <DateField today={today} />
       <div style={{ alignSelf: "end" }}><SubmitButton label={direction === "TAKEN" ? "Save payment" : "Save money received"} /></div>
     </form>
+  );
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 13:16): add to an existing loan. Lent more (for example a brother's spending on the
+ * owner's SBI card: choose the card, so the card owes more and the loan grows together), or borrowed more (a flexi
+ * withdrawal into a bank). Before: each new amount had to start a new loan.
+ */
+export function LoanAddMoreForm({ loanId, direction, accounts, today }: { loanId: number; direction: "GIVEN" | "TAKEN"; accounts: Opt[]; today: string }) {
+  return (
+    <details style={{ marginTop: 8 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>{direction === "GIVEN" ? "Lent more" : "Borrowed more"}</summary>
+      <form action={addPersonalEntryAction} style={{ ...formGrid, marginTop: 8 }}>
+        <input type="hidden" name="kind" value={direction === "GIVEN" ? "LOAN_GIVEN" : "LOAN_TAKEN"} />
+        <input type="hidden" name="loan_id" value={loanId} />
+        <input type="hidden" name="tab" value="loans" />
+        <Field label={direction === "GIVEN" ? "Lent (₹)" : "Borrowed (₹)"}><input name="amount" required inputMode="decimal" style={field} /></Field>
+        <AccountSelect accounts={accounts} label={direction === "GIVEN" ? "Paid from (bank, card or cash)" : "Came into"} />
+        <DateField today={today} />
+        <Field label="Note (optional)"><input name="note" maxLength={300} placeholder={direction === "GIVEN" ? "Shopping on my SBI card" : "Flexi withdrawal"} style={field} /></Field>
+        <div style={{ alignSelf: "end" }}><SubmitButton label="Save" /></div>
+      </form>
+    </details>
   );
 }
 
