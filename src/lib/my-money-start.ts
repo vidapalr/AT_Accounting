@@ -44,3 +44,14 @@ export function startDateProblem(entryDate: string, startDate: string | null): s
 export function balanceBefore(opening: bigint, lines: ReadonlyArray<{ date: string; amount: bigint }>, startDate: string): bigint {
   return lines.reduce((t, l) => (l.date < startDate ? t + l.amount : t), opening);
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 13:40): the start step is finished when the start morning has come, every account
+ * has its balance for that morning (or was opened after it), and nothing dated before the start has changed since.
+ * Then the Overview shows one line instead of the boxes. No rows (no accounts) is not finished.
+ */
+export function startFinished(start: string | null, today: string, rows: Array<{ typed: bigint | null; openedAfter: boolean; drift: boolean }>): boolean {
+  if (start === null || today < start || rows.length === 0) return false;
+  return rows.every((r) => (r.typed !== null || r.openedAfter) && !r.drift);
+}

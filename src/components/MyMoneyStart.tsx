@@ -7,6 +7,7 @@
  */
 import { setMyMoneyStartAction } from "@/lib/my-money-plan-actions";
 import type { StartRow } from "@/lib/my-money-start-data";
+import { startFinished } from "@/lib/my-money-start";
 import { inr } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
 import { cellTopCompact as cell, fieldFull as field, muted } from "@/lib/ui/styles";
@@ -23,7 +24,17 @@ export default function MyMoneyStart({ start, today, rows, suggested }: { start:
   const date = start ?? suggested;
   const open = start !== null && today >= start;
   const drift = rows.filter((r) => r.drift);
-  const allSet = open && rows.length > 0 && rows.every((r) => r.typed !== null || r.openedAfter) && drift.length === 0;
+  const allSet = startFinished(start, today, rows);
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (1 Jan 2027, owner 1 Jan 13:40 "Remove set balance ... because we already set the balance from today").
+   * Before: the start date and balance boxes always showed. Now: once every account's balance is set and nothing
+   * before the start has changed, only one line shows. The boxes come back by themselves when something needs
+   * setting again (a warning, or an account with no balance for that morning). Why: a finished step need not ask again.
+   */
+  if (allSet && start) {
+    return <p style={{ ...muted, margin: "4px 0" }}>My money started on <strong>{pretty(start)}</strong>. All balances are set.</p>;
+  }
   return (
     <Section title={start ? `My money starts on ${pretty(start)}` : "Start fresh"} aside={allSet ? <span style={muted}>All balances set</span> : undefined}>
       {!start && <p style={{ marginTop: 0 }}>Choose the day My money starts (for example 1 January 2027). Money dated before it will not be added. On that morning you type each account&rsquo;s balance from the bank or card app, and My money starts exactly right.</p>}
