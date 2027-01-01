@@ -2,7 +2,7 @@
 // Created (21 Dec 2026, tracker 1.77): the clean start of My money (my-money-start.ts) and the start line's effect.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { balanceBefore, dayBefore, startCorrection, startDateProblem, typedBalance } from "../src/lib/my-money-start.ts";
+import { balanceBefore, dayBefore, startCorrection, startDateProblem, typedBalance, startFinished } from "../src/lib/my-money-start.ts";
 import { entryEffect } from "../src/lib/personal-money.ts";
 
 const R = (r) => BigInt(Math.round(r * 100));
@@ -96,4 +96,16 @@ test("D28-03 retest: the confirmed start date decides, even when no correcting l
   assert.equal(dec.stillDue, 0n);
   assert.equal(jan.known, false, "15 Jan bill: its cycle began before the start");
   assert.equal(feb.known, true, "15 Feb bill: wholly after the start");
+});
+
+// Author: Ravi Shanker Vidapalapati
+// Created (1 Jan 2027, owner 1 Jan 13:40): the start boxes give way to one line only when the step is really finished.
+test("the start step is finished only when every balance is set and nothing changed", () => {
+  const set = { typed: 100n, openedAfter: false, drift: false };
+  assert.equal(startFinished("2027-01-01", "2027-01-01", [set, { typed: null, openedAfter: true, drift: false }]), true);
+  assert.equal(startFinished("2027-01-01", "2027-01-01", [set, { typed: null, openedAfter: false, drift: false }]), false, "an account with no balance");
+  assert.equal(startFinished("2027-01-01", "2027-01-01", [{ ...set, drift: true }]), false, "something before the start changed");
+  assert.equal(startFinished("2027-01-01", "2026-12-31", [set]), false, "the start morning has not come");
+  assert.equal(startFinished(null, "2027-01-01", [set]), false, "no start date");
+  assert.equal(startFinished("2027-01-01", "2027-01-01", []), false, "no accounts");
 });

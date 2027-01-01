@@ -4,8 +4,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { loadPersonalMoney, ACCOUNT_KIND_WORDS, type PersonalAccount } from "@/lib/personal-money-data";
-import { revealPersonalAccountNoAction, setPersonalLoanStatusAction, startMyMoneyAgainAction, updatePersonalInvestmentAction, voidPersonalEntryAction } from "@/lib/personal-money-actions";
-import { START_AGAIN_WORDS } from "@/lib/my-money-reset";
+import { revealPersonalAccountNoAction, setPersonalLoanStatusAction, updatePersonalInvestmentAction, voidPersonalEntryAction } from "@/lib/personal-money-actions";
 import { rupeesText } from "@/lib/sale-payments";
 import type { StatementLine } from "@/lib/personal-money-data";
 import PersonalAccountForm, { type AccountFormValues } from "@/components/PersonalAccountForm";
@@ -395,25 +394,11 @@ async function Content({ searchParams }: Props) {
 
       {/*
         * Author: Ravi Shanker Vidapalapati
-        * Change (31 Dec 2026, owner 31 Dec 12:19): "Start My money again", at the end of the Overview tab.
+        * Change (1 Jan 2027, owner 1 Jan 13:40 "Remove set balance and start again boxes because we already set the
+        * balance from today"). Before: "Start My money again" (added 31 Dec 2026) sat at the end of the Overview. Now:
+        * removed from the screen, with its server action. Why: the owner's figures are set from 1 Jan 2027, and a button
+        * that clears everything is a risk once real records are kept. The routine (my-money-reset.ts) and its tests stay.
         */}
-      {tab === "overview" && (
-        <Section title="Start My money again">
-          <p style={muted}>
-            Removes all your My money records: entries, notes, investments, loans, Form 16 and tax figures, settings,
-            and each account&rsquo;s opening balance (set to zero). A full private copy is kept in your history first.
-            Not touched: your accounts list, and money that really moved through the business (Owner money, cash taken
-            to an account, bills paid from it), which still shows on the account. Take a <Link href="/accounting/backup">backup</Link> first if you
-            want your own copy too.
-          </p>
-          <form action={startMyMoneyAgainAction} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
-            <label style={{ display: "grid", gap: 4 }}><span style={{ fontWeight: 600 }}>Type {START_AGAIN_WORDS} to confirm</span>
-              <input name="words" autoComplete="off" required style={{ ...field, width: 220 }} /></label>
-            <ConfirmButton label="Start My money again" question="Remove all your My money records? A private copy is kept, but they will no longer show anywhere." />
-          </form>
-        </Section>
-      )}
-
       {taxTab && <MyMoneyTax year={taxYear} thisYear={thisYear} b={taxTab.b} form16s={taxTab.form16s} tax={taxTab.tax} editId={Number(q.f16edit) || null} message={(q.f16 ?? "").slice(0, 400)} />}
     </main>
   );
