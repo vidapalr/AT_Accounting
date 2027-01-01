@@ -18,7 +18,7 @@ export type StatementLine = { date: string; label: string; amount: bigint; balan
 
 export type PersonalAccount = {
   id: number; name: string; kind: AccountKind; bankName: string | null; last4: string | null; note: string | null;
-  creditLimit: bigint | null; billDay: number | null; dueDay: number | null;
+  creditLimit: bigint | null; billDay: number | null; dueDay: number | null; dueAfterDays: number | null;
   openingBalance: bigint; openingDate: string | null;
   holder: string | null; ifsc: string | null; hasAccountNo: boolean;
   balance: bigint;
@@ -132,11 +132,22 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
          FROM acct_owner_accounts
         WHERE legal_business_id = ? AND status = 'ACTIVE' AND (owner_user_id = ? OR owner_user_id IS NULL)
         ORDER BY FIELD(kind, 'BANK', 'CASH', 'WALLET', 'CREDIT_CARD'), account_name`;
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (1 Jan 2027, card due "days after the bill", file 158): Before: the bank details (099) or nothing. Now: with
+     * 158 also due_after_days; a missing column falls back one step at a time (158, then 099), never any other error.
+     */
+    const bankCols = ", account_holder, ifsc, account_no_cipher IS NOT NULL AS has_no";
     try {
-      [accRows] = await db.execute<RowDataPacket[]>(accountSql(", account_holder, ifsc, account_no_cipher IS NOT NULL AS has_no"), [businessId, ownerId]);
-    } catch (e) {
-      if (!isMissingColumn(e)) throw e; // review D28-02: only "099 not run yet" falls back
-      [accRows] = await db.execute<RowDataPacket[]>(accountSql(""), [businessId, ownerId]);
+      [accRows] = await db.execute<RowDataPacket[]>(accountSql(`${bankCols}, due_after_days`), [businessId, ownerId]);
+    } catch (e158) {
+      if (!isMissingColumn(e158)) throw e158;
+      try {
+        [accRows] = await db.execute<RowDataPacket[]>(accountSql(bankCols), [businessId, ownerId]);
+      } catch (e) {
+        if (!isMissingColumn(e)) throw e; // review D28-02: only "099 not run yet" falls back
+        [accRows] = await db.execute<RowDataPacket[]>(accountSql(""), [businessId, ownerId]);
+      }
     }
     [loanRows] = await db.execute<RowDataPacket[]>(
       `SELECT id, direction, party_name, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, opening_outstanding, interest_rate,
@@ -224,18 +235,19 @@ export async function loadPersonalMoney(db: Q, businessId: number, ownerId: numb
     const limit = pn(r.credit_limit);
     const billDay = r.bill_day == null ? null : Number(r.bill_day);
     const dueDay = r.due_day == null ? null : Number(r.due_day);
+    const dueAfterDays = r.due_after_days == null ? null : Number(r.due_after_days) || null;
     const cycles = kind === "CREDIT_CARD" && billDay
-      ? billCycles({ lines, opening, openingDate: s(r.opening_date), billDay, dueDay, today: todayIso, startDate })
+      ? billCycles({ lines, opening, openingDate: s(r.opening_date), billDay, dueDay, dueAfterDays, today: todayIso, startDate })
       : null;
     const lastBill = cycles?.past[0];
     statements.set(id, lines.reverse());
     return {
       id, name: String(r.account_name), kind, bankName: s(r.bank_name), last4: s(r.last4), note: s(r.note),
-      creditLimit: limit, billDay: r.bill_day == null ? null : Number(r.bill_day), dueDay: r.due_day == null ? null : Number(r.due_day),
+      creditLimit: limit, billDay: r.bill_day == null ? null : Number(r.bill_day), dueDay: r.due_day == null ? null : Number(r.due_day), dueAfterDays,
       openingBalance: opening, openingDate: s(r.opening_date), balance: bal,
       holder: s(r.account_holder), ifsc: s(r.ifsc), hasAccountNo: Number(r.has_no ?? 0) === 1,
       card: kind === "CREDIT_CARD" ? {
-        ...cardStatus(bal, limit, dueDay, todayIso), cycles,
+        ...cardStatus(bal, limit, { day: dueDay, afterDays: dueAfterDays, billDay }, todayIso), cycles,
         billDue: lastBill && lastBill.known && lastBill.stillDue > 0n ? { amount: lastBill.stillDue, dueOn: lastBill.dueOn } : null,
         // Review D28-03 follow-up (21 Dec 2026): the last bill is from before the My money start: its amount is the card's own.
         billUnknown: lastBill && !lastBill.known ? { billOn: lastBill.billOn, dueOn: lastBill.dueOn } : null,

@@ -8,11 +8,12 @@ import { db } from "@/lib/db";
 import { requireGroupOwner } from "@/lib/auth";
 import { isDate, parseRupees, todayInIndia } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
-import type { EntryKind } from "@/lib/personal-money";
+import { loanMoveProblem, type EntryKind } from "@/lib/personal-money";
 import { bankFromIfsc, IFSC_PATTERN, normalIfsc } from "@/lib/ifsc";
 import { openSecret, sealSecret, secretsReady } from "@/lib/secret-box";
 import { startDateProblem } from "@/lib/my-money-start";
 import { withOwnerLock } from "@/lib/my-money-start-data";
+import { isMissingColumn } from "@/lib/db-errors";
 import type { PoolConnection } from "mysql2/promise";
 
 /*
@@ -77,7 +78,15 @@ export async function savePersonalAccountAction(form: FormData): Promise<void> {
   const limitText = text(form, "credit_limit", 20);
   const limit = limitText ? parseRupees(limitText) : null;
   const billDay = day(form, "bill_day");
-  const dueDay = day(form, "due_day");
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (1 Jan 2027, owner 1 Jan 13:01, file 158): Before: a card needed a due day of the month. Now: a due day, or
+   * a number of days after each bill (1 to 60); only the one chosen is kept, the other is emptied.
+   */
+  const dueAfter = text(form, "due_rule", 10) === "AFTER";
+  const dueDay = dueAfter ? null : day(form, "due_day");
+  const afterText = text(form, "due_after_days", 3);
+  const dueAfterDays = dueAfter && /^\d{1,2}$/.test(afterText) && Number(afterText) >= 1 && Number(afterText) <= 60 ? Number(afterText) : null;
   const ifsc = normalIfsc(text(form, "ifsc", 20));
   const holder = text(form, "account_holder", 150);
   const accountNoText = text(form, "account_no", 40).replace(/[\s-]/g, "");
@@ -89,7 +98,8 @@ export async function savePersonalAccountAction(form: FormData): Promise<void> {
   if (!isDate(openingDate) || openingDate > todayInIndia()) fail(tab, "Choose the date of the balance (today or earlier).");
   if (card) {
     if (limit === null || limit <= 0n) fail(tab, "Type the card limit, for example 200000.");
-    if (!billDay || !dueDay) fail(tab, "Choose the bill date and the payment due date of the card (day of the month).");
+    if (!billDay) fail(tab, "Choose the bill date of the card (day of the month).");
+    if (dueAfter ? !dueAfterDays : !dueDay) fail(tab, dueAfter ? "Type how many days after the bill the payment is due (1 to 60)." : "Choose the payment due date of the card (day of the month).");
     if (amount < 0n) fail(tab, "Type what you owe on the card today as a plain amount (0 if nothing).");
   }
   if (bank) {
@@ -109,13 +119,21 @@ export async function savePersonalAccountAction(form: FormData): Promise<void> {
   const bankCols = [bank ? holder || null : null, bank ? ifsc || null : null];
   const cipher = bank && accountNoText ? sealSecret(accountNoText, ACCOUNT_NO_PURPOSE) : null;
 
+  // The due rule (file 158) is saved in the same statement as the account. Without the column, a card due "days after
+  // the bill" is refused before anything is saved; a day-of-month card saves as before.
+  let has158 = true;
+  try { await db.execute("SELECT due_after_days FROM acct_owner_accounts LIMIT 0"); } catch (e) { if (!isMissingColumn(e)) throw e; has158 = false; }
+  if (card && dueAfterDays && !has158) fail(tab, "\"Days after the bill\" needs the database step 158_card_due_after_bill. Paste it in the phpMyAdmin SQL tab, then save the card again. Nothing was saved.");
+  const dueCol = has158 ? ", due_after_days = ?" : "";
+  const dueVal = has158 ? [card ? dueAfterDays : null] : [];
+
   try {
     if (id) {
       if (!(await ownsAccount(user.legal_business_id, user.id, id))) fail(tab, "That account was not found.");
       await db.execute(
         `UPDATE acct_owner_accounts SET account_name = ?, kind = ?, bank_name = ?, last4 = ?, credit_limit = ?, bill_day = ?, due_day = ?,
-                opening_balance = ?, opening_date = ?, note = ?, owner_user_id = ? WHERE id = ? AND legal_business_id = ?`,
-        [...base, user.id, id, user.legal_business_id]
+                opening_balance = ?, opening_date = ?, note = ?, owner_user_id = ?${dueCol} WHERE id = ? AND legal_business_id = ?`,
+        [...base, user.id, ...dueVal, id, user.legal_business_id]
       );
       await db.execute(`UPDATE acct_owner_accounts SET account_holder = ?, ifsc = ? WHERE id = ? AND legal_business_id = ?`, [...bankCols, id, user.legal_business_id]);
       // A blank account number keeps the one saved; a card or cash never keeps one.
@@ -123,9 +141,9 @@ export async function savePersonalAccountAction(form: FormData): Promise<void> {
     } else {
       await db.execute(
         `INSERT INTO acct_owner_accounts (legal_business_id, account_name, kind, bank_name, last4, credit_limit, bill_day, due_day, opening_balance, opening_date, note,
-                account_holder, ifsc, account_no_cipher, owner_user_id, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [user.legal_business_id, ...base, ...bankCols, cipher, user.id, user.id]
+                account_holder, ifsc, account_no_cipher, owner_user_id, created_by${has158 ? ", due_after_days" : ""})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${has158 ? ", ?" : ""})`,
+        [user.legal_business_id, ...base, ...bankCols, cipher, user.id, user.id, ...dueVal]
       );
     }
   } catch (e) {
@@ -177,16 +195,29 @@ export async function addPersonalEntryAction(form: FormData): Promise<void> {
     if (kind === "TRANSFER") {
       if (!(await ownsAccount(user.legal_business_id, user.id, toAccountId)) || toAccountId === accountId) fail(tab, "Choose a different account to move the money to.", stay);
     }
-    const needsLoan = kind === "LOAN_RECEIVED" || kind === "LOAN_PAID";
-    if (needsLoan && !(await owns("acct_personal_loans", user.legal_business_id, user.id, loanId))) fail(tab, "Choose the loan.", stay);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (1 Jan 2027, "lent more / borrowed more"): Before: only LOAN_RECEIVED and LOAN_PAID named a loan, checked
+     * for ownership only, before the lock. Now: LOAN_GIVEN and LOAN_TAKEN add to an existing loan too; every loan move
+     * reads the loan under the owner's lock and checks it is this owner's, open and the right way round
+     * (loanMoveProblem), so a loan closed at the same moment is seen. Interest is kept only on a repayment.
+     */
+    const needsLoan = kind === "LOAN_RECEIVED" || kind === "LOAN_PAID" || kind === "LOAN_GIVEN" || kind === "LOAN_TAKEN";
+    const withInterest = kind === "LOAN_RECEIVED" || kind === "LOAN_PAID";
     const needsInv = kind === "INVEST" || kind === "REDEEM";
     if (needsInv && !(await owns("acct_personal_investments", user.legal_business_id, user.id, investmentId))) fail(tab, "Choose the investment.", stay);
     // Review D28 (21 Dec 2026): the start date is checked under the owner's lock, in the same save as the entry.
     problem = await withOwnerLock(db, user.legal_business_id, user.id, async (conn, start) => {
       const p = startDateProblem(date, start);
       if (p) return p;
+      if (needsLoan) {
+        const [l] = await conn.execute<RowDataPacket[]>(
+          `SELECT direction, status FROM acct_personal_loans WHERE id = ? AND legal_business_id = ? AND owner_user_id = ? FOR UPDATE`, [loanId, user.legal_business_id, user.id]);
+        const lp = loanMoveProblem(kind, l.length === 1 ? { direction: String(l[0].direction) as "GIVEN" | "TAKEN", status: String(l[0].status) } : null);
+        if (lp) return lp;
+      }
       await insertEntry(conn, {
-        businessId: user.legal_business_id, ownerId: user.id, date, kind, amount, interest: needsLoan ? interest : 0n,
+        businessId: user.legal_business_id, ownerId: user.id, date, kind, amount, interest: withInterest ? interest : 0n,
         accountId, toAccountId: kind === "TRANSFER" ? toAccountId : null,
         category: kind === "INCOME" || kind === "EXPENSE" ? text(form, "category", 60) || null : null,
         loanId: needsLoan ? loanId : null, investmentId: needsInv ? investmentId : null, note: text(form, "note", 300),
