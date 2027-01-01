@@ -48,9 +48,10 @@ test("sales forecast: 30 days, baseline and backtest; a steady weekly pattern be
 test("money: falling money gives days left; growing has no end; under 14 days of books says not enough", () => {
   const today = "2026-12-20";
   const falling = days(addDays(today, -89), 90, () => -1000n);
-  assert.deepEqual(moneyRunway(45000n, falling, today, 90), { held: 45000n, averageDailyChange: -1000n, days: 45, growing: false, daysOfHistory: 90 });
+  // Changed 1 Jan 2027 (D35-04): a state in place of "growing", and the last day the pace runs to.
+  assert.deepEqual(moneyRunway(45000n, falling, today, 90), { held: 45000n, averageDailyChange: -1000n, days: 45, state: "FALLING", daysOfHistory: 90, lastDay: today });
   const r = moneyRunway(45000n, days(addDays(today, -89), 90, () => 500n), today, 90);
-  assert.equal(r.growing, true);
+  assert.equal(r.state, "GROWING");
   assert.equal(r.days, null);
   assert.equal(moneyRunway(45000n, falling, today, 10).averageDailyChange, null);
   // 30 days of books: the pace is over those 30, not diluted over 90
@@ -69,4 +70,33 @@ test("items: days left from 30 days' sales; not selling has no end; soonest firs
   ]);
   assert.deepEqual(list.map((i) => [i.variantId, i.daysLeft]), [[4, 0], [2, 2], [1, 30], [3, null]]);
   assert.equal(list[1].perDay, 2);
+});
+
+// Author: Ravi Shanker Vidapalapati
+// Created (1 Jan 2027, review D35-04): zero money and zero change is steady, never "growing"; nothing dated after the
+// last complete day counts in the pace; a pace that rounds to zero is steady.
+test("D35-04: no change is steady (not growing), with or without money; the pace stops at the last complete day", () => {
+  const lastDay = "2026-12-31";
+  const none = moneyRunway(0n, [], lastDay, 90);
+  assert.equal(none.state, "STEADY", "no money and no movement");
+  assert.equal(none.averageDailyChange, 0n);
+  assert.equal(none.days, null);
+  assert.equal(moneyRunway(5000n, days(addDays(lastDay, -89), 90, (_, i) => (i % 2 ? 700n : -700n)), lastDay, 90).state, "STEADY", "in and out the same");
+  // A large sale dated today (after the last complete day) does not make a falling business "growing".
+  const falling = days(addDays(lastDay, -89), 90, () => -1000n);
+  const withToday = [...falling, { date: addDays(lastDay, 1), value: 10000000n }];
+  const r = moneyRunway(45000n, withToday, lastDay, 90);
+  assert.equal(r.state, "FALLING");
+  assert.equal(r.days, 45);
+  assert.equal(moneyRunway(-10n, falling, lastDay, 90).days, 0, "overdrawn and falling: 0 days");
+  assert.equal(moneyRunway(45000n, days(addDays(lastDay, -89), 90, (_, i) => (i === 0 ? -89n : 0n)), lastDay, 90).state, "STEADY", "under a paisa a day rounds to steady");
+});
+
+test("D35-04: the sales forecast starts the day after the last complete day and tests on complete days only", () => {
+  const lastDay = "2026-12-31";
+  const hist = days(addDays(lastDay, -139), 140, () => 1000n);
+  const f = salesForecast([...hist, { date: "2027-01-01", value: 999999n }], lastDay);
+  assert.equal(f.daily[0].date, "2027-01-01", "the forecast starts today");
+  assert.equal(f.next30, 30000n, "today's part-day sale is not history");
+  assert.equal(f.accuracy.method, 0);
 });

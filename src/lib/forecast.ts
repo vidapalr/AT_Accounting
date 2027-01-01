@@ -7,9 +7,11 @@
  * - Sales: each future day is the average of the same weekday over the last 8 weeks (Sundays like Sundays). Baseline:
  *   the plain daily average of the last 28 days. Accuracy: both methods forecast the last 28 days from the days before
  *   them; the error is the total gap divided by the total actual sales (0% is perfect).
- * - Money: the average daily change of cash and bank over the last 90 days (fewer when the books are younger); when it falls, the days left are the
- *   money now divided by the average fall; when it grows, there is no end date.
- * - Items: units sold in the last 30 days give a daily rate; days left = units on hand / daily rate.
+ * - Money: the average daily change of cash and bank over the last 90 complete days (fewer when the books are younger);
+ *   when it falls, the days left are the money now divided by the average fall; growing or steady has no end date.
+ * - Items: units sold in the last 30 complete days give a daily rate; days left = units on hand now / daily rate.
+ * - Every figure stops at one date (yesterday, the last complete day; stock on hand at today): nothing dated later
+ *   counts (review D35-04).
  * Money in paise (bigint); missing history is said, never taken as zero sales.
  */
 
@@ -62,13 +64,14 @@ export type SalesForecast = {
   accuracy: { method: number | null; baseline: number | null };
 };
 
-export function salesForecast(history: DayValue[], today: string): SalesForecast {
-  const tomorrow = addDays(today, 1);
+/** `lastDay` is the last complete day of history (D35-04: yesterday on the page); the forecast starts the day after. */
+export function salesForecast(history: DayValue[], lastDay: string): SalesForecast {
+  const tomorrow = addDays(lastDay, 1);
   const daily = weekdayForecast(history, tomorrow, 30);
   const base = baselineDaily(history, tomorrow);
   const next30 = daily.some((d) => d.value === null) ? null : daily.reduce((a, d) => a + (d.value as bigint), 0n);
   // Backtest: stand 28 days back and forecast the 28 days that then happened.
-  const testFrom = addDays(today, -27);
+  const testFrom = addDays(lastDay, -27);
   const actual = Array.from({ length: 28 }, (_, i) => history.find((h) => h.date === addDays(testFrom, i))?.value ?? 0n);
   const before = history.filter((h) => h.date < testFrom);
   const tested = weekdayForecast(before, testFrom, 28).map((d) => d.value);
@@ -79,20 +82,28 @@ export function salesForecast(history: DayValue[], today: string): SalesForecast
   };
 }
 
-export type Runway = { held: bigint; averageDailyChange: bigint | null; days: number | null; growing: boolean; daysOfHistory: number };
+/**
+ * Change (1 Jan 2027, review D35-04), Ravi Shanker Vidapalapati. Before: an average change of zero or more was
+ * "growing", so no money and no movement read "more comes in than goes out"; the pace included today (a day not yet
+ * over). Now: four states, and the pace is over complete days only (up to `lastDay`, yesterday on the page):
+ * GROWING (the average is above zero), STEADY (exactly zero: no change either way), FALLING (below zero, with the days
+ * left; 0 when there is no money now), and no pace (under 14 days of books: not enough to say, never zero).
+ */
+export type RunwayState = "GROWING" | "STEADY" | "FALLING";
+export type Runway = { held: bigint; averageDailyChange: bigint | null; days: number | null; state: RunwayState | null; daysOfHistory: number; lastDay: string };
 
 /** How long the money lasts at the recent pace. `changes` are each day's net change of cash and bank (opening
- * balances left out); `historyDays` is how many days the books go back (at most 90 are used). With under 14 days of
- * books there is not enough to say (null pace), rather than a pace that pretends the missing days were quiet. */
-export function moneyRunway(held: bigint, changes: DayValue[], today: string, historyDays = 90): Runway {
+ * balances left out); `historyDays` is how many complete days the books go back to `lastDay` (at most 90 are used).
+ * With under 14 days there is not enough to say (null pace), rather than a pace that pretends missing days were quiet. */
+export function moneyRunway(held: bigint, changes: DayValue[], lastDay: string, historyDays = 90): Runway {
   const daysOfHistory = Math.min(90, Math.max(0, Math.floor(historyDays)));
-  if (daysOfHistory < 14) return { held, averageDailyChange: null, days: null, growing: false, daysOfHistory };
-  const from = addDays(today, -(daysOfHistory - 1));
-  const window = changes.filter((c) => c.date >= from && c.date <= today);
+  if (daysOfHistory < 14) return { held, averageDailyChange: null, days: null, state: null, daysOfHistory, lastDay };
+  const from = addDays(lastDay, -(daysOfHistory - 1));
+  const window = changes.filter((c) => c.date >= from && c.date <= lastDay);
   const avg = window.reduce((a, c) => a + c.value, 0n) / BigInt(daysOfHistory);
-  if (avg >= 0n) return { held, averageDailyChange: avg, days: null, growing: true, daysOfHistory };
-  if (held <= 0n) return { held, averageDailyChange: avg, days: 0, growing: false, daysOfHistory };
-  return { held, averageDailyChange: avg, days: Number(held / -avg), growing: false, daysOfHistory };
+  if (avg > 0n) return { held, averageDailyChange: avg, days: null, state: "GROWING", daysOfHistory, lastDay };
+  if (avg === 0n) return { held, averageDailyChange: avg, days: null, state: "STEADY", daysOfHistory, lastDay };
+  return { held, averageDailyChange: avg, days: held <= 0n ? 0 : Number(held / -avg), state: "FALLING", daysOfHistory, lastDay };
 }
 
 export type ItemCover = { variantId: number; name: string; onHand: number; soldLast30: number; perDay: number; daysLeft: number | null };

@@ -43,7 +43,9 @@ async function ForecastsContent() {
                 note="Last 28 days' daily average × 30" />
             </div>
             <p style={muted}>
-              How they did on the last 4 weeks (lower is better): weekday pattern {pct(s.accuracy.method)}, baseline {pct(s.accuracy.baseline)}.
+              {/* Change (1 Jan 2027, review D35-04), Ravi Shanker Vidapalapati: says the one cut-off date used. */}
+              From today for 30 days, using complete days up to {f.lastDay} (today&rsquo;s sales so far are not counted yet).
+              {" "}How they did on the last 4 weeks (lower is better): weekday pattern {pct(s.accuracy.method)}, baseline {pct(s.accuracy.baseline)}.
               {better === "weekday" && " The weekday pattern was closer."}
               {better === "baseline" && " The plain baseline was closer, so trust the weekday figure less."}
               {better === null && " Not enough history to test yet."}
@@ -59,19 +61,26 @@ async function ForecastsContent() {
           <>
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
               <StatTile label="Cash and bank now" value={inr(f.money.held)} note="Your own banks and drawers (not investor banks)" />
-              <StatTile label="Average change per day" value={inr(f.money.averageDailyChange)} note={`Over the last ${f.money.daysOfHistory} days, opening balances left out`} />
-              <StatTile label="Days left at this pace" value={f.money.growing ? "Growing" : String(f.money.days)}
-                note={f.money.growing ? "More money comes in than goes out" : "If nothing changes"} />
+              <StatTile label="Average change per day" value={inr(f.money.averageDailyChange)} note={`Over the ${f.money.daysOfHistory} complete days to ${f.money.lastDay}, opening balances left out`} />
+              {/* Change (1 Jan 2027, review D35-04), Ravi Shanker Vidapalapati: Before: zero change (even with no money)
+                * read "Growing · More money comes in than goes out". Now: growing, steady, or the days left. */}
+              <StatTile label="Days left at this pace"
+                value={f.money.state === "GROWING" ? "Growing" : f.money.state === "STEADY" ? "Steady" : String(f.money.days)}
+                note={f.money.state === "GROWING" ? "More money came in than went out" : f.money.state === "STEADY" ? "As much came in as went out" : f.money.held <= 0n ? "No money in cash and bank now" : "If nothing changes"} />
             </div>
-            {!f.money.growing && f.money.days !== null && f.money.days < 30 && (
-              <Notice tone="warn">At the recent pace the money runs out in under 30 days. Check <Link href="/accounting/due-to-pay">Due to pay</Link> and dues to collect.</Notice>
+            {f.money.state === "FALLING" && f.money.days !== null && f.money.days < 30 && (
+              <Notice tone="warn">{f.money.days === 0 ? "There is no money in cash and bank now, and more goes out than comes in." : "At the recent pace the money runs out in under 30 days."} Check <Link href="/accounting/due-to-pay">Due to pay</Link> and dues to collect.</Notice>
             )}
+            {f.money.state === "STEADY" && f.money.held <= 0n && (
+              <Notice tone="warn">No money in cash and bank now, and nothing coming in. Check <Link href="/accounting/due-to-pay">Due to pay</Link> and dues to collect.</Notice>
+            )}
+            <p style={muted}>An estimate from the past pace, not the books: bills still to pay and money still to collect are not in it (see Due to pay and the customer dues).</p>
           </>
         )}
       </Section>
 
       <Section title="Items that will run out within 30 days">
-        <p style={muted}>From units sold in the last 30 days (sales less returns) and stock in your places now. {f.sellingItems} items sold in that time.</p>
+        <p style={muted}>From units sold in the last 30 complete days (sales less returns) and stock in your places now (nothing dated later counts). {f.sellingItems} items sold in that time.</p>
         {f.runningOut.length === 0 ? (
           <EmptyState>Nothing is set to run out in the next 30 days at the recent pace.</EmptyState>
         ) : (
