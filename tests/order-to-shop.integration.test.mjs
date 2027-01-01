@@ -10,7 +10,10 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 
 const enabled = /_test$/.test(process.env.DB_DATABASE ?? "");
-const C = 960000 + Math.floor(Math.random() * 4000) * 2;
+// Changed 1 Jan 2027 (GitHub run 53116215892: "Duplicate entry '963992' for key 'PRIMARY'"): this suite's two companies
+// were picked from 960000-968000, a range five other suites also use in the same run, and companies with posted books
+// cannot be deleted, so now and then an id was already taken. Now a range no other suite uses.
+const C = 1010000 + Math.floor(Math.random() * 4000) * 2;
 const DIV = C * 10 + 1, OTHER_DIV = C * 10 + 2, BR1 = C * 10 + 1, BR2 = C * 10 + 2;
 const WH = C * 10 + 1, SHOP1 = C * 10 + 2, SHOP2 = C * 10 + 3, CLOSED = C * 10 + 4, ELSEWHERE = C * 10 + 5, FOREIGN = C * 10 + 6;
 let pool, data;

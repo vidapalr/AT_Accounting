@@ -77,7 +77,12 @@ test("a double press saves one festival; a wrong date is refused; removing keeps
   assert.equal((await data.removeFestival(pool, B, USER, old.id)).ok, true);
   assert.equal((await data.removeFestival(pool, B, USER, old.id)).ok, true); // second press: already removed, no second history row
   const list = await data.loadFestivals(pool, B);
-  assert.deepEqual(list.map((x) => x.name), ["Diwali"]);
+  // Changed 1 Jan 2027 (GitHub run 53116215892 saved "diwali"): the two presses race, and either may be the one saved.
+  // Before: the test expected the first ("Diwali") every time. Now: exactly one, and it is the one that was saved.
+  const saved = both.find((r) => r.ok);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, saved.id);
+  assert.equal(list[0].name.toLowerCase(), "diwali");
   const [h] = await pool.query("SELECT action FROM acct_audit_events WHERE legal_business_id = ? AND subject_type = 'FESTIVAL' ORDER BY id", [B]);
   assert.deepEqual(h.map((r) => r.action), ["FESTIVAL_ADDED", "FESTIVAL_ADDED", "FESTIVAL_REMOVED"]);
   // Another company never sees this list.
