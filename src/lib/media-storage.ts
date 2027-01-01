@@ -58,10 +58,17 @@ export function detectAudio(b: Buffer): { mime: string; ext: string } | null {
   return null;
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (1 Jan 2027, build warning): mark runtime media paths as outside the build trace.
+ * Before: Turbopack tried to trace environment-selected media paths into the deployment.
+ * Now: save operations use the runtime filesystem without including that directory in tracing.
+ * Why: media is uploaded to runtime storage and must not cause the whole project to be traced.
+ */
 export async function saveMedia(buffer: Buffer, ext: string): Promise<string> {
   await mkdir(MEDIA_DIR, { recursive: true, mode: 0o700 });
   const key = `${randomUUID()}.${ext}`;
-  await writeFile(path.join(MEDIA_DIR, key), buffer, { flag: "wx", mode: 0o600 });
+  await writeFile(path.join(/*turbopackIgnore: true*/ MEDIA_DIR, key), buffer, { flag: "wx", mode: 0o600 });
   return key;
 }
 
@@ -70,21 +77,35 @@ function safePath(key: string): string | null {
   return path.join(MEDIA_DIR, key);
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (1 Jan 2027, build warning): mark runtime media inspection as outside the build trace.
+ * Before: stat on an environment-selected path caused Turbopack project tracing.
+ * Now: stat reads runtime storage only and is excluded from build tracing.
+ * Why: media size is read at request time, not from a build-time source file.
+ */
 export async function mediaSize(key: string): Promise<number | null> {
   const full = safePath(key);
   if (!full) return null;
   try {
-    return (await stat(full)).size;
+    return (await stat(/*turbopackIgnore: true*/ full)).size;
   } catch {
     return null;
   }
 }
 
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Change (1 Jan 2027, build warning): mark runtime media reads as outside the build trace.
+ * Before: readFile on an environment-selected path caused Turbopack project tracing.
+ * Now: range and full-file reads happen from runtime storage without build tracing.
+ * Why: uploaded media must remain outside deployment source tracing.
+ */
 export async function readMediaRange(key: string, start?: number, end?: number): Promise<Buffer | null> {
   const full = safePath(key);
   if (!full) return null;
   try {
-    const data = await readFile(full);
+    const data = await readFile(/*turbopackIgnore: true*/ full);
     return start === undefined ? data : data.subarray(start, (end ?? data.length - 1) + 1);
   } catch {
     return null;
