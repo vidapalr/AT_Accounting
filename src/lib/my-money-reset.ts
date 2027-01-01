@@ -31,6 +31,9 @@ const KINDS: Array<{ table: string; label: string; where: string }> = [
   { table: "acct_personal_start_balances", label: "opening balances", where: "legal_business_id = ? AND owner_user_id = ?" },
   { table: "acct_personal_entries", label: "entries", where: "legal_business_id = ? AND owner_user_id = ?" },
   { table: "acct_personal_form16", label: "Form 16 records", where: "legal_business_id = ? AND owner_user_id = ?" },
+  // Change (1 Jan 2027, tracker: My money Year statements), Ravi Shanker Vidapalapati: "earlier this year" income
+  // lines (file 157) are part of My money too. Before: not there (the table is new). Now: copied and removed with the rest.
+  { table: "acct_personal_year_lines", label: "earlier income lines", where: "legal_business_id = ? AND owner_user_id = ?" },
   { table: "acct_personal_investments", label: "investments", where: "legal_business_id = ? AND owner_user_id = ?" },
   { table: "acct_personal_loans", label: "loans", where: "legal_business_id = ? AND owner_user_id = ?" },
   { table: "acct_personal_notes", label: "notes", where: "legal_business_id = ? AND owner_user_id = ?" },
