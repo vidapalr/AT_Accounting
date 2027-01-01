@@ -316,7 +316,11 @@ async function pausedAtPart1(extraHook) {
 }
 const batchesFor = (transferNo) => count("SELECT COUNT(DISTINCT batch_no) AS n FROM acct_purchase_payments WHERE legal_business_id = ? AND transfer_no = ?", [P, transferNo]);
 
-for (const [label, seconds, closes] of [["4 minutes 59 seconds", 299, false], ["exactly 5 minutes", 300, true], ["6 minutes", 360, true]]) {
+// Changed 1 Jan 2027 (GitHub run 53129704834: Close took the part in the "4 minutes 59 seconds" case): the database
+// clock counts in whole seconds, so a part set to 299 seconds old could be 300 by the time Close read it, and Close
+// then rightly took it over. Before: 299 seconds (one second from the line). Now: 290 seconds, still under 5 minutes
+// whatever the clock does between the two statements. The app's rule (5 minutes or more) is unchanged.
+for (const [label, seconds, closes] of [["4 minutes 50 seconds", 290, false], ["exactly 5 minutes", 300, true], ["6 minutes", 360, true]]) {
   test(`D16e Finish against Close after ${label}: a stopped try never saves after Close took the part`, { skip: !enabled }, async () => {
     const { g, running, t } = await pausedAtPart1();
     await pool.query("UPDATE acct_payment_transfer_parts SET making_since = NOW() - INTERVAL ? SECOND WHERE legal_business_id = ? AND transfer_id = ? AND part_no = 1", [seconds, P, t.id]);
