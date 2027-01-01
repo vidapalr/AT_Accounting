@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { entryEffect, linkEffect, cardStatus, nextDayOfMonth, netWorth } from "../src/lib/personal-money.ts";
+import { entryEffect, linkEffect, cardStatus, nextDayOfMonth, netWorth, dueOnFor, loanMoveProblem } from "../src/lib/personal-money.ts";
 
 test("each entry moves the right balances", () => {
   assert.deepEqual(entryEffect("EXPENSE", 50000n), { account: -50000n, toAccount: 0n, loan: 0n, invested: 0n, income: 0n, expense: 50000n });
@@ -21,11 +21,12 @@ test("business-linked movements", () => {
 });
 
 test("credit card: owed, available and next due date", () => {
-  assert.deepEqual(cardStatus(-3500000n, 10000000n, 5, "2026-11-26"), { owed: 3500000n, available: 6500000n, nextDue: "2026-12-05" });
+  // Changed 1 Jan 2027: the due rule is { day, afterDays } (was a day number).
+  assert.deepEqual(cardStatus(-3500000n, 10000000n, { day: 5, afterDays: null }, "2026-11-26"), { owed: 3500000n, available: 6500000n, nextDue: "2026-12-05" });
   assert.equal(nextDayOfMonth(31, "2026-02-10"), "2026-02-28");
   assert.equal(nextDayOfMonth(26, "2026-11-26"), "2026-11-26");
   assert.equal(nextDayOfMonth(5, "2026-12-20"), "2027-01-05");
-  assert.equal(cardStatus(500n, null, null, "2026-11-26").owed, 0n);
+  assert.equal(cardStatus(500n, null, { day: null, afterDays: null }, "2026-11-26").owed, 0n);
 });
 
 test("net worth", () => {
@@ -57,4 +58,37 @@ test("IFSC gives the bank name", () => {
   assert.equal(bankFromIfsc("sbin0001234"), "State Bank of India");
   assert.equal(bankFromIfsc("HDFC0000001"), "HDFC Bank");
   assert.equal(bankFromIfsc("HDFC000001"), null);
+});
+
+// Author: Ravi Shanker Vidapalapati
+// Created (1 Jan 2027, owner 1 Jan 13:01): a card due a number of days after each bill (ICICI and RBL: 20 days after
+// the 18th), and which money moves fit which loan.
+test("card due N days after the bill: each bill's own date; the next due is the last bill's while still ahead", () => {
+  const rule = { day: null, afterDays: 20 };
+  assert.equal(dueOnFor("2027-01-18", rule), "2027-02-07");
+  assert.equal(dueOnFor("2027-02-18", rule), "2027-03-10", "February is short: 10 March, not the 7th");
+  assert.equal(dueOnFor("2027-12-18", rule), "2028-01-07", "across the year end");
+  assert.equal(dueOnFor("2027-01-18", { day: 7, afterDays: null }), "2027-02-07", "a day of the month, as before");
+  const card = (today) => cardStatus(-100n, null, { ...rule, billDay: 18 }, today).nextDue;
+  assert.equal(card("2027-01-01"), "2027-01-07", "the 18 Dec bill is due 7 Jan");
+  assert.equal(card("2027-01-07"), "2027-01-07", "due today is still due");
+  assert.equal(card("2027-01-08"), "2027-02-07", "then the 18 Jan bill");
+  assert.equal(card("2027-01-18"), "2027-02-07", "on the bill day itself, that bill");
+  assert.equal(card("2027-02-20"), "2027-03-10");
+  const c = billCycles({ lines: [{ date: "2027-01-10", amount: -5000n }], opening: 0n, openingDate: "2026-12-31", billDay: 18, dueDay: null, dueAfterDays: 20, today: "2027-02-20" });
+  assert.deepEqual(c.past.map((b) => [b.billOn, b.dueOn]).sort(), [["2027-01-18", "2027-02-07"], ["2027-02-18", "2027-03-10"]], "each bill is due 20 days after it");
+  assert.ok(c.past.some((b) => b.billOn === "2027-02-18" && b.dueOn === "2027-03-10"));
+});
+
+test("loan moves: lent more and received fit money lent; borrowed more and paid fit a loan taken; closed loans refuse", () => {
+  const given = { direction: "GIVEN", status: "OPEN" }, taken = { direction: "TAKEN", status: "OPEN" };
+  assert.equal(loanMoveProblem("LOAN_GIVEN", given), null);
+  assert.equal(loanMoveProblem("LOAN_RECEIVED", given), null);
+  assert.equal(loanMoveProblem("LOAN_TAKEN", taken), null);
+  assert.equal(loanMoveProblem("LOAN_PAID", taken), null);
+  assert.match(loanMoveProblem("LOAN_PAID", given), /money you lent/, "an EMI cannot go against money lent");
+  assert.match(loanMoveProblem("LOAN_GIVEN", taken), /loan you took/);
+  assert.match(loanMoveProblem("LOAN_GIVEN", { ...given, status: "CLOSED" }), /closed/);
+  assert.match(loanMoveProblem("LOAN_PAID", null), /Choose the loan/);
+  assert.equal(loanMoveProblem("EXPENSE", null), null, "not a loan move");
 });

@@ -26,7 +26,7 @@ import { loadBusinessForOwner, loadForm16s, ownerTax } from "@/lib/my-money-busi
 import { parseTaxYear, taxYearOf } from "@/lib/tax/tax-year";
 import SubmitButton from "@/components/SubmitButton";
 import {
-  CardPayForm, EntryForm, InvestmentForm, InvestmentMoveForm, LoanForm, LoanPaymentForm, INVESTMENT_KIND_WORDS,
+  CardPayForm, EntryForm, InvestmentForm, InvestmentMoveForm, LoanAddMoreForm, LoanForm, LoanPaymentForm, INVESTMENT_KIND_WORDS,
 } from "@/components/PersonalMoneyForms";
 
 type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string; year?: string; f16?: string; f16edit?: string }> };
@@ -48,7 +48,7 @@ function formValues(a: PersonalAccount): AccountFormValues {
   const start = a.kind === "CREDIT_CARD" ? -a.openingBalance : a.openingBalance;
   return {
     id: a.id, name: a.name, kind: a.kind, bankName: a.bankName ?? "", last4: a.last4 ?? "", note: a.note ?? "",
-    limit: a.creditLimit != null ? rupeesText(a.creditLimit) : "", billDay: a.billDay ? String(a.billDay) : "", dueDay: a.dueDay ? String(a.dueDay) : "",
+    limit: a.creditLimit != null ? rupeesText(a.creditLimit) : "", billDay: a.billDay ? String(a.billDay) : "", dueDay: a.dueDay ? String(a.dueDay) : "", dueAfterDays: a.dueAfterDays ? String(a.dueAfterDays) : "",
     amount: (start < 0n ? "-" : "") + rupeesText(start < 0n ? -start : start), date: asOn,
     holder: a.holder ?? "", ifsc: a.ifsc ?? "", hasAccountNo: a.hasAccountNo,
   };
@@ -361,6 +361,8 @@ async function Content({ searchParams }: Props) {
               </div>
               {l.note && <p style={muted}>{l.note}</p>}
               {l.status === "OPEN" && opts.length > 0 && <LoanPaymentForm loanId={l.id} direction={l.direction} accounts={opts} today={today} emi={l.emi} />}
+              {/* Change (1 Jan 2027), Ravi Shanker Vidapalapati: "Lent more" / "Borrowed more" on the same loan. */}
+              {l.status === "OPEN" && opts.length > 0 && <LoanAddMoreForm loanId={l.id} direction={l.direction} accounts={opts} today={today} />}
               <form action={setPersonalLoanStatusAction} style={{ marginTop: 8 }}>
                 <input type="hidden" name="id" value={l.id} /><input type="hidden" name="status" value={l.status === "OPEN" ? "CLOSED" : "OPEN"} />
                 <SubmitButton className="btn-link" label={l.status === "OPEN" ? "Mark closed" : "Open again"} />
