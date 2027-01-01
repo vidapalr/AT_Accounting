@@ -5,6 +5,9 @@ import { getSessionUser } from "@/lib/auth";
 import BrandLogo from "@/components/BrandLogo";
 import styles from "./login.module.css";
 import { getBrand } from "@/lib/brand";
+import { homePath } from "@/lib/access";
+import { hostDivision } from "@/lib/division-host";
+import { currentBusinessId } from "@/lib/tenant";
 
 export default function LoginPage({
   searchParams,
@@ -33,12 +36,15 @@ async function LoginContent({
 }) {
   const user = await getSessionUser();
 
+  // Change (1 Jan 2027, migration 160), Ravi Shanker Vidapalapati: a signed-in login goes to its own first screen
+  // (at a division's address, that division's); one refused at this address is told so. Before: always /dashboard.
   if (user) {
-    redirect("/dashboard");
+    redirect(user.hostDenied ? "/not-here" : homePath(user));
   }
 
   const params = await searchParams;
   const brand = await getBrand();
+  const division = await hostDivision(await currentBusinessId());
 
   return (
     <main className={styles.page}>
@@ -46,7 +52,7 @@ async function LoginContent({
         <div className={styles.logo}><BrandLogo size={52} /></div>
 
         <p className={styles.brand}>{brand.groupName.toUpperCase()}</p>
-        <h1>{brand.appName}</h1>
+        <h1>{division ? division.name : brand.appName}</h1>
         <p className={styles.subtitle}>
           Sign in to manage your business finances.
         </p>

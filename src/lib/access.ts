@@ -127,7 +127,9 @@ const FEATURE_ROLES: Record<Feature, Role[]> = {
   // Quality (ISO 9001): anyone records a complaint or a problem; owner, accountant and managers work it through.
   quality: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER", "AUDITOR"],
   // Chit funds run by the business (1 Jan 2027, migration 159): groups, members' payments and the monthly lift.
-  chits: ["GROUP_OWNER", "ACCOUNTANT"],
+  // Change (1 Jan 2027, owner 19:45): the chit division's cashier and manager take members' payments in their own
+  // division; groups, the schedule, members, lifts and cancelling stay with owner and accountant (canManageChits).
+  chits: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
 };
 
 /** May this role work a quality problem through (cause, action, check, close)? Recording is open to all staff. */
@@ -142,7 +144,7 @@ export type AccessLevel = "VIEW" | "EDIT";
  * Who is asking: a role on its own (the role's usual access), or a signed-in person whose owner may have set
  * their own access, part by part (Users > Access). `access` null or missing = the role's usual access.
  */
-export type Who = string | { role: string; access?: Partial<Record<Feature, AccessLevel>> | null; scope?: { all: boolean } | null };
+export type Who = string | { role: string; access?: Partial<Record<Feature, AccessLevel>> | null; scope?: { all: boolean } | null; onlyFeatures?: Feature[] | null };
 
 const roleOf = (who: Who) => (typeof who === "string" ? who : who.role);
 
@@ -160,7 +162,22 @@ export function roleDefaults(role: string): Partial<Record<Feature, AccessLevel>
  * Parts that show the whole business at once (all branches' money, staff costs, the books). A login limited to some
  * branches or divisions cannot open them, whatever its access form says, until they have branch views of their own.
  */
-export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns", "chits"];
+export const GROUP_WIDE_FEATURES: Feature[] = ["dashboard", "reports", "audit_view", "both_sides", "tax", "ai_work", "salary", "expenses", "purchases", "supplier_returns"];
+
+/** Setting up chit groups, lifts and cancelling: owner and accountant only (1 Jan 2027). */
+export function canManageChits(role: string): boolean {
+  return role === "GROUP_OWNER" || role === "ACCOUNTANT";
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 19:45, migration 160): staff signed in at a division's own web address see only
+ * that kind of division's screens. Kinds not listed keep every screen their role allows.
+ */
+export const DIVISION_FEATURES: Partial<Record<string, Feature[]>> = {
+  CHITS: ["chits", "cash_closing"],
+  CONSTRUCTION: ["cash_closing", "shop_spending"],
+};
 
 export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
   /*
@@ -172,6 +189,8 @@ export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW
   const role = roleOf(who);
   if (feature === "investor_view") return role === "INVESTOR";
   if (role === "GROUP_OWNER") return true;
+  // 1 Jan 2027 (migration 160): at a division's own address, only that kind of division's screens.
+  if (typeof who !== "string" && who.onlyFeatures && !who.onlyFeatures.includes(feature)) return false;
   if (typeof who !== "string" && who.scope && who.scope.all === false && GROUP_WIDE_FEATURES.includes(feature)) return false;
   const own = typeof who === "string" ? null : who.access ?? null;
   const has = own ? own[feature] : roleDefaults(role)[feature];
@@ -336,6 +355,11 @@ export function homePath(who: Who): string {
   const role = roleOf(who);
   if (canAccess(who, "dashboard")) return "/dashboard";
   if (role === "INVESTOR") return "/accounting/my-investment";
+  // 1 Jan 2027 (migration 160): at a division's own address, the first screen of that division (Chits: /chits).
+  if (typeof who !== "string" && who.onlyFeatures?.length) {
+    const hit = PATH_FEATURES.find(([, f]) => f === who.onlyFeatures?.[0]);
+    if (hit) return hit[0];
+  }
   // Every other staff login starts on its own home page (owner, 4 Dec 2026).
   if (role !== "AUDITOR" && LOGIN_ROLES.includes(role as Role)) return "/home";
   if (canAccess(who, "sales")) return "/accounting/sales";

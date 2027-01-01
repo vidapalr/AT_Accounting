@@ -1,6 +1,7 @@
 
 "use server";
 
+import { cleanHost } from "@/lib/scope";
 import { ensureDivisionStore } from "@/lib/branch-places";
 import { branchLetters, companyDivisionLetters } from "@/lib/readable-codes";
 import { asTrade } from "@/lib/trade-types";
@@ -232,6 +233,39 @@ async function updateDivision(
       await connection.execute(`UPDATE acct_divisions SET trade_type = ? WHERE id = ? AND legal_business_id = ?`, [asTrade(trade), divisionId, businessId]).catch((e: { code?: string }) => {
         if (e.code !== "ER_BAD_FIELD_ERROR") throw e;
       });
+    }
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (1 Jan 2027, owner 1 Jan 19:45, migration 160): the division's staff web address (chits.abhiraminc.com).
+     * Before: no such box. Now: saved in the company's web addresses with this division; empty removes it; an address
+     * used by the company itself or by another division is refused; one address per division. Saved with the rest of
+     * the division in this transaction.
+     */
+    if (formData.has("web_host")) {
+      const host = cleanHost(readText(formData, "web_host"));
+      if (host === null) { await connection.rollback(); return { success: false, message: "The staff web address must look like chits.abhiraminc.com." }; }
+      try {
+        if (host) {
+          const [used] = await connection.execute<RowDataPacket[]>(`SELECT legal_business_id, division_id FROM acct_business_hosts WHERE host = ? FOR UPDATE`, [host]);
+          if (used[0] && (Number(used[0].legal_business_id) !== businessId || Number(used[0].division_id ?? 0) !== divisionId)) {
+            await connection.rollback();
+            return { success: false, message: "That web address is already used by the company or another division." };
+          }
+        }
+        await connection.execute(`DELETE FROM acct_business_hosts WHERE legal_business_id = ? AND division_id = ? AND host <> ?`, [businessId, divisionId, host]);
+        if (host) {
+          await connection.execute(
+            `INSERT INTO acct_business_hosts (host, legal_business_id, division_id, purpose, status) VALUES (?, ?, ?, 'APP', 'ACTIVE')
+             ON DUPLICATE KEY UPDATE status = 'ACTIVE'`, [host, businessId, divisionId]);
+        }
+      } catch (e) {
+        const code = (e as { code?: string }).code;
+        if (code === "ER_BAD_FIELD_ERROR" || code === "ER_NO_SUCH_TABLE") {
+          await connection.rollback();
+          return { success: false, message: "Staff web addresses need the database step 160_division_web_address. Paste it in the phpMyAdmin SQL tab, then save again." };
+        }
+        throw e;
+      }
     }
     if (current.name === name && current.status === status) {
       await connection.commit();

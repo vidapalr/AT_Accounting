@@ -23,13 +23,16 @@ import { cell, fieldFull as field, formGrid, muted } from "@/lib/ui/styles";
 import { Badge, EmptyState, Field, Notice, PageHeader, Section, StatTile, Tabs } from "@/components/ui";
 import SubmitButton from "@/components/SubmitButton";
 import { isMissingTable } from "@/lib/db-errors";
-import { liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth } from "@/lib/chit";
+import { canManageChits } from "@/lib/access";
+import { visibleDivisions } from "@/lib/scope";
+import { liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth, receiptMessage, scheduleMessage, statementMessage, ticketDue } from "@/lib/chit";
+import type { RowDataPacket } from "mysql2";
 import { loadChitGroup, NEEDS_159, paidForMonth } from "@/lib/chit-data";
 import {
   cancelChitLiftAction, cancelChitReceiptAction, recordChitLiftAction, recordChitReceiptAction, saveChitMembersAction, saveChitScheduleAction,
 } from "@/lib/chit-actions";
 
-type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; month?: string; saved?: string; error?: string }> };
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; month?: string; member?: string; saved?: string; error?: string }> };
 
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
 const tiles: React.CSSProperties = { display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", margin: "12px 0" };
@@ -42,7 +45,9 @@ async function Content({ params, searchParams }: Props) {
   const q = await searchParams;
   if (!/^\d{1,10}$/.test(id)) notFound();
   let data;
-  try { data = await loadChitGroup(db, user.legal_business_id, Number(id), null); }
+  // 1 Jan 2027 (owner 19:45): only groups of the person's own divisions; setting up, lifting and cancelling only for
+  // owner and accountant (the actions check it again on the server).
+  try { data = await loadChitGroup(db, user.legal_business_id, Number(id), visibleDivisions(user)); }
   catch (e) { if (isMissingTable(e)) return <main style={{ padding: 16 }}><Notice tone="warn">{NEEDS_159}</Notice></main>; throw e; }
   if (!data) notFound();
   const { group, schedule, members, lifts, receipts } = data;
@@ -51,11 +56,20 @@ async function Content({ params, searchParams }: Props) {
   const next = nextLiftMonth(live.map((l) => l.month), group.months);
   const calendar = Math.min(Math.max(monthOf(group.startMonth, today), 1), group.months);
   const month = /^\d{1,3}$/.test(q.month ?? "") && Number(q.month) >= 1 && Number(q.month) <= group.months ? Number(q.month) : calendar;
-  const tab = ["schedule", "members", "history"].includes(q.tab ?? "") ? String(q.tab) : "month";
+  const tab = ["schedule", "members", "history", "member"].includes(q.tab ?? "") ? String(q.tab) : "month";
   const base = `/chits/${group.id}`;
   const active = members.filter((m) => m.status === "ACTIVE");
   const money = live.length > 0 || receipts.some((r) => r.status === "RECORDED");
   const accounts = await paymentAccounts(user.legal_business_id);
+  const manages = canManageChits(user.role);
+  // WhatsApp messages carry the division's name (Abhiram Chits), not the group of companies.
+  const [dv] = await db.execute<RowDataPacket[]>(`SELECT name FROM acct_divisions WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, group.divisionId]);
+  const business = String(dv[0]?.name ?? "");
+  const paidByMonth = (memberId: number) => {
+    const m = new Map<number, bigint>();
+    for (const r of receipts) if (r.status === "RECORDED" && r.memberId === memberId) m.set(r.month, (m.get(r.month) ?? 0n) + r.amount);
+    return m;
+  };
 
   const accountField = (label: string) => (
     <Field label={label}><select name="account" required defaultValue="" style={field}>
@@ -88,7 +102,7 @@ async function Content({ params, searchParams }: Props) {
               </tr>
             ))}</tbody>
           </table></div>
-          {!money && <p><SubmitButton label="Save schedule" /></p>}
+          {!money && manages && <p><SubmitButton label="Save schedule" /></p>}
         </form>
       </Section>
     );
@@ -104,7 +118,7 @@ async function Content({ params, searchParams }: Props) {
               const m = members.find((x) => x.ticketNo === i + 1);
               return (
                 <tr key={i}>
-                  <td style={cell}>{i + 1}{m?.liftedMonth ? <span style={muted}> · lifted month {m.liftedMonth}</span> : null}</td>
+                  <td style={cell}>{i + 1}{m?.liftedMonth ? <span style={muted}> · lifted month {m.liftedMonth}</span> : null}{m ? <div><Link href={`${base}?tab=member&member=${m.id}`}>Statement</Link></div> : null}</td>
                   <td style={cell}><input name={`name_${i + 1}`} defaultValue={m?.name ?? ""} maxLength={120} style={field} /></td>
                   <td style={cell}><input name={`phone_${i + 1}`} defaultValue={m?.phone ?? ""} inputMode="tel" maxLength={20} style={field} /></td>
                   <td style={cell}><input type="checkbox" name={`owner_${i + 1}`} value="1" defaultChecked={m?.isOwner ?? false} style={{ width: 22, height: 22 }} /></td>
@@ -112,10 +126,39 @@ async function Content({ params, searchParams }: Props) {
               );
             })}</tbody>
           </table></div>
-          <p><SubmitButton label="Save members" /></p>
+          {manages && <p><SubmitButton label="Save members" /></p>}
         </form>
       </Section>
     );
+  } else if (tab === "member") {
+    const t = members.find((x) => String(x.id) === q.member);
+    if (!t || schedule.length !== group.months) body = <Notice tone="warn">Choose a member from the Members or Month tab.</Notice>;
+    else {
+      const paidBy = paidByMonth(t.id);
+      const lift = live.find((l) => l.memberId === t.id);
+      const upto = Math.max(calendar, t.liftedMonth ?? 0);
+      const statement = statementMessage({ business, group: group.name, value: group.value, startMonth: group.startMonth, dueDay: group.dueDay, member: t, schedule, paidBy, uptoMonth: upto, liftPaid: lift ? lift.paid : null });
+      const plan = scheduleMessage({ business, group: group.name, value: group.value, startMonth: group.startMonth, schedule, ticketNo: t.ticketNo });
+      const waStatement = t.phone ? waLink(t.phone, statement) : null;
+      const waPlan = t.phone ? waLink(t.phone, plan) : null;
+      body = (
+        <Section title={`Ticket ${t.ticketNo}: ${t.name}`} aside={<span style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+          {waStatement ? <a className="btn-link" href={waStatement} target="_blank" rel="noreferrer">Send statement on WhatsApp</a> : <span style={muted}>No phone number</span>}
+          {waPlan && <a className="btn-link" href={waPlan} target="_blank" rel="noreferrer">Send schedule and plan</a>}
+        </span>}>
+          <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
+            <thead><tr><th style={cell}>Month</th><th style={right}>Due</th><th style={right}>Paid</th><th style={right}>Balance</th></tr></thead>
+            <tbody>{schedule.filter((m) => m.month <= upto).map((m) => {
+              const due = ticketDue(m, t.liftedMonth);
+              const got = (paidBy.get(m.month) ?? 0n) + (t.liftedMonth === m.month ? m.notLifted : 0n);
+              return <tr key={m.month}><td style={cell}>{m.month} <span style={muted}>{monthName(monthStart(group.startMonth, m.month))}{t.liftedMonth === m.month ? " · lifted" : ""}</span></td>
+                <td style={right}>{inr(due)}</td><td style={right}>{inr(got)}</td><td style={right}>{due - got > 0n ? <strong>{inr(due - got)}</strong> : <Badge tone="ok">Paid</Badge>}</td></tr>;
+            })}</tbody>
+          </table></div>
+          <pre style={{ whiteSpace: "pre-wrap", background: "#f8fafc", padding: 12, borderRadius: 8, fontSize: 14, marginTop: 12 }}>{statement}</pre>
+        </Section>
+      );
+    }
   } else if (tab === "history") {
     const name = (id: number) => members.find((m) => m.id === id)?.name ?? "—";
     body = (
@@ -170,7 +213,7 @@ async function Content({ params, searchParams }: Props) {
             {lifted ? (
               <>
                 <p style={{ margin: 0 }}><strong>{members.find((x) => x.id === lifted.memberId)?.name}</strong> lifted on {lifted.date} ({lifted.liftNo}): chit value {inr(lifted.payout)} less their own {inr(lifted.setOff)} = <strong>{inr(lifted.paid)} paid</strong> ({lifted.paidFrom === "CASH" ? "cash" : "bank"}).</p>
-                {!live.some((l) => l.month > month) && (
+                {manages && !live.some((l) => l.month > month) && (
                   <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>Cancel this lift</summary>
                     <form action={cancelChitLiftAction} style={{ ...formGrid, marginTop: 8 }}>
                       <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="month_no" value={month} /><input type="hidden" name="lift_id" value={lifted.id} />
@@ -180,7 +223,8 @@ async function Content({ params, searchParams }: Props) {
                   </details>
                 )}
               </>
-            ) : next === month && preview ? (
+            ) : next === month && preview && !manages ? <p style={muted}>Not lifted yet. The owner records who lifts.</p>
+            : next === month && preview ? (
               active.length !== group.members ? <Notice tone="warn">Name all {group.members} tickets first (<Link href={`${base}?tab=members`}>Members</Link>).</Notice> : (
                 <>
                   <p style={{ ...muted, marginTop: 0 }}>The lifter gets {inr(preview.payout)} less their own {inr(preview.setOff)} for this month = <strong>{inr(preview.paid)}</strong>. Foreman income this month: {inr(preview.income)}.</p>
@@ -211,7 +255,7 @@ async function Content({ params, searchParams }: Props) {
                 return (
                   <tr key={r.ticket.id}>
                     <td style={cell}>{r.ticket.ticketNo}</td>
-                    <td style={cell}>{r.ticket.name}{t?.isOwner ? <> <Badge>Mine</Badge></> : null}
+                    <td style={cell}><Link href={`${base}?tab=member&member=${r.ticket.id}`}>{r.ticket.name}</Link>{t?.isOwner ? <> <Badge>Mine</Badge></> : null}
                       <div style={muted}>{r.lifts ? "Lifts this month" : r.ticket.liftedMonth !== null && r.ticket.liftedMonth < month ? `Lifted in month ${r.ticket.liftedMonth}: pays Lift` : "Not lifted: pays Non Lift"}</div></td>
                     <td style={right}>{inr(r.due)}</td>
                     <td style={right}>{inr(r.paid + r.setOff)}{r.setOff > 0n ? <div style={muted}>kept back</div> : null}</td>
@@ -247,12 +291,18 @@ async function Content({ params, searchParams }: Props) {
                 <tr key={r.id}>
                   <td style={cell}>{r.receiptNo} · {r.date}</td><td style={cell}>{members.find((x) => x.id === r.memberId)?.name}</td>
                   <td style={right}>{inr(r.amount)}</td><td style={cell}>{r.paidInto === "CASH" ? "Cash" : "Bank"}{r.reference ? ` · ${r.reference}` : ""}</td>
-                  <td style={cell}><details><summary style={{ cursor: "pointer" }}>Cancel</summary>
+                  <td style={cell}>{(() => {
+                    const t = members.find((x) => x.id === r.memberId);
+                    const row = sheet.rows.find((x) => x.ticket.id === r.memberId);
+                    const link = t?.phone ? waLink(t.phone, receiptMessage({ business, group: group.name, startMonth: group.startMonth, member: t.name, ticketNo: t.ticketNo, month, receiptNo: r.receiptNo, date: r.date, amount: r.amount, stillDue: row && row.balance > 0n ? row.balance : 0n })) : null;
+                    return link ? <a href={link} target="_blank" rel="noreferrer">WhatsApp receipt</a> : null;
+                  })()}</td>
+                  <td style={cell}>{manages && <details><summary style={{ cursor: "pointer" }}>Cancel</summary>
                     <form action={cancelChitReceiptAction} style={{ display: "grid", gap: 8, marginTop: 8 }}>
                       <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="month_no" value={month} /><input type="hidden" name="receipt_id" value={r.id} />
                       <Field label="Why"><input name="reason" required maxLength={300} style={field} /></Field>
                       <SubmitButton label="Cancel payment" question="Cancel this payment? Its entry is reversed in the books." />
-                    </form></details></td>
+                    </form></details>}</td>
                 </tr>
               ))}</tbody></table>
             </Section>

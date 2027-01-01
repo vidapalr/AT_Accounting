@@ -160,3 +160,26 @@ export function variantAtPlacesSql(user: ScopedUser, variantColumn: string): { s
     params: places.params,
   };
 }
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 19:45 "seperate urls for each division to the employees", migration 160): a login
+ * at a division's own web address works only in that division. The whole group or the whole division: that division;
+ * some of its branches: those branches; none of it: null (the login does not work at that address).
+ */
+export function lockToDivision(scope: WorkScope, divisionId: number): WorkScope | null {
+  if (scope.all || scope.divisions.includes(divisionId)) return { all: false, divisions: [divisionId], branches: [] };
+  const branches = scope.branches.filter((b) => b.divisionId === divisionId);
+  return branches.length ? { all: false, divisions: [], branches } : null;
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 19:45, migration 160): a division's staff web address as typed: lower case, no
+ * https:// or path; "" to remove it; null when it is not a web address.
+ */
+export function cleanHost(typed: string): string | null {
+  const t = typed.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+  if (t === "") return "";
+  return /^(?=.{4,190}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(t) ? t : null;
+}

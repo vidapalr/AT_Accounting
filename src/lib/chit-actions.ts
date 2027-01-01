@@ -15,7 +15,9 @@ import { isMissingTable } from "@/lib/db-errors";
 import { moneyFormKey } from "@/lib/operation-keys";
 import { findAfterError, NOT_SAVED_AFTER_ERROR, WAITING_TO_CONFIRM } from "@/lib/commit-recovery";
 import { refreshScreens } from "@/lib/refresh";
-import { NEEDS_159 } from "@/lib/chit-data";
+import { loadChitGroup, NEEDS_159 } from "@/lib/chit-data";
+import { canManageChits } from "@/lib/access";
+import { visibleDivisions } from "@/lib/scope";
 import {
   ChitStop, cancelChitLift, cancelChitReceipt, compareLift, compareReceipt, createChitGroup, recordChitLift, recordChitReceipt,
   saveChitMembers, saveChitSchedule, type MoneyPlace,
@@ -32,6 +34,22 @@ const go = (path: string, key: "saved" | "error", msg: string): never => {
   if (key === "saved") refreshScreens("/chits");
   redirect(`${path}${path.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(msg)}`);
 };
+/*
+ * Change (1 Jan 2027, owner 19:45), Ravi Shanker Vidapalapati: the chit division's cashier and manager may take
+ * members' payments in the groups of their own divisions. Setting up groups, the schedule, members, lifts and
+ * cancelling stay with the owner and the accountant. Checked here on the server, whatever the screen showed.
+ */
+type ChitUser = Awaited<ReturnType<typeof requireAccess>>;
+async function manager(path: string): Promise<ChitUser> {
+  const user = await requireAccess("chits");
+  if (!canManageChits(user.role)) go(path, "error", "Only the owner or the accountant can do this.");
+  return user;
+}
+async function inMyDivisions(user: ChitUser, groupId: number): Promise<void> {
+  const g = await loadChitGroup(db, user.legal_business_id, groupId, visibleDivisions(user)).catch((e) => { if (isMissingTable(e)) go("/chits", "error", NEEDS_159); throw e; });
+  if (!g) go("/chits", "error", "That chit group is not in your division.");
+}
+
 /** A plain refusal, a missing table (159 not run), or an unexpected error: said in plain words. */
 function said(e: unknown): string {
   if (e instanceof ChitStop) return e.message;
@@ -41,7 +59,7 @@ function said(e: unknown): string {
 }
 
 export async function createChitGroupAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager("/chits");
   const startMonth = text(form, "start_month", 7);
   let id = 0;
   try {
@@ -59,7 +77,7 @@ export async function createChitGroupAction(form: FormData): Promise<void> {
 }
 
 export async function saveChitScheduleAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager(`/chits/${Number(form.get("group_id"))}?tab=schedule`);
   const groupId = int(form, "group_id");
   const months = int(form, "months_count");
   if (!groupId || !months) redirect("/chits");
@@ -72,7 +90,7 @@ export async function saveChitScheduleAction(form: FormData): Promise<void> {
 }
 
 export async function saveChitMembersAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager(`/chits/${Number(form.get("group_id"))}?tab=members`);
   const groupId = int(form, "group_id");
   const members = int(form, "members_count");
   if (!groupId || !members) redirect("/chits");
@@ -85,7 +103,7 @@ export async function saveChitMembersAction(form: FormData): Promise<void> {
 }
 
 export async function recordChitLiftAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager(`/chits/${Number(form.get("group_id"))}`);
   const groupId = int(form, "group_id");
   const month = int(form, "month_no");
   const back = `/chits/${groupId}?month=${month}`;
@@ -118,6 +136,7 @@ export async function recordChitReceiptAction(form: FormData): Promise<void> {
   const groupId = int(form, "group_id");
   const month = int(form, "month_no");
   const back = `/chits/${groupId}?month=${month}`;
+  await inMyDivisions(user, groupId);
   const where = place(form);
   if (!where) go(back, "error", "Choose where the money came into.");
   const input = { groupId, memberId: int(form, "member_id"), month, date: text(form, "receipt_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
@@ -143,7 +162,7 @@ export async function recordChitReceiptAction(form: FormData): Promise<void> {
 }
 
 export async function cancelChitReceiptAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager(`/chits/${Number(form.get("group_id"))}`);
   const groupId = int(form, "group_id");
   const back = `/chits/${groupId}?month=${int(form, "month_no") || 1}`;
   let no = "";
@@ -153,7 +172,7 @@ export async function cancelChitReceiptAction(form: FormData): Promise<void> {
 }
 
 export async function cancelChitLiftAction(form: FormData): Promise<void> {
-  const user = await requireAccess("chits");
+  const user = await manager(`/chits/${Number(form.get("group_id"))}`);
   const groupId = int(form, "group_id");
   const back = `/chits/${groupId}?month=${int(form, "month_no") || 1}`;
   let no = "";

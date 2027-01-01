@@ -1,5 +1,5 @@
 
-import { scopeFromRows, type WorkScope } from "@/lib/scope";
+import { lockToDivision, scopeFromRows, scopeOf, type WorkScope } from "@/lib/scope";
 import "server-only";
 
 import { randomBytes, createHash } from "node:crypto";
@@ -9,7 +9,8 @@ import bcrypt from "bcryptjs";
 import type { RowDataPacket } from "mysql2";
 import { db } from "@/lib/db";
 import { endSessionSafely, logSignIn } from "@/lib/sign-in-log";
-import { canAccess, homePath, LOGIN_ROLES, type AccessLevel, type Feature } from "@/lib/access";
+import { canAccess, DIVISION_FEATURES, homePath, LOGIN_ROLES, type AccessLevel, type Feature } from "@/lib/access";
+import { hostDivision } from "@/lib/division-host";
 import { isMissingColumn, isMissingTable } from "@/lib/db-errors";
 import { loginId } from "@/lib/staff-login-rules";
 import { currentBusinessId } from "@/lib/tenant";
@@ -47,6 +48,10 @@ interface SessionUser extends RowDataPacket {
   branchTabs?: TabBranch[];
   tabBranchId?: number | null;
   viewingBranch?: boolean;
+  /** At a division's own web address (migration 160): that division, its screens only, or refused there. */
+  hostDivisionId?: number | null;
+  onlyFeatures?: Feature[] | null;
+  hostDenied?: string | null;
 }
 
 export const VIEW_BRANCH_COOKIE = "view_branch";
@@ -224,6 +229,22 @@ export async function getSessionUser() {
   if (user) {
     user.access = Number(user.custom_access ?? 0) === 1 ? await loadOwnAccess(businessId, user.id) : null;
     user.scope = user.role === "GROUP_OWNER" ? null : await loadWorkScope(businessId, user.id);
+    /*
+     * Author: Ravi Shanker Vidapalapati
+     * Change (1 Jan 2027, owner 1 Jan 19:45 "seperate urls for each division to the employees", migration 160).
+     * Before: every address gave a login its whole work scope. Now: at a division's own address (chits.…), a login
+     * other than the owner works only in that division (lockToDivision) and sees only that kind of division's screens
+     * (DIVISION_FEATURES); a login that does not work in that division is refused there (requireUser). The owner is
+     * unchanged everywhere. Why: each division's staff get their own address and nothing else.
+     */
+    if (user.role !== "GROUP_OWNER") {
+      const hd = await hostDivision(businessId);
+      if (hd) {
+        const locked = lockToDivision(scopeOf(user), hd.id);
+        if (!locked) user.hostDenied = hd.name;
+        else { user.scope = locked; user.hostDivisionId = hd.id; user.onlyFeatures = DIVISION_FEATURES[hd.trade] ?? null; }
+      }
+    }
     await applyBranchTab(user);
   }
   return user;
@@ -271,6 +292,8 @@ export async function requireUser() {
   if (!user) {
     redirect("/login");
   }
+  // 1 Jan 2027 (migration 160): a login that does not work in this address's division is refused here.
+  if (user.hostDenied) redirect("/not-here");
 
   return user;
 }

@@ -3,7 +3,9 @@
  * Clothing is how the app has always worked; the other trades switch their own parts on as they are built
  * (tracker 3.15 to 3.19). A part that is not built yet is simply off.
  */
-export type TradeType = "CLOTHING" | "FOOTWEAR" | "ELECTRONICS" | "COSMETICS_GROCERY" | "MEDICINE" | "GENERAL";
+// Change (1 Jan 2027, owner 1 Jan 18:59 and 19:45), Ravi Shanker Vidapalapati: CHITS and CONSTRUCTION divisions. They sell
+// no stock; their staff see only their own screens (DIVISION_FEATURES in access.ts).
+export type TradeType = "CLOTHING" | "FOOTWEAR" | "ELECTRONICS" | "COSMETICS_GROCERY" | "MEDICINE" | "GENERAL" | "CHITS" | "CONSTRUCTION";
 
 export type TradeParts = {
   /** Words on product and purchase forms. */
@@ -22,6 +24,8 @@ export const TRADE_LABELS: Record<TradeType, string> = {
   COSMETICS_GROCERY: "Cosmetics and grocery",
   MEDICINE: "Medicine (pharmacy)",
   GENERAL: "General store / other",
+  CHITS: "Chit funds",
+  CONSTRUCTION: "Construction and labour contracts",
 };
 
 export const TRADE_HINTS: Record<TradeType, string> = {
@@ -31,6 +35,8 @@ export const TRADE_HINTS: Record<TradeType, string> = {
   COSMETICS_GROCERY: "Batch, expiry date and MRP on the items that need it (coming).",
   MEDICINE: "Batch, expiry, MRP, strips and tablets, prescription drugs (coming). Retail and wholesale.",
   GENERAL: "Simple items: name, variant and price.",
+  CHITS: "Chit groups, members' payments and the monthly lift. Staff see only Chits.",
+  CONSTRUCTION: "Contracts and sites, workers and attendance, wages, bills to clients. Staff see only Construction.",
 };
 
 const PARTS: Record<TradeType, TradeParts> = {
@@ -40,6 +46,8 @@ const PARTS: Record<TradeType, TradeParts> = {
   COSMETICS_GROCERY: { sizeWord: "Pack size", sizeHint: "100 ml / 500 g / 1 kg", colourWord: "Shade / flavour", colourHint: "Rose", sizeColourGrid: false, imeiWarranty: false, batchExpiry: true, medicine: false },
   MEDICINE: { sizeWord: "Pack", sizeHint: "Strip of 10 / 60 ml bottle", colourWord: null, colourHint: "", sizeColourGrid: false, imeiWarranty: false, batchExpiry: true, medicine: true },
   GENERAL: { sizeWord: "Variant", sizeHint: "Small / Large / 1 kg", colourWord: "Colour (optional)", colourHint: "", sizeColourGrid: false, imeiWarranty: false, batchExpiry: false, medicine: false },
+  CHITS: { sizeWord: "Variant", sizeHint: "", colourWord: null, colourHint: "", sizeColourGrid: false, imeiWarranty: false, batchExpiry: false, medicine: false },
+  CONSTRUCTION: { sizeWord: "Variant", sizeHint: "Bag / ton / piece", colourWord: null, colourHint: "", sizeColourGrid: false, imeiWarranty: false, batchExpiry: false, medicine: false },
 };
 
 export const TRADE_TYPES = Object.keys(TRADE_LABELS) as TradeType[];
@@ -91,5 +99,9 @@ export const STARTER_GROUPS: Record<TradeType, StarterGroup[]> = {
   ],
   GENERAL: [
     { code: "GENERAL", name: "General items", parent: null, order: 10 }, { code: "OTHER", name: "Other", parent: null, order: 20 },
+  ],
+  CHITS: [],
+  CONSTRUCTION: [
+    { code: "MATERIALS", name: "Building materials", parent: null, order: 10 }, { code: "TOOLS", name: "Tools and equipment", parent: null, order: 20 },
   ],
 };

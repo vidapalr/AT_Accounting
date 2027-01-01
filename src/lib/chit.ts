@@ -114,3 +114,57 @@ export function ticketTotal(schedule: ChitMonth[], liftMonth: number): { pays: b
   const lift = schedule.find((m) => m.month === liftMonth);
   return { pays, gets: lift ? lift.payout : 0n };
 }
+
+// -------------------------------------------------------------------------------- WhatsApp messages (tap-to-send)
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (1 Jan 2027, owner 1 Jan 19:45 "send the payment details and chit details to the customers through
+ * whatsapp"): the words of a payment receipt, a member's statement and the group's schedule. Only this member's own
+ * figures; never another member's name or money.
+ */
+const rs = (p: bigint) => `₹${(Number(p) / 100).toLocaleString("en-IN", { minimumFractionDigits: p % 100n === 0n ? 0 : 2, maximumFractionDigits: 2 })}`;
+export const chitMonthLabel = (startMonth: string, n: number) =>
+  new Date(`${monthStart(startMonth, n)}T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
+
+export function receiptMessage(p: { business: string; group: string; startMonth: string; member: string; ticketNo: number; month: number; receiptNo: string; date: string; amount: bigint; stillDue: bigint }): string {
+  return [
+    `${p.business}: chit payment received`,
+    `${p.group}, ticket ${p.ticketNo} (${p.member})`,
+    `Month ${p.month} (${chitMonthLabel(p.startMonth, p.month)}): ${rs(p.amount)} received on ${p.date}, receipt ${p.receiptNo}.`,
+    p.stillDue > 0n ? `Still due for this month: ${rs(p.stillDue)}.` : "This month is fully paid. Thank you.",
+  ].join("\n");
+}
+
+/** A member's statement up to `uptoMonth`: each month's due, paid and balance, what is due now, and lift status. */
+export function statementMessage(p: {
+  business: string; group: string; value: bigint; startMonth: string; dueDay: number; member: ChitTicket; schedule: ChitMonth[];
+  paidBy: Map<number, bigint>; uptoMonth: number; liftPaid: bigint | null;
+}): string {
+  const lines = [`${p.business}: chit statement`, `${p.group} (chit value ${rs(p.value)}), ticket ${p.member.ticketNo} (${p.member.name})`, ""];
+  let due = 0n, paid = 0n;
+  for (const m of p.schedule.filter((x) => x.month <= p.uptoMonth)) {
+    const d = ticketDue(m, p.member.liftedMonth);
+    const setOff = p.member.liftedMonth === m.month ? m.notLifted : 0n;
+    const got = (p.paidBy.get(m.month) ?? 0n) + setOff;
+    due += d; paid += got;
+    lines.push(`Month ${m.month} (${chitMonthLabel(p.startMonth, m.month)}): due ${rs(d)}, paid ${rs(got)}${setOff > 0n ? " (kept back at lift)" : ""}${d - got > 0n ? `, balance ${rs(d - got)}` : " ✓"}`);
+  }
+  lines.push("", `Total due so far ${rs(due)}, paid ${rs(paid)}${due - paid > 0n ? `, balance ${rs(due - paid)} (please pay by the ${p.dueDay}th)` : ", nothing due"}.`);
+  lines.push(p.member.liftedMonth !== null
+    ? `Lifted in month ${p.member.liftedMonth}${p.liftPaid !== null ? `: ${rs(p.liftPaid)} paid to you` : ""}. From the next month the instalment is the Lift amount.`
+    : "Not lifted yet.");
+  return lines.join("\n");
+}
+
+/** The group's schedule, and what this member pays in all and gets if they lift in each month (their plan). */
+export function scheduleMessage(p: { business: string; group: string; value: bigint; startMonth: string; schedule: ChitMonth[]; ticketNo?: number }): string {
+  const lines = [`${p.business}: chit schedule`, `${p.group}: chit value ${rs(p.value)}, ${p.schedule.length} months${p.ticketNo ? `, your ticket ${p.ticketNo}` : ""}`, "",
+    "Month: Non Lift / Lift"];
+  for (const m of p.schedule) lines.push(`${m.month} (${chitMonthLabel(p.startMonth, m.month)}): ${rs(m.notLifted)} / ${rs(m.lifted)}`);
+  lines.push("", "If you lift in month N you pay in all / you get:");
+  for (const m of p.schedule) {
+    const t = ticketTotal(p.schedule, m.month);
+    lines.push(`Month ${m.month}: pay ${rs(t.pays)}, get ${rs(t.gets)} (${rs(t.gets - m.notLifted)} in hand that month)`);
+  }
+  return lines.join("\n");
+}
