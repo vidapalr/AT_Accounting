@@ -3,6 +3,8 @@ import Link from "next/link";
 import { connection } from "next/server";
 
 import { requireUser } from "@/lib/auth";
+import { homePath } from "@/lib/access";
+import { redirect } from "next/navigation";
 import { canOpenPath } from "@/lib/access";
 import { Badge, EmptyState, Notice, Section, StatTile } from "@/components/ui";
 import StaffPhoto from "@/components/StaffPhoto";
@@ -33,6 +35,9 @@ const ACTIONS: Array<{ href: string; label: string }> = [
 async function Content({ searchParams }: Props) {
   await connection();
   const user = await requireUser();
+  // 1 Jan 2027 (migration 160), Ravi Shanker Vidapalapati: at a division's own address the staff home is that
+  // division's first screen (Chits: the chit groups). Before: the shop home with tiles they cannot open.
+  if (user.onlyFeatures?.length) redirect(homePath(user));
   const q = await searchParams;
   const today = todayInIndia();
   const isOwner = user.role === "GROUP_OWNER";

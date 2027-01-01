@@ -16,13 +16,17 @@ import { Badge, EmptyState, Field, Notice, PageHeader, Section } from "@/compone
 import SubmitButton from "@/components/SubmitButton";
 import { loadChitGroups, NEEDS_159 } from "@/lib/chit-data";
 import { createChitGroupAction } from "@/lib/chit-actions";
+import { canManageChits } from "@/lib/access";
+import { visibleDivisions } from "@/lib/scope";
 
 type Props = { searchParams: Promise<{ saved?: string; error?: string }> };
 
 async function Content({ searchParams }: Props) {
   const user = await requireAccess("chits");
   const q = await searchParams;
-  const groups = await loadChitGroups(db, user.legal_business_id, null);
+  // 1 Jan 2027 (owner 19:45): staff see the groups of their own divisions; only owner and accountant start a group.
+  const groups = await loadChitGroups(db, user.legal_business_id, visibleDivisions(user));
+  const manages = canManageChits(user.role);
   const [divisions] = await db.execute<RowDataPacket[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE' ORDER BY name`, [user.legal_business_id]);
   const chitDivision = divisions.find((d) => /chit/i.test(String(d.name)));
   const thisMonth = todayInIndia().slice(0, 7);
@@ -52,7 +56,7 @@ async function Content({ searchParams }: Props) {
               </table>
             )}
           </Section>
-          <Section title="Start a new chit group">
+          {manages && <Section title="Start a new chit group">
             {divisions.length === 0 ? <Notice tone="warn">Add the division first (Set-up &gt; Divisions), for example &ldquo;Abhiram Chits&rdquo;.</Notice> : (
               <form action={createChitGroupAction} style={formGrid}>
                 <Field label="Name"><input name="group_name" required maxLength={120} placeholder="5 lakh chit, Jan 2027" style={field} /></Field>
@@ -69,7 +73,7 @@ async function Content({ searchParams }: Props) {
                 <div style={{ alignSelf: "end" }}><SubmitButton label="Create group" /></div>
               </form>
             )}
-          </Section>
+          </Section>}
         </>
       )}
     </main>

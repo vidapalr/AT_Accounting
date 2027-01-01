@@ -2,6 +2,8 @@
 import { Suspense } from "react";
 import { requireGroupOwner } from "@/lib/auth";
 import { getDivisions } from "@/lib/business-master";
+import { db } from "@/lib/db";
+import type { RowDataPacket } from "mysql2";
 import {
   createDivisionAction,
   updateDivisionAction,
@@ -38,6 +40,15 @@ async function DivisionsContent({
   const user = await requireGroupOwner();
   const brand = await getBrand();
   const divisions = await getDivisions(user.legal_business_id);
+  // 1 Jan 2027 (migration 160): each division's staff web address, if set (none before 160 is run).
+  const hosts = new Map<number, string>();
+  try {
+    const [hr] = await db.execute<RowDataPacket[]>(`SELECT host, division_id FROM acct_business_hosts WHERE legal_business_id = ? AND division_id IS NOT NULL AND status = 'ACTIVE'`, [user.legal_business_id]);
+    for (const h of hr) hosts.set(Number(h.division_id), String(h.host));
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code !== "ER_BAD_FIELD_ERROR" && code !== "ER_NO_SUCH_TABLE") throw e;
+  }
   const params = await searchParams;
 
   const activeCount = divisions.filter(
@@ -59,6 +70,11 @@ async function DivisionsContent({
     "Invalid division status.": "Invalid division status.",
     "Division name must contain 3 to 180 characters.":
       "Division name must contain 3 to 180 characters.",
+    // 1 Jan 2027 (migration 160): the staff web address.
+    "The staff web address must look like chits.abhiraminc.com.": "The staff web address must look like chits.abhiraminc.com.",
+    "That web address is already used by the company or another division.": "That web address is already used by the company or another division.",
+    "Staff web addresses need the database step 160_division_web_address. Paste it in the phpMyAdmin SQL tab, then save again.":
+      "Staff web addresses need the database step 160_division_web_address. Paste it in the phpMyAdmin SQL tab, then save again.",
   };
 
   const message = params.message
@@ -215,6 +231,18 @@ async function DivisionsContent({
                         >
                           {TRADE_TYPES.map((t) => <option key={t} value={t}>{TRADE_LABELS[t]}</option>)}
                         </select>
+
+                        <label htmlFor={`host-${division.id}`}>
+                          Staff web address (optional)
+                        </label>
+                        <input
+                          id={`host-${division.id}`}
+                          name="web_host"
+                          defaultValue={hosts.get(division.id) ?? ""}
+                          placeholder="chits.abhiraminc.com"
+                          maxLength={190}
+                        />
+                        <small>Staff who sign in here see only this division. Add the same address at your hosting and DNS.</small>
 
                         <label htmlFor={`status-${division.id}`}>
                           Status
