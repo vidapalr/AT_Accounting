@@ -19,6 +19,9 @@ import { startCheck, startOf } from "@/lib/my-money-start-data";
 import { loadNotes, openCount } from "@/lib/plans-notebook-data";
 import ConfirmButton from "@/components/ConfirmButton";
 import MyMoneyTax from "@/components/MyMoneyTax";
+import MyMoneyYear from "@/components/MyMoneyYear";
+import { businessEquity, loadYearPackage } from "@/lib/my-money-year-data";
+import { loadTaxSettings } from "@/lib/tax/data";
 import { loadBusinessForOwner, loadForm16s, ownerTax } from "@/lib/my-money-business-data";
 import { parseTaxYear, taxYearOf } from "@/lib/tax/tax-year";
 import SubmitButton from "@/components/SubmitButton";
@@ -87,7 +90,7 @@ async function Content({ searchParams }: Props) {
   const q = await searchParams;
   const today = todayInIndia();
   const data = await loadPersonalMoney(db, user.legal_business_id, user.id, today);
-  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans", "tax"].includes(q.tab ?? "") ? q.tab! : "overview";
+  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans", "tax", "year"].includes(q.tab ?? "") ? q.tab! : "overview";
   const opts = data.accounts.map((a) => ({ id: a.id, name: a.name }));
   const accountNames = new Map(data.accounts.map((a) => [a.id, a.name]));
 
@@ -123,6 +126,11 @@ async function Content({ searchParams }: Props) {
     const tax = await ownerTax(user.legal_business_id, taxYear, today, b, form16s === "needs-150" ? [] : form16s);
     return { b, form16s, tax };
   })() : null;
+  // Change (1 Jan 2027, tracker: My money Year statements), Ravi Shanker Vidapalapati: the "Year statements" tab, read
+  // only when open (it runs the profit report and the balance sheet). Before: no tab. Now: the owner's tax package.
+  const inBusiness = tab === "overview" && (await loadTaxSettings(user.legal_business_id, thisYear)).legalForm === "PROPRIETORSHIP"
+    ? await businessEquity(db, user.legal_business_id, today) : null;
+  const yearTab = tab === "year" ? await loadYearPackage(db, user.legal_business_id, user.id, taxYear, today) : null;
 
   return (
     <main style={{ padding: 16, maxWidth: 1000 }}>
@@ -138,12 +146,18 @@ async function Content({ searchParams }: Props) {
         { key: "investments", label: "Investments", count: data.investments.filter((i) => i.status === "ACTIVE").length },
         { key: "plans", label: "Plans and ideas", count: notes === "needs-146" ? undefined : openCount(notes) },
         { key: "tax", label: "Business and tax" },
+        { key: "year", label: "Year statements" },
       ]} />
 
       {tab === "overview" && (
         <>
           <div style={tiles}>
-            <StatTile label="What I own, less what I owe" value={inr(data.totals.netWorth)} note="Accounts + loans given + investments − loans taken" />
+            {/* Change (1 Jan 2027, owner 1 Jan 13:40 "whether we need to show our business accounts"), Ravi Shanker
+              * Vidapalapati. Before: the business was not in the owner's worth. Now: for a proprietorship its net value to
+              * the owner (Year statements' figure) is a tile and part of the worth; its banks are never added one by one. */}
+            <StatTile label="What I own, less what I owe" value={inr(data.totals.netWorth + (inBusiness ?? 0n))}
+              note={inBusiness === null ? "Accounts + loans given + investments − loans taken" : "Accounts + loans given + investments + Abhiram Group − loans taken"} />
+            {inBusiness !== null && <StatTile label="Money in Abhiram Group" value={inr(inBusiness)} note={<Link href={`${PAGE}?tab=year`}>Net value from the books</Link>} />}
             <StatTile label="In my accounts" value={inr(data.totals.accounts + data.totals.cardsOwed)} note={data.totals.cardsOwed > 0n ? `Cards owed ${inr(data.totals.cardsOwed)}` : "Bank, cash and wallets"} />
             <StatTile label="Loans I owe" value={inr(data.totals.loansTaken)} />
             <StatTile label="Lent to others" value={inr(data.totals.loansGiven)} />
@@ -399,6 +413,7 @@ async function Content({ searchParams }: Props) {
         * removed from the screen, with its server action. Why: the owner's figures are set from 1 Jan 2027, and a button
         * that clears everything is a risk once real records are kept. The routine (my-money-reset.ts) and its tests stay.
         */}
+      {yearTab && <MyMoneyYear y={yearTab} thisYear={thisYear} />}
       {taxTab && <MyMoneyTax year={taxYear} thisYear={thisYear} b={taxTab.b} form16s={taxTab.form16s} tax={taxTab.tax} editId={Number(q.f16edit) || null} message={(q.f16 ?? "").slice(0, 400)} />}
     </main>
   );

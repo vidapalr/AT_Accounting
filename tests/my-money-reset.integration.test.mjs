@@ -101,7 +101,9 @@ test("the owner's own records in this company are removed together, with a priva
   assert.equal(entries.rows.length, 1);
   assert.equal(String(entries.rows[0].amount), "250.50", "the copy keeps the exact figures");
   const summary = JSON.parse(h.find((r) => r.subject_type === "PERSONAL_ALL").details_json);
-  assert.equal(summary.removed.length, 9);
+  // Changed 1 Jan 2027 (My money Year statements): "earlier income lines" (file 157) are one more kind: 10, was 9.
+  assert.equal(summary.removed.length, 10);
+  assert.ok(summary.removed.some((r) => r.label === "earlier income lines"));
   // A second press: nothing left to remove.
   const again = await reset.startMyMoneyAgain(appDb, { businessId: B, ownerId: U, typed: "START AGAIN" });
   assert.equal(again.ok && again.removed.every((r) => r.rows === 0), true);
