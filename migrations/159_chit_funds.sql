@@ -1,6 +1,6 @@
 -- Author: Ravi Shanker Vidapalapati
--- Change (1 Jan 2027, owner 1 Jan 18:59 and 19:06 "Abhiram Chits", phase 7 brought forward): 159: chit funds run by the
--- business (the owner is the foreman and may also hold a ticket).
+-- Change (1 Jan 2027, owner 1 Jan 18:59 and 19:06 "Abhiram Chits", phase 7 brought forward).
+-- 159: chit funds run by the business (the owner is the foreman and may also hold a ticket).
 -- A chit group (value, members, months, start month, due day) has a schedule (each month: the amount a member who has
 -- not lifted pays, the amount a member who has lifted pays, and the chit value the lifter gets), tickets (members),
 -- one lift a month (who lifts; they get the chit value less that month's not-lifted amount, which is their
