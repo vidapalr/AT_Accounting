@@ -86,6 +86,12 @@ before(async () => {
   await move(SAREE, L1, DIV1, add(TODAY, -5), "SALES_RETURN", 6); // net sold in 30 days: 30 -> 1 a day; on hand 30
   await move(SHIRT, L2, DIV2, add(TODAY, -60), "PURCHASE_RECEIPT", 10);
   await move(SHIRT, L2, DIV2, add(TODAY, -3), "SALE", -9); // 0.3 a day, 1 left -> 3 days
+  // Review D35-04 (1 Jan 2027): records dated after today never count. A receipt of 1,000 sarees and a sale of 5
+  // shirts dated later, a big sale today (not a complete day) and money dated later.
+  await move(SAREE, L1, DIV1, add(TODAY, 5), "PURCHASE_RECEIPT", 1000);
+  await move(SHIRT, L2, DIV2, add(TODAY, 2), "SALE", -5);
+  await journal(TODAY, [[CASHGL, 500000, 0], [SALES, 0, 500000]]);
+  await journal(add(TODAY, 3), [[CASHGL, 800000, 0], [SALES, 0, 800000]]);
 });
 
 after(async () => {
@@ -101,18 +107,24 @@ after(async () => {
   }
 });
 
+// Changed 1 Jan 2027 (review D35-04): the figures stop at yesterday, the last complete day (stock on hand at today);
+// records dated later never count. Before: today's part-day and later-dated records counted.
 test("forecasts read posted sales, own money without opening or investor banks, and items in the person's places", { skip: !enabled }, async () => {
   const f = await data.loadForecasts({ legal_business_id: B, role: "GROUP_OWNER" }, TODAY);
-  // Next 30 days from 21 Dec: 4 Sundays at 700, 26 days at 100 (the draft of 99,999 is not counted).
-  assert.equal(f.sales.next30, (4n * 700n + 26n * 100n) * 100n);
+  const LAST = add(TODAY, -1);
+  assert.equal(f.lastDay, LAST);
+  // Next 30 days from today (20 Dec, a Sunday, to 18 Jan): 5 Sundays at 700, 25 days at 100. The draft of 99,999,
+  // today's 5,00,000 and the 8,00,000 dated later are not history.
+  assert.equal(f.sales.next30, (5n * 700n + 25n * 100n) * 100n);
   assert.equal(f.sales.accuracy.method, 0);
-  // Money: 1,00,000 opening + 139 days of sales - 139 × 150; pace over 90 days without the opening.
-  const sales90 = Array.from({ length: 90 }, (_, i) => (isSunday(add(TODAY, -i)) ? 700 : 100)).reduce((a, b) => a + b, 0);
+  // Money: pace over the 90 complete days to yesterday, without the opening, today's sale or the later one.
+  const sales90 = Array.from({ length: 90 }, (_, i) => (isSunday(add(LAST, -i)) ? 700 : 100)).reduce((a, b) => a + b, 0);
   const pace = BigInt(Math.trunc(((sales90 - 90 * 150) * 100) / 90));
   assert.equal(f.money.averageDailyChange, pace);
   assert.equal(f.money.daysOfHistory, 90);
-  assert.equal(f.money.growing, pace >= 0n);
-  // Items: the owner sees both; shirt first (3 days), saree at 30 days.
+  assert.equal(f.money.state, pace > 0n ? "GROWING" : pace === 0n ? "STEADY" : "FALLING");
+  // Items: the owner sees both; shirt first (3 days), saree at 30 days: the 1,000 sarees and the 5 shirts dated later
+  // are neither on hand nor sold.
   assert.deepEqual(f.runningOut.map((i) => [i.name.split(" ")[0], i.onHand, i.daysLeft]), [["Shirt", 1, 3], ["Saree", 30, 30]]);
   // A manager of division 2 sees only the shirt.
   const m = await data.loadForecasts({ legal_business_id: B, role: "DIVISION_MANAGER", scope: { all: false, divisions: [DIV2], branches: [] } }, TODAY);
@@ -125,5 +137,6 @@ test("a company with no posted entries gets 'not enough history', never zero for
   assert.equal(f.sales.next30, null);
   assert.equal(f.sales.baseline30, null);
   assert.equal(f.money.averageDailyChange, null);
+  assert.equal(f.money.state, null, "not enough history: no state, never growing");
   assert.deepEqual(f.runningOut, []);
 });
