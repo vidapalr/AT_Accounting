@@ -186,6 +186,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 157 | 157_my_money_year_lines.sql | Unknown | 2027-01-01 |  | Owner said Done 1 Jan 2027 16:36; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-b (My money Year statements: "earlier this year" income). Creates one new table; no figures change. Safe to run twice |
 | 158 | 158_card_due_after_bill.sql | Unknown |  |  | Owner said Done 1 Jan 2027 18:27; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-c (card due "days after the bill"). Adds one column; no figures change. Safe to run twice |
 | 159 | 159_chit_funds.sql | Unknown |  |  | Not run yet | Needed by release 2027-01-01-f (Chits). Five new tables and the accounts 1140 / 4400 for every company; no figures change. Safe to run twice |
+| 160 | 160_division_web_address.sql | Unknown |  |  | Not run yet | Needed by release 2027-01-01-g (division web addresses). Adds one column and an index to acct_business_hosts; no figures change. Safe to run twice |
 
 ## Evidence (live checks)
 
