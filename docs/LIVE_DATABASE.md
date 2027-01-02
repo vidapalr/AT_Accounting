@@ -188,6 +188,8 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 159 | 159_chit_funds.sql | Unknown |  |  | Owner said run on live 1 Jan 2027 20:43; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-f (Chits). Five new tables and the accounts 1140 / 4400 for every company; no figures change. Safe to run twice |
 | 160 | 160_division_web_address.sql | Unknown |  |  | Owner said run on live 1 Jan 2027 20:43; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-g (division web addresses). Adds one column and an index to acct_business_hosts; no figures change. Safe to run twice |
 | 161 | 161_chit_holder_and_own_tickets.sql | Pending |  |  |  | Needed by release 2027-01-02-a (chit run for the chit holder, Textiles' ticket, bank by division). New columns on the chit tables, one new table (acct_chit_holder_payments) and the accounts 1145 / 2150 / 4410 for every company; no existing figures or posted entries change. Safe to run twice |
+| 162 | 162_chit_cancel_refunds_member_details.sql | Pending |  |  |  | Needed by release 2027-01-02-d (cancel a chitti, money returned, member details, chitti statement, expenses for a chitti). Adds CANCELLED to chit groups with the reason, member detail columns (Aadhaar last 4 only, PAN encrypted), table acct_chit_refunds, and acct_expenses.chit_group_id; no existing figures change. Safe to run twice |
+| 162 | 162_chit_cancel_refunds_member_details.sql | Unknown |  |  |  |  |
 
 ## Evidence (live checks)
 
