@@ -26,6 +26,8 @@ import { businessSetting } from "@/lib/business-settings";
 import { canAccess, canOpenPath } from "@/lib/access";
 import { customerBalances, WALK_IN } from "@/lib/customer-balance";
 import { balanceTotals } from "@/lib/customer-balance-math";
+import DashboardPicker from "@/components/DashboardPicker";
+import { dashboardChoices } from "@/lib/dashboard-picker";
 
 type Props = { searchParams: Promise<{ period?: string }> };
 
@@ -138,9 +140,12 @@ async function DashboardContent({ searchParams }: Props) {
   const docsLate = Number(dRows[0]?.n ?? 0);
   const qualityLate = Number(qRows[0]?.late_n ?? 0);
   const taxDue = upcomingInstalment(today, (await businessSetting(businessId, "tax_presumptive")) === "1");
+  // 2 Jan 2027 (owner 14:29): "Show": the whole group (this page) or one division's own dashboard.
+  const picker = await dashboardChoices(user, period);
 
   return (
     <div className={styles.page}>
+      <DashboardPicker options={picker.options} current={`/dashboard${showYear ? "?period=year" : ""}`} />
       <div className={styles.titleRow}>
         <h1>Dashboard</h1>
         {newOrders > 0 && (

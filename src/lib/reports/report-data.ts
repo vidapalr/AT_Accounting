@@ -152,11 +152,17 @@ export async function getDailySeries(
 export type ExpenseLine = { code: string; name: string; amount: bigint; setup: boolean };
 
 /** Expenses in the range by account, so a profit figure can be traced to what was paid for. */
+/*
+ * Change (2 Jan 2027, owner 2 Jan 14:29), Ravi Shanker Vidapalapati: optional `divisionId`, for a division's own
+ * dashboard. Before: always the whole group. Now: with a division, only the lines booked to that division (its
+ * branches' lines carry it too). Without it, unchanged.
+ */
 export async function getExpenseBreakdown(
   db: Pool,
   businessId: number,
   from: string,
-  to: string
+  to: string,
+  divisionId: number | null = null
 ): Promise<ExpenseLine[]> {
   const [rows] = await db.execute<Row[]>(
     `SELECT a.account_code, a.account_name, SUM(l.debit) - SUM(l.credit) AS amount
@@ -166,11 +172,11 @@ export async function getExpenseBreakdown(
      JOIN acct_chart_of_accounts a
        ON a.id = l.account_id AND a.legal_business_id = l.legal_business_id
      WHERE l.legal_business_id = ? AND j.status = 'POSTED'
-       AND j.entry_date BETWEEN ? AND ?
+       AND j.entry_date BETWEEN ? AND ?${divisionId === null ? "" : " AND l.division_id = ?"}
      GROUP BY a.account_code, a.account_name
      HAVING amount <> 0
      ORDER BY a.account_code`,
-    [businessId, from, to]
+    [businessId, from, to, ...(divisionId === null ? [] : [divisionId])]
   );
   const std = await loadStandardCoder(db, businessId);
   return rows

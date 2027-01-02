@@ -20,6 +20,7 @@ import { loadNotes, openCount } from "@/lib/plans-notebook-data";
 import ConfirmButton from "@/components/ConfirmButton";
 import MyMoneyTax from "@/components/MyMoneyTax";
 import MyMoneyYear from "@/components/MyMoneyYear";
+import { OneStatement, SpendingAnalysis, statementPeriod } from "@/components/MyMoneyStatement";
 import { businessEquity, loadYearPackage } from "@/lib/my-money-year-data";
 import { loadTaxSettings } from "@/lib/tax/data";
 import { loadBusinessForOwner, loadForm16s, ownerTax } from "@/lib/my-money-business-data";
@@ -29,7 +30,7 @@ import {
   CardPayForm, EntryForm, InvestmentForm, InvestmentMoveForm, LoanAddMoreForm, LoanForm, LoanPaymentForm, INVESTMENT_KIND_WORDS,
 } from "@/components/PersonalMoneyForms";
 
-type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string; year?: string; f16?: string; f16edit?: string }> };
+type Props = { searchParams: Promise<{ tab?: string; account?: string; edit?: string; saved?: string; error?: string; q?: string; kind?: string; stage?: string; year?: string; f16?: string; f16edit?: string; from?: string; to?: string }> };
 
 const PAGE = "/accounting/my-money";
 const right: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };
@@ -90,7 +91,9 @@ async function Content({ searchParams }: Props) {
   const q = await searchParams;
   const today = todayInIndia();
   const data = await loadPersonalMoney(db, user.legal_business_id, user.id, today);
-  const tab = ["overview", "accounts", "spending", "loans", "investments", "plans", "tax", "year"].includes(q.tab ?? "") ? q.tab! : "overview";
+  // 2 Jan 2027 (owner 14:29): "statement" (one statement of every account) and "analysis" (spending by kind, charts).
+  const tab = ["overview", "accounts", "spending", "statement", "analysis", "loans", "investments", "plans", "tax", "year"].includes(q.tab ?? "") ? q.tab! : "overview";
+  const period = statementPeriod(q, today);
   const opts = data.accounts.map((a) => ({ id: a.id, name: a.name }));
   const accountNames = new Map(data.accounts.map((a) => [a.id, a.name]));
 
@@ -142,6 +145,8 @@ async function Content({ searchParams }: Props) {
         { key: "overview", label: "Overview" },
         { key: "accounts", label: "Accounts and cards", count: data.accounts.length },
         { key: "spending", label: "Money in and spent" },
+        { key: "statement", label: "One statement" },
+        { key: "analysis", label: "Spending analysis" },
         { key: "loans", label: "Loans and EMIs", count: data.loans.filter((l) => l.status === "OPEN").length },
         { key: "investments", label: "Investments", count: data.investments.filter((i) => i.status === "ACTIVE").length },
         { key: "plans", label: "Plans and ideas", count: notes === "needs-146" ? undefined : openCount(notes) },
@@ -346,6 +351,9 @@ async function Content({ searchParams }: Props) {
           </Section>
         </>
       )}
+
+      {tab === "statement" && <OneStatement data={data} from={period.from} to={period.to} today={today} />}
+      {tab === "analysis" && <SpendingAnalysis data={data} from={period.from} to={period.to} today={today} />}
 
       {tab === "loans" && (
         <>
