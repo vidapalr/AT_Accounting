@@ -201,3 +201,22 @@ test("a group whose leftover is our income takes no fee", { skip: !enabled }, as
   await refused(save.recordChitLift(pool, actor, { groupId: g.id, month: 1, memberId: d.members[0].id, date: "2026-12-10", place: bankPlace, method: "UPI", reference: "", opKey: key(), feePct: 100 }), /takes no fee/);
   await refused(save.recordChitHolderPayment(pool, actor, { groupId: g.id, date: "2026-12-12", amount: R(1), place: bankPlace, method: "UPI", reference: "", opKey: key() }), /not run for a chit holder/);
 });
+
+// 2 Jan 2027 (owner 14:29, division dashboards): spending by kind for one division counts only that division's lines.
+test("spending by kind for one division only", { skip: !enabled }, async () => {
+  const { getExpenseBreakdown } = await import("../src/lib/reports/report-data.ts");
+  const EXP = C * 10 + 8;
+  await pool.query(`INSERT INTO acct_chart_of_accounts (id, legal_business_id, account_code, account_name, account_type, account_subtype, normal_balance, is_posting_account, status, created_by)
+                    VALUES (?, ?, '6000', 'Rent', 'EXPENSE', 'TEST', 'DEBIT', 1, 'ACTIVE', 1)`, [EXP, C]);
+  const [j] = await pool.query(`INSERT INTO acct_journal_entries (legal_business_id, journal_no, financial_year_id, accounting_period_id, entry_date, description, source_type, source_id, status, created_by)
+                                VALUES (?, ?, ?, ?, '2026-12-15', 'Rent test', 'MANUAL', NULL, 'DRAFT', 1)`, [C, `JT-${C}`, C, C]);
+  await pool.query(`INSERT INTO acct_journal_lines (journal_entry_id, legal_business_id, line_no, account_id, division_id, branch_id, description, debit, credit)
+                    VALUES (?, ?, 1, ?, ?, NULL, 'rent chits', 3000, 0), (?, ?, 2, ?, ?, NULL, 'rent textiles', 7000, 0), (?, ?, 3, ?, NULL, NULL, 'paid', 0, 10000)`,
+  [j.insertId, C, EXP, DIV, j.insertId, C, EXP, TEX, j.insertId, C, ACC.bank]);
+  await pool.query("UPDATE acct_journal_entries SET status = 'POSTED', posted_at = NOW(), posted_by = 1 WHERE id = ?", [j.insertId]);
+  const chitsOnly = await getExpenseBreakdown(pool, C, "2026-12-01", "2026-12-31", DIV);
+  const all = await getExpenseBreakdown(pool, C, "2026-12-01", "2026-12-31");
+  assert.deepEqual(chitsOnly.filter((e) => e.code === "6000").map((e) => e.amount), [300000n]);
+  assert.deepEqual(all.filter((e) => e.code === "6000").map((e) => e.amount), [1000000n]);
+  // A posted journal cannot be deleted (immutable): it is left; this company's figures are only for this test.
+});

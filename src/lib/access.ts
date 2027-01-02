@@ -63,6 +63,7 @@ export const ROLE_SUMMARY: Record<string, string> = {
 
 export type Feature =
   | "dashboard"
+  | "division_dashboard"
   | "reports"
   | "sales"
   | "returns"
@@ -91,6 +92,9 @@ export type Feature =
 
 const FEATURE_ROLES: Record<Feature, Role[]> = {
   dashboard: ["GROUP_OWNER", "ACCOUNTANT"],
+  // 2 Jan 2027 (owner 14:29 "separate dashboards for each division ... for others we need to have separate"): one
+  // division's dashboard. Not group-wide: a division manager sees only their own divisions there.
+  division_dashboard: ["GROUP_OWNER", "ACCOUNTANT", "DIVISION_MANAGER"],
   reports: ["GROUP_OWNER", "ACCOUNTANT", "AUDITOR"],
   sales: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
   returns: ["GROUP_OWNER", "ACCOUNTANT", "CASHIER", "DIVISION_MANAGER"],
@@ -175,8 +179,9 @@ export function canManageChits(role: string): boolean {
  * that kind of division's screens. Kinds not listed keep every screen their role allows.
  */
 export const DIVISION_FEATURES: Partial<Record<string, Feature[]>> = {
-  CHITS: ["chits", "cash_closing"],
-  CONSTRUCTION: ["cash_closing", "shop_spending"],
+  // 2 Jan 2027: the division's own dashboard too (the first screen stays the landing page).
+  CHITS: ["chits", "cash_closing", "division_dashboard"],
+  CONSTRUCTION: ["cash_closing", "shop_spending", "division_dashboard"],
 };
 
 export function canAccess(who: Who, feature: Feature, level: AccessLevel = "VIEW"): boolean {
@@ -225,6 +230,7 @@ export const ACCESS_MODULES: { feature: Feature; name: string; hint: string }[] 
   { feature: "ai_work", name: "Assistant drafts", hint: "Drafts prepared by the assistant, dues reminders" },
   { feature: "quality", name: "Complaints and problems", hint: "Record complaints and mistakes; managers fix and close them" },
   { feature: "chits", name: "Chit funds", hint: "Chit groups, members' payments and the monthly lift" },
+  { feature: "division_dashboard", name: "Division dashboard", hint: "One division's money, income, spending and its own figures" },
 ];
 
 /** Keep only real parts and levels from a submitted form (pure; used before saving). */
@@ -239,6 +245,7 @@ export function cleanAccess(input: Record<string, string>): Partial<Record<Featu
 
 /** Page prefixes that belong to a feature. Anything not listed is owner only. */
 const PATH_FEATURES: Array<[string, Feature]> = [
+  ["/dashboard/division", "division_dashboard"], // before "/dashboard": the first prefix that fits wins
   ["/dashboard", "dashboard"],
   ["/accounting/audit", "audit_view"],
   ["/accounting/reports", "reports"],

@@ -217,3 +217,30 @@ export function holderTransferProblem(amount: bigint | null, left: bigint): stri
   if (amount > left) return `That is more than is held for the chit holder (₹${(Number(left) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`;
   return null;
 }
+
+// -------------------------------------------------------------------------------- a group at a glance (dashboards)
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 14:29 "separate dashboards for each division"): one group's figures for a
+ * dashboard: the month the calendar is in (1 before the start, the last month after the end), its dues, what is paid
+ * (receipts and the lifter's set-off), still to collect, whether it has lifted, and the fees or foreman income of the
+ * lifts dated in a period. Only recorded lifts and receipts count.
+ */
+export function groupGlance(g: {
+  startMonth: string; months: number; schedule: ChitMonth[]; tickets: ChitTicket[];
+  lifts: Array<{ month: number; memberId: number; date: string; income: bigint; fee: bigint | null; status: string }>;
+  receipts: Array<{ memberId: number; month: number; amount: bigint; status: string }>;
+}, today: string, from: string) {
+  const month = Math.min(Math.max(monthOf(g.startMonth, today), 1), g.months);
+  const m = g.schedule.find((x) => x.month === month);
+  const live = g.lifts.filter((l) => l.status === "RECORDED");
+  const lifter = live.find((l) => l.month === month)?.memberId ?? null;
+  const paid = new Map<number, bigint>();
+  for (const r of g.receipts) if (r.status === "RECORDED" && r.month === month) paid.set(r.memberId, (paid.get(r.memberId) ?? 0n) + r.amount);
+  const sheet = m ? monthSheet(m, g.tickets, paid, lifter) : null;
+  const inPeriod = live.filter((l) => l.date >= from && l.date <= today);
+  return {
+    month, lifted: lifter !== null, dues: sheet?.dues ?? 0n, collected: sheet ? sheet.paid + sheet.setOff : 0n, toCollect: sheet?.balance ?? 0n,
+    earned: inPeriod.reduce((t, l) => t + (l.fee ?? l.income), 0n), liftsDone: live.length,
+  };
+}

@@ -67,6 +67,8 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "My home", href: "/home", hint: "Your details, today's work, your sales and your branch" },
       { label: "Dashboard", href: "/dashboard", hint: "Today's sales, profit and money at a glance" },
+      // 2 Jan 2027 (owner 14:29): one division's own dashboard (division managers see only theirs).
+      { label: "Division dashboard", href: "/dashboard/division", hint: "One division's income, spending, money and its own figures" },
       { label: "Insights", href: "/accounting/insights", hint: "Best sellers, who owes, slow stock, what is about to run out" },
       { label: "Assistant", href: "/accounting/assistant", hint: "Ask about sales, stock, profit and dues, or have it prepare a bill, a purchase from a photo, a reorder, an advance or pay slips" },
       { label: "Assistant drafts to approve", href: "/accounting/ai-drafts", hint: "Work the assistant prepared from a chat, a photo or a staff WhatsApp message, waiting for your approval" },
@@ -280,6 +282,9 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "My money", href: "/accounting/my-money", hint: "Your own bank accounts, cards, spending, loans and investments (only you see this)" },
       { label: "My accounts and cards", href: "/accounting/my-money?tab=accounts", hint: "Balances and statements, including money linked to the business" },
+      // 2 Jan 2027 (owner 14:29): one statement of every account, and the spending analysis.
+      { label: "One statement (all accounts)", href: "/accounting/my-money?tab=statement", hint: "Every bank and card in one list, with the total at the start and end" },
+      { label: "Spending analysis", href: "/accounting/my-money?tab=analysis", hint: "Spending and money in by kind, pie and bar charts" },
       { label: "My loans and EMIs", href: "/accounting/my-money?tab=loans" },
       { label: "My investments", href: "/accounting/my-money?tab=investments" },
       { label: "Plans and ideas", href: "/accounting/my-money?tab=plans", hint: "Your dated notebook of ideas and plans, to look back on (only you see this)" },
