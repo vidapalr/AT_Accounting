@@ -49,7 +49,7 @@ async function Content({ searchParams }: Props) {
                       <td style={cell}>{g.membersNamed} of {g.members}</td>
                       <td style={cell}>{g.startMonth.slice(0, 7)}</td>
                       <td style={cell}>{g.lifted} of {g.months} months</td>
-                      <td style={cell}><Badge tone={g.status === "ACTIVE" ? "ok" : "plain"}>{g.status === "ACTIVE" ? "Running" : "Closed"}</Badge></td>
+                      <td style={cell}><Badge tone={g.status === "ACTIVE" ? "ok" : "plain"}>{g.status === "ACTIVE" ? "Running" : g.status === "CANCELLED" ? "Cancelled" : "Closed"}</Badge></td>
                     </tr>
                   ))}
                 </tbody>

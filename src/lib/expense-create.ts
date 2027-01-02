@@ -78,6 +78,11 @@ export async function createExpenseCore(
   const amount = String(form.get("amount") ?? "").trim();
   const remarks = String(form.get("remarks") ?? "").trim();
   const isSetupCost = form.get("is_setup_cost") === "1" ? 1 : 0;
+  // 2 Jan 2027 (owner 18:02 "if there are any expenses related to the chitti where to enter them", migration 162): the
+  // chitti the expense is for, from "Spent for this chitti". Checked below against the expense's division.
+  const chitRaw = String(form.get("chit_group_id") ?? "").trim();
+  const chitGroupId = /^[1-9]\d{0,9}$/.test(chitRaw) ? Number(chitRaw) : null;
+  if (chitRaw && chitGroupId === null) redirect(`${PAGE}?result=invalid`);
   const gst = readExpenseGst(form);
   if (gst === "bad") redirect(`${PAGE}?result=invalid-gst`);
   const mode = String(form.get("mode") ?? "CONFIRMED");
@@ -203,6 +208,7 @@ export async function createExpenseCore(
   const SENT = Symbol("already-sent-for-approval");
   const conn = await db.getConnection();
   let outcome = "failed";
+  let refused: ExpenseOutcome | null = null; // 2 Jan 2027: a plain refusal raised inside the transaction
   let why = "";
   let createdId = 0;
   // Tracker 1.60: the payment row saved with the expense (linked to the reference below), or null when unpaid.
@@ -353,6 +359,22 @@ export async function createExpenseCore(
 
       createdId = saved.insertId;
       await applyExpenseGst(conn, businessId, createdId, expenseDate, paise(amount), gst);
+      /*
+       * Author: Ravi Shanker Vidapalapati
+       * Change (2 Jan 2027, owner 18:02, migration 162): an expense for a chitti names it. Before: not there. Now: the
+       * chitti must be this company's and in the expense's division (a group-level expense cannot name one); before
+       * 162 is run it is refused rather than saved without the name. Why: the chitti's statement lists its expenses.
+       */
+      if (chitGroupId !== null) {
+        const [g] = await conn.execute<RowDataPacket[]>(`SELECT division_id FROM acct_chit_groups WHERE legal_business_id = ? AND id = ?`, [businessId, chitGroupId]);
+        if (g.length !== 1 || divisionId === null || Number(g[0].division_id) !== divisionId) throw new ExpenseOutcome(`${PAGE}?result=chit-division&chit=${chitGroupId}`);
+        try {
+          await conn.execute(`UPDATE acct_expenses SET chit_group_id = ? WHERE legal_business_id = ? AND id = ?`, [chitGroupId, businessId, createdId]);
+        } catch (e) {
+          if ((e as { code?: string }).code === "ER_BAD_FIELD_ERROR") throw new ExpenseOutcome(`${PAGE}?result=needs-162`);
+          throw e;
+        }
+      }
 
       if (hasPayment) {
         let bankId: number | null = null;
@@ -538,6 +560,8 @@ export async function createExpenseCore(
       outcome = "already-sent";
     } else if (error instanceof ReferenceRequired) {
       outcome = "reload-form"; // review D16b: no reference, nothing saved
+    } else if (error instanceof ExpenseOutcome) {
+      refused = error; // 2 Jan 2027: a plain refusal inside the transaction (the chitti check); rolled back, nothing saved
     } else {
       console.error("Create expense failed:", error);
       outcome = error instanceof HandoverError ? "cash-notes" : error instanceof NoCash ? "no-cash" : "unclear";
@@ -546,6 +570,7 @@ export async function createExpenseCore(
   } finally {
     conn.release();
   }
+  if (refused) throw refused;
 
   /*
    * Author: Ravi Shanker Vidapalapati

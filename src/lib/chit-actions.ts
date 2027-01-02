@@ -19,7 +19,10 @@ import { loadChitGroup, NEEDS_159 } from "@/lib/chit-data";
 import { canManageChits } from "@/lib/access";
 import { visibleDivisions } from "@/lib/scope";
 import { parsePercent } from "@/lib/chit";
+import { cookies } from "next/headers";
+import { ACTIVE_DIVISION_COOKIE, divisionsFor } from "@/lib/division-context";
 import {
+  cancelChitGroup, cancelChitRefund, compareRefund, recordChitRefund, saveChitMemberDetails,
   ChitStop, cancelChitHolderPayment, cancelChitLift, cancelChitReceipt, compareHolderPayment, compareLift, compareReceipt, createChitGroup,
   IN_BOOKS, recordChitHolderPayment, recordChitLift, recordChitReceipt, saveChitMembers, saveChitRunFor, saveChitSchedule, type MoneyPlace,
 } from "@/lib/chit-save";
@@ -243,4 +246,86 @@ export async function cancelChitHolderPaymentAction(form: FormData): Promise<voi
   try { no = await cancelChitHolderPayment(db, user, groupId, int(form, "payment_id"), text(form, "reason", 300)); }
   catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
   go(back, "saved", `${no} cancelled.`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 18:02, migration 162): member details, money returned, cancelling a chitti, and
+ * opening the Expense form for a chitti. Owner and accountant only (checked here on the server), except the expense
+ * form, which needs the usual Expenses access and a chitti in the person's divisions.
+ */
+export async function saveChitMemberDetailsAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id"), memberId = int(form, "member_id");
+  const back = `/chits/${groupId}?tab=member&member=${memberId}`;
+  const user = await manager(back);
+  try {
+    await saveChitMemberDetails(db, user, groupId, memberId, {
+      emergencyPhone: text(form, "emergency_phone", 20), address: text(form, "address", 300), aadhaar: text(form, "aadhaar", 20),
+      pan: text(form, "pan", 12), removePan: form.get("remove_pan") === "1",
+    });
+  } catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", "Member details saved.");
+}
+
+export async function recordChitRefundAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id"), memberId = int(form, "member_id");
+  const back = `/chits/${groupId}?tab=cancel`;
+  const user = await manager(back);
+  const where = place(form);
+  if (!where) go(back, "error", "Choose where the money is paid back from.");
+  const input = { groupId, memberId, date: text(form, "refund_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: methodFor(form, where), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  let msg = "";
+  let unclear = false;
+  try {
+    const r = await recordChitRefund(db, user, input);
+    msg = r.state === "already" ? `Already saved as ${r.no}. Nothing was paid back twice.` : `${r.no} saved: money returned.`;
+  } catch (e) {
+    unstable_rethrow(e);
+    if (e instanceof ChitStop || isMissingTable(e)) go(back, "error", said(e));
+    console.error("Chit refund stopped:", e);
+    unclear = true;
+  }
+  if (unclear) {
+    const f = await findAfterError(db, user.legal_business_id, input.opKey);
+    if (f.state === "not-saved") go(back, "error", NOT_SAVED_AFTER_ERROR);
+    if (f.state === "unknown") go(back, "error", WAITING_TO_CONFIRM);
+    const v = f.state === "saved" ? await compareRefund(db, user.legal_business_id, f.used, input).catch(() => null) : null;
+    go(back, v?.ok ? "saved" : "error", v?.ok ? `Saved as ${f.state === "saved" ? f.used.recordNo : ""} (checked after the error).` : WAITING_TO_CONFIRM);
+  }
+  go(back, "saved", msg);
+}
+
+export async function cancelChitRefundAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?tab=cancel`;
+  const user = await manager(back);
+  let no = "";
+  try { no = await cancelChitRefund(db, user, groupId, int(form, "refund_id"), text(form, "reason", 300)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", `${no} cancelled.`);
+}
+
+export async function cancelChitGroupAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?tab=cancel`;
+  const user = await manager(back);
+  try { await cancelChitGroup(db, user, groupId, text(form, "reason", 300)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(`/chits/${groupId}`, "saved", "The chitti is cancelled.");
+}
+
+/**
+ * "Spent for this chitti": makes the chitti's division the one worked in (as the "Working in" box does) and opens the
+ * Expense form for this chitti, so the expense is booked to that division and named with the chitti.
+ */
+export async function spendForChitAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const user = await requireAccess("expenses");
+  const g = await loadChitGroup(db, user.legal_business_id, groupId, visibleDivisions(user)).catch((e) => { if (isMissingTable(e)) go("/chits", "error", NEEDS_159); throw e; });
+  if (!g) go("/chits", "error", "That chit group is not in your division.");
+  const mine = await divisionsFor(user);
+  if (!mine.some((d) => d.id === g!.group.divisionId)) go(`/chits/${groupId}`, "error", "You cannot book expenses to this chitti's division.");
+  const jar = await cookies();
+  jar.set(ACTIVE_DIVISION_COOKIE, String(g!.group.divisionId), { httpOnly: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 365 });
+  redirect(`/accounting/expenses?chit=${groupId}`);
 }

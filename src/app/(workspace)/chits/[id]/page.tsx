@@ -12,6 +12,12 @@
  * - a ticket held by our own division (Abhiram Textiles): chosen on Members; its payments and lift move inside the
  *   books (no bank or drawer);
  * - Schedule: who the chit is run for (changeable until the first lift).
+ * Change (2 Jan 2027, owner 2 Jan 18:02, migration 162), Ravi Shanker Vidapalapati:
+ * - "Statement" tab: every money record of the chitti with its balance, totals, each member's summary, the chitti's
+ *   expenses, "Spent for this chitti", print and Excel;
+ * - "Cancel chitti" tab (before the first lift): money returned to each member who paid, then cancel with a reason;
+ * - Member: details (emergency phone, address, Aadhaar last 4, PAN masked), money returned, print;
+ * - Month: "Record lift and pay member", a WhatsApp message of the payout, and where the fee comes from.
  */
 import { Suspense } from "react";
 import Link from "next/link";
@@ -25,16 +31,18 @@ import { inr } from "@/lib/reports/money";
 import { rupeesText } from "@/lib/sale-payments";
 import { paymentAccounts } from "@/lib/payment-accounts";
 import { waLink } from "@/lib/ai/dues";
+import PrintButton from "@/components/PrintButton";
 import { cell, fieldFull as field, formGrid, muted } from "@/lib/ui/styles";
 import { Badge, EmptyState, Field, Notice, PageHeader, Section, StatTile, Tabs } from "@/components/ui";
 import SubmitButton from "@/components/SubmitButton";
 import { isMissingTable } from "@/lib/db-errors";
 import { canManageChits } from "@/lib/access";
 import { visibleDivisions } from "@/lib/scope";
-import { holderBalance, liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth, receiptMessage, scheduleMessage, statementMessage, ticketDue } from "@/lib/chit";
+import { chitStatement, netPaid, payoutMessage, holderBalance, liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth, receiptMessage, scheduleMessage, statementMessage, ticketDue } from "@/lib/chit";
 import type { RowDataPacket } from "mysql2";
 import { loadChitGroup, NEEDS_159, paidForMonth } from "@/lib/chit-data";
 import {
+  cancelChitGroupAction, cancelChitRefundAction, recordChitRefundAction, saveChitMemberDetailsAction, spendForChitAction,
   cancelChitHolderPaymentAction, cancelChitLiftAction, cancelChitReceiptAction, recordChitHolderPaymentAction, recordChitLiftAction, recordChitReceiptAction,
   saveChitMembersAction, saveChitRunForAction, saveChitScheduleAction,
 } from "@/lib/chit-actions";
@@ -57,14 +65,15 @@ async function Content({ params, searchParams }: Props) {
   try { data = await loadChitGroup(db, user.legal_business_id, Number(id), visibleDivisions(user)); }
   catch (e) { if (isMissingTable(e)) return <main style={{ padding: 16 }}><Notice tone="warn">{NEEDS_159}</Notice></main>; throw e; }
   if (!data) notFound();
-  const { group, schedule, members, lifts, receipts, transfers } = data;
+  const { group, schedule, members, lifts, receipts, transfers, refunds, expenses } = data;
+  const cancelled = group.status === "CANCELLED";
   const holderRun = group.runFor === "HOLDER";
   const today = todayInIndia();
   const live = lifts.filter((l) => l.status === "RECORDED");
   const next = nextLiftMonth(live.map((l) => l.month), group.months);
   const calendar = Math.min(Math.max(monthOf(group.startMonth, today), 1), group.months);
   const month = /^\d{1,3}$/.test(q.month ?? "") && Number(q.month) >= 1 && Number(q.month) <= group.months ? Number(q.month) : calendar;
-  const tab = ["schedule", "members", "history", "member", ...(holderRun ? ["holder"] : [])].includes(q.tab ?? "") ? String(q.tab) : "month";
+  const tab = ["schedule", "members", "history", "member", "statement", "cancel", ...(holderRun ? ["holder"] : [])].includes(q.tab ?? "") ? String(q.tab) : (cancelled ? "statement" : "month");
   const base = `/chits/${group.id}`;
   const active = members.filter((m) => m.status === "ACTIVE");
   const money = live.length > 0 || receipts.some((r) => r.status === "RECORDED");
@@ -186,9 +195,33 @@ async function Content({ params, searchParams }: Props) {
                 <td style={right}>{inr(due)}</td><td style={right}>{inr(got)}</td><td style={right}>{due - got > 0n ? <strong>{inr(due - got)}</strong> : <Badge tone="ok">Paid</Badge>}</td></tr>;
             })}</tbody>
           </table></div>
+          {refunds.filter((r) => r.memberId === t.id && r.status === "RECORDED").length > 0 && (
+            <p style={{ marginTop: 12 }}><strong>Money returned:</strong> {refunds.filter((r) => r.memberId === t.id && r.status === "RECORDED").map((r) => `${inr(r.amount)} on ${r.date} (${r.refundNo})`).join(", ")}. Paid in now: {inr(netPaid(t.id, receipts, refunds))}.</p>
+          )}
           <pre style={{ whiteSpace: "pre-wrap", background: "#f8fafc", padding: 12, borderRadius: 8, fontSize: 14, marginTop: 12 }}>{statement}</pre>
+          <div data-no-print><PrintButton label="Print this statement" /></div>
         </Section>
       );
+      // 2 Jan 2027 (162): the member's details. The PAN is never shown in full; Aadhaar is kept as its last 4 digits only.
+      const details = (
+        <Section title="Member details" aside={<span style={muted}>All optional</span>}>
+          {!group.has162 ? <Notice tone="warn">Member details need the database step 162.</Notice> : manages ? (
+            <form action={saveChitMemberDetailsAction} style={formGrid} data-no-print>
+              <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="member_id" value={t.id} />
+              <Field label="Phone"><input value={t.phone ?? ""} readOnly style={{ ...field, background: "#f8fafc" }} title="Change it on the Members tab" /></Field>
+              <Field label="Emergency contact number"><input name="emergency_phone" inputMode="tel" maxLength={15} defaultValue={t.emergencyPhone ?? ""} style={field} /></Field>
+              <Field label="Address"><input name="address" maxLength={300} defaultValue={t.address ?? ""} style={field} /></Field>
+              <Field label="Aadhaar" hint="Only the last 4 digits are kept."><input name="aadhaar" inputMode="numeric" maxLength={14} defaultValue={t.aadhaarLast4 ?? ""} placeholder="12 digits or last 4" style={field} /></Field>
+              <Field label="PAN" hint={t.panHint ? `Saved: ${t.panHint}. Leave empty to keep it.` : "Saved encrypted; lists show XXXXX1234X."}><input name="pan" maxLength={10} placeholder={t.panHint ?? "ABCDE1234F"} style={{ ...field, textTransform: "uppercase" }} autoComplete="off" /></Field>
+              {t.panHint && <label style={{ display: "flex", gap: 8, alignItems: "center" }}><input type="checkbox" name="remove_pan" value="1" /> Remove the saved PAN</label>}
+              <div style={{ alignSelf: "end" }}><SubmitButton label="Save details" /></div>
+            </form>
+          ) : (
+            <p style={{ margin: 0 }}>Emergency: {t.emergencyPhone ?? "—"} · Address: {t.address ?? "—"} · Aadhaar: {t.aadhaarLast4 ? `XXXX XXXX ${t.aadhaarLast4}` : "—"} · PAN: {t.panHint ?? "—"}</p>
+          )}
+        </Section>
+      );
+      body = <>{body}{details}</>;
     }
   } else if (tab === "history") {
     const name = (id: number) => members.find((m) => m.id === id)?.name ?? "—";
@@ -223,6 +256,105 @@ async function Content({ params, searchParams }: Props) {
             )}
           </Section>
         )}
+      </>
+    );
+  } else if (tab === "statement") {
+    const st = chitStatement(data);
+    const liveExpenses = expenses.filter((e) => e.status !== "CANCELLED" && e.status !== "REJECTED");
+    const spent = liveExpenses.reduce((t, e) => t + e.amount, 0n);
+    body = (
+      <>
+        <div style={tiles}>
+          <StatTile label="Money in" value={inr(st.totals.moneyIn)} note="Members' payments" />
+          <StatTile label="Money out" value={inr(st.totals.moneyOut)} note="Lifts, transfers, money returned" />
+          <StatTile label="With the chitti now" value={inr(st.totals.balance)} />
+          {holderRun ? <StatTile label="Your fees" value={inr(st.totals.fees)} note={`Held for the chit holder ${inr(st.totals.held)}`} /> : <StatTile label="Foreman income" value={inr(st.totals.income)} />}
+          <StatTile label="Expenses" value={inr(spent)} note="Booked to the chit division" />
+        </div>
+        <p data-no-print style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+          <PrintButton label="Print statement" />
+          <a className="btn-link" href={`/api/chits/${group.id}/statement`}>Download Excel</a>
+          {!cancelled && <form action={spendForChitAction} style={{ display: "inline" }}><input type="hidden" name="group_id" value={group.id} /><button type="submit" className="btn-link btn-link-primary">Spent for this chitti</button></form>}
+        </p>
+        <Section title="Every money record">
+          {st.rows.length === 0 ? <EmptyState>No money recorded yet.</EmptyState> : (
+            <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 820 }}>
+              <thead><tr><th style={cell}>Date</th><th style={cell}>What</th><th style={cell}>Member</th><th style={right}>Month</th><th style={right}>In</th><th style={right}>Out</th><th style={right}>{holderRun ? "Fee / holder" : ""}</th><th style={right}>Balance</th></tr></thead>
+              <tbody>
+                {st.rows.map((r, i) => (
+                  <tr key={i}><td style={cell}>{r.date}</td><td style={cell}>{r.what}</td><td style={cell}>{r.member ?? "—"}</td><td style={right}>{r.month ?? ""}</td>
+                    <td style={right}>{r.moneyIn ? inr(r.moneyIn) : ""}</td><td style={right}>{r.moneyOut ? inr(r.moneyOut) : ""}</td>
+                    <td style={right}>{r.fee !== null ? `${inr(r.fee)} / ${inr(r.held ?? 0n)}` : ""}</td><td style={right}>{inr(r.balance)}</td></tr>
+                ))}
+                <tr><td style={cell} colSpan={4}><strong>Total</strong></td><td style={{ ...right, fontWeight: 700 }}>{inr(st.totals.moneyIn)}</td><td style={{ ...right, fontWeight: 700 }}>{inr(st.totals.moneyOut)}</td><td style={right} /><td style={{ ...right, fontWeight: 700 }}>{inr(st.totals.balance)}</td></tr>
+              </tbody>
+            </table></div>
+          )}
+        </Section>
+        <Section title="Each member">
+          <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 560 }}>
+            <thead><tr><th style={cell}>Member</th><th style={right}>Paid in</th><th style={right}>Lifted</th><th style={right}>Received</th></tr></thead>
+            <tbody>{st.perMember.map((m) => (
+              <tr key={m.memberId}><td style={cell}><Link href={`${base}?tab=member&member=${m.memberId}`}>{m.name}</Link></td><td style={right}>{inr(m.paid)}</td>
+                <td style={right}>{m.liftedMonth ? `Month ${m.liftedMonth}` : "—"}</td><td style={right}>{m.received ? inr(m.received) : "—"}</td></tr>
+            ))}</tbody>
+          </table></div>
+        </Section>
+        <Section title="Expenses for this chitti">
+          {!group.has162 ? <Notice tone="warn">Expenses for a chitti need the database step 162.</Notice> : liveExpenses.length === 0 ? <EmptyState>No expenses recorded for this chitti. Use &ldquo;Spent for this chitti&rdquo; above.</EmptyState> : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{liveExpenses.map((e) => (
+              <tr key={e.id}><td style={cell}>{e.date}</td><td style={cell}>{e.expenseNo}</td><td style={cell}>{e.category}: {e.description}</td><td style={right}>{inr(e.amount)}</td><td style={cell}>{e.status === "CONFIRMED" ? <Badge tone="ok">Saved</Badge> : <Badge>{e.status.toLowerCase()}</Badge>}</td></tr>
+            ))}</tbody></table>
+          )}
+          <p style={muted}>Expenses are the business&rsquo;s spending in the chit division, so they reduce your fee or foreman income; they are not taken from the members&rsquo; money.</p>
+        </Section>
+      </>
+    );
+  } else if (tab === "cancel") {
+    const paidIn = members.map((m) => ({ m, left: netPaid(m.id, receipts, refunds) })).filter((x) => x.left !== 0n);
+    const liveRefunds = refunds.filter((r) => r.status === "RECORDED");
+    body = cancelled ? <Notice tone="info">This chitti is cancelled{group.cancelReason ? `: ${group.cancelReason}` : ""}.</Notice>
+      : !group.has162 ? <Notice tone="warn">Cancelling needs the database step 162.</Notice>
+      : !manages ? <Notice tone="info">Only the owner or the accountant can cancel a chitti.</Notice>
+      : live.length > 0 ? <Notice tone="info">A lift is recorded, so this chitti cannot be cancelled. If the lift was a mistake, cancel it on the Month tab first.</Notice> : (
+      <>
+        <p style={{ marginTop: 0 }}>To cancel a chitti that did not start: first return the money each member paid (or cancel a payment entered by mistake on the Month tab), then cancel the chitti with the reason.</p>
+        <Section title="1. Return the money">
+          {paidIn.length === 0 ? <EmptyState>Nobody has money paid in. You can cancel below.</EmptyState> : paidIn.map(({ m, left }) => (
+            <form key={m.id} action={recordChitRefundAction} style={{ ...formGrid, borderBottom: "1px solid #e2e8f0", paddingBottom: 12, marginBottom: 12 }}>
+              <input type="hidden" name="submit_token" value={randomUUID()} />
+              <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="member_id" value={m.id} />
+              <Field label={`${m.ticketNo}. ${m.name}`}><input name="amount" required inputMode="decimal" defaultValue={rupeesText(left)} style={field} /></Field>
+              <Field label="Date"><input name="refund_date" type="date" required defaultValue={today} max={today} style={field} /></Field>
+              {m.heldByDivisionId ? (
+                <><input type="hidden" name="account" value={`OWN:${m.heldByDivisionId}`} /><p style={{ ...muted, margin: 0, alignSelf: "end" }}>Returned inside our books to {divisionName(m.heldByDivisionId)}.</p></>
+              ) : <>{accountField("Paid back from")}{methodField}</>}
+              <div style={{ alignSelf: "end" }}><SubmitButton label="Save money returned" question={`Record ${m.name}'s money as returned? It leaves the chosen bank or cash.`} /></div>
+            </form>
+          ))}
+        </Section>
+        {liveRefunds.length > 0 && (
+          <Section title="Money returned">
+            <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{liveRefunds.map((r) => (
+              <tr key={r.id}><td style={cell}>{r.refundNo} · {r.date}</td><td style={cell}>{members.find((x) => x.id === r.memberId)?.name}</td><td style={right}>{inr(r.amount)}</td><td style={cell}>{whereWords(r.paidFrom)}</td>
+                <td style={cell}><details><summary style={{ cursor: "pointer" }}>Cancel</summary>
+                  <form action={cancelChitRefundAction} style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                    <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="refund_id" value={r.id} />
+                    <Field label="Why (the money was not given back)"><input name="reason" required maxLength={300} style={field} /></Field>
+                    <SubmitButton label="Cancel refund" question="Cancel this refund? Its entry is reversed in the books." />
+                  </form></details></td></tr>
+            ))}</tbody></table>
+          </Section>
+        )}
+        <Section title="2. Cancel the chitti">
+          {paidIn.length > 0 ? <p style={muted}>Return the money above first.</p> : (
+            <form action={cancelChitGroupAction} style={formGrid}>
+              <input type="hidden" name="group_id" value={group.id} />
+              <Field label="Why is it cancelled?"><input name="reason" required maxLength={300} placeholder="e.g. not enough members joined" style={field} /></Field>
+              <div style={{ alignSelf: "end" }}><SubmitButton label="Cancel this chitti" question="Cancel this chitti for good? No more payments or lifts can be recorded in it." /></div>
+            </form>
+          )}
+        </Section>
       </>
     );
   } else if (tab === "holder") {
@@ -312,6 +444,13 @@ async function Content({ params, searchParams }: Props) {
               <>
                 <p style={{ margin: 0 }}><strong>{members.find((x) => x.id === lifted.memberId)?.name}</strong> lifted on {lifted.date} ({lifted.liftNo}): chit value {inr(lifted.payout)} less their own {inr(lifted.setOff)} = <strong>{inr(lifted.paid)} {lifted.paidFrom === "OWN_DIVISION" ? "received inside our books" : "paid"}</strong> ({whereWords(lifted.paidFrom).toLowerCase()}).
                   {lifted.fee !== null && <> Your fee {inr(lifted.fee)}; held for the chit holder {inr(lifted.holder ?? 0n)}.</>}</p>
+                {(() => {
+                  const who = members.find((x) => x.id === lifted.memberId);
+                  if (!who?.phone) return null;
+                  const msg = payoutMessage({ business, group: group.name, startMonth: group.startMonth, member: who.name, ticketNo: who.ticketNo, month, liftNo: lifted.liftNo, date: lifted.date, payout: lifted.payout, setOff: lifted.setOff, paid: lifted.paid, how: whereWords(lifted.paidFrom).toLowerCase() });
+                  const link = waLink(who.phone, msg);
+                  return link ? <p style={{ margin: "8px 0 0" }}><a className="btn-link" href={link} target="_blank" rel="noreferrer">Send payout details on WhatsApp</a></p> : null;
+                })()}
                 {manages && !live.some((l) => l.month > month) && (
                   <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>Cancel this lift</summary>
                     <form action={cancelChitLiftAction} style={{ ...formGrid, marginTop: 8 }}>
@@ -328,7 +467,7 @@ async function Content({ params, searchParams }: Props) {
                 <>
                   <p style={{ ...muted, marginTop: 0 }}>The lifter gets {inr(preview.payout)} less their own {inr(preview.setOff)} for this month = <strong>{inr(preview.paid)}</strong>. {holderRun
                     ? <>Leftover this month: {inr(preview.income)}. Your fee is the percentage of the chit value ({inr(group.value)}) you type; the rest is held for the chit holder.</>
-                    : <>Foreman income this month: {inr(preview.income)}.</>}</p>
+                    : <>Foreman income this month: {inr(preview.income)} (the whole leftover is your income). To take a percentage fee instead and keep the rest for the chit holder, set &ldquo;Run for&rdquo; to the chit holder on the <Link href={`${base}?tab=schedule`}>Schedule</Link> tab before the first lift.</>}</p>
                   <form action={recordChitLiftAction} style={formGrid}>
                     <input type="hidden" name="submit_token" value={randomUUID()} />
                     <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="month_no" value={month} />
@@ -341,7 +480,7 @@ async function Content({ params, searchParams }: Props) {
                     {accountField("Paid from", heldTickets.filter((x) => x.liftedMonth === null).map((x) => ({ id: x.heldByDivisionId as number, name: divisionName(x.heldByDivisionId) })))}
                     {methodField}
                     <Field label="Reference (optional)"><input name="reference" maxLength={60} placeholder="UTR / cheque no." style={field} /></Field>
-                    <div style={{ alignSelf: "end" }}><SubmitButton label={`Pay ${inr(preview.paid)}`} question="Record this lift? The money is paid from the chosen bank or cash now." /></div>
+                    <div style={{ alignSelf: "end" }}><SubmitButton label={`Record lift and pay member ${inr(preview.paid)}`} question="Record this lift? The money is paid to the member from the chosen bank or cash now." /></div>
                   </form>
                 </>
               )
@@ -422,9 +561,11 @@ async function Content({ params, searchParams }: Props) {
     <main style={{ padding: 16, maxWidth: 1100 }}>
       <PageHeader title={group.name} back={{ href: "/chits", label: "Chit groups" }}
         intro={`${group.groupNo} · chit value ${inr(group.value)} · ${group.members} members · ${group.months} months from ${monthName(group.startMonth)} · pay by the ${group.dueDay}th${holderRun ? " · run for the chit holder" : ""}`} />
+      {cancelled && <Notice tone="warn">This chitti is cancelled{group.cancelReason ? `: ${group.cancelReason}` : ""}. Its records stay for reference.</Notice>}
       {q.saved && <Notice tone="ok">{q.saved.slice(0, 300)}</Notice>}
       {q.error && <Notice tone="error">{q.error.slice(0, 300)}</Notice>}
-      <Tabs base={base} current={tab} tabs={[{ key: "month", label: "Month" }, { key: "schedule", label: "Schedule" }, { key: "members", label: `Members (${active.length}/${group.members})` }, { key: "history", label: "History" }, ...(holderRun ? [{ key: "holder", label: "Chit holder" }] : [])]} />
+      <Tabs base={base} current={tab} tabs={[{ key: "month", label: "Month" }, { key: "schedule", label: "Schedule" }, { key: "members", label: `Members (${active.length}/${group.members})` }, { key: "history", label: "History" }, { key: "statement", label: "Statement" }, ...(holderRun ? [{ key: "holder", label: "Chit holder" }] : []),
+        ...(manages && !cancelled && live.length === 0 ? [{ key: "cancel", label: "Cancel chitti" }] : [])]} />
       {body}
     </main>
   );
