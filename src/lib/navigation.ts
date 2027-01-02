@@ -218,6 +218,8 @@ export const NAVIGATION: NavSection[] = [
       { label: "Profit and balance sheet", href: "/accounting/reports", hint: "Gross, operating and net profit; what the business owns and owes" },
       { label: "Where the money went", href: "/accounting/cash-flow", hint: "Money in and out of cash and bank, and what is left" },
       { label: "Money in bank and cash", href: "/accounting/account-balances", hint: "Where the money is and how it moved" },
+      // 2 Jan 2027 (owner 13:31): one bank used by every division: each account split by division (owner only).
+      { label: "Bank balance by division", href: "/accounting/money-by-place?tab=held", hint: "One bank for every division: how much of each account belongs to Textiles, Chits, Construction" },
       { label: "Sales and purchase report", href: "/accounting/sales-purchase-report", hint: "Day-by-day sales, purchases and profit" },
       { label: "Product profit", href: "/accounting/product-profitability", hint: "Which products earn the most" },
       { label: "Bank project report", href: "/accounting/bank-report", hint: "Project report (DPR) and CMA for a bank loan: past from the books, future as projections" },

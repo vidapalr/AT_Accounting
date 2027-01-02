@@ -44,6 +44,7 @@ const NOT_LISTED: Record<string, string> = {
   TAX_CHALLAN: "Tax paid (challans)",
   CHIT_RECEIPT: "Chit payments received", // 1 Jan 2027, migration 159
   CHIT_LIFT: "Chit paid to the lifter",
+  CHIT_HOLDER_PAYMENT: "Chit money transferred to the chit holder", // 2 Jan 2027, migration 161
   CUSTOMER_CREDIT_IN: "Customer advances received",
   CUSTOMER_CREDIT_REFUND: "Customer advances refunded",
   DEPOSIT_PAID: "Deposits paid",

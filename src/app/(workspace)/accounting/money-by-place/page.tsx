@@ -11,7 +11,8 @@ import { byPerson, rollUp, type Movement, type PlaceNode } from "@/lib/capital-b
 import { loadInvestorMovements, loadOwnerMovements, loadPlaces } from "@/lib/capital-by-place-data";
 import PersonStatement from "@/components/money/PersonStatement";
 import { heldRows, NO_HELD, type HeldRow } from "@/lib/held-by-place";
-import { loadHeldLines } from "@/lib/held-by-place-data";
+import { loadBankByDivision, loadHeldLines } from "@/lib/held-by-place-data";
+import { splitByDivision, type AccountSplit } from "@/lib/bank-by-division";
 import { loadStockFundingDetail } from "@/lib/stock-funding-data";
 import { db } from "@/lib/db";
 import { branchInvestment, NO_STOCK, shareText, type BranchInvestment, type StockFunding } from "@/lib/branch-investment";
@@ -63,6 +64,38 @@ function People({ node }: { node: PlaceNode }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 13:31 "the same canarabank or sbi bank current accounts will be used ... for all the
+ * divisions"): each bank account and cash drawer, split by division. The parts add up to the account's balance in the
+ * books; below zero (red) means that division is using another division's money in this account.
+ */
+function BankSplit({ rows }: { rows: AccountSplit[] }) {
+  return (
+    <Section title="Each bank and cash account, by division">
+      {rows.length === 0 ? <EmptyState>No bank or cash entries in the books up to this date.</EmptyState> : rows.map((a) => (
+        <div key={a.accountId} style={{ marginBottom: 16 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", maxWidth: 640 }} data-no-filters>
+            <thead><tr><th style={cell}>{a.accountName}</th><th style={right}>Balance</th></tr></thead>
+            <tbody>
+              {a.parts.map((p) => (
+                <tr key={String(p.divisionId)}><td style={{ ...cell, paddingLeft: 22 }}>{p.name}</td>
+                  <td style={{ ...right, color: p.held < 0n ? "#b91c1c" : undefined }}>{inr(p.held)}</td></tr>
+              ))}
+              <tr><td style={{ ...cell, fontWeight: 700 }}>Total (the account&rsquo;s balance in the books)</td><td style={{ ...right, fontWeight: 700 }}>{inr(a.total)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      ))}
+      <p style={muted}>
+        Each entry is counted under the division of the record that moved the money (a chit payment under the chit division, a sale under its shop).
+        Red: that division has taken more out of this account than came in for it, so another division&rsquo;s money is covering it.
+        The total should match the bank statement once every entry is in the books (check it on Match with bank statement).
+      </p>
+    </Section>
   );
 }
 
@@ -192,6 +225,8 @@ async function Content({ searchParams }: Props) {
   const tab = q.tab === "people" || q.tab === "statement" || q.tab === "held" || q.tab === "branches" ? q.tab : "places";
   const from = q.from && isDate(q.from) && q.from <= to ? q.from : undefined;
 
+  // 2 Jan 2027: the per-account split is read only on the "Money held by the group" tab.
+  const bankSplit = q.tab === "held" ? await loadBankByDivision(businessId, to).then((r) => splitByDivision(r.lines, r.divisionNames)) : [];
   const [places, ownerData, investors, brand, heldLines, stockFlows] = await Promise.all([
     loadPlaces(businessId), loadOwnerMovements(businessId, to), loadInvestorMovements(businessId, to), getBrand(businessId),
     q.tab === "held" || q.tab === "branches" ? loadHeldLines(businessId, to) : Promise.resolve([]),
@@ -253,7 +288,10 @@ async function Content({ searchParams }: Props) {
                 <p style={muted}>Shares today are from money still in. They only show the figures: investor agreements do not change by themselves.</p></>;
         })()
       ) : tab === "held" ? (
-        <HeldTable rows={heldRows(heldLines, places, brand.groupName)} base={base} />
+        <>
+          <HeldTable rows={heldRows(heldLines, places, brand.groupName)} base={base} />
+          <BankSplit rows={bankSplit} />
+        </>
       ) : tab === "statement" ? (
         <PersonStatement businessId={businessId} all={all} places={places} ownerName={ownerName} q={{ person: q.person, place: q.place, from, to }} />
       ) : all.length === 0 ? (

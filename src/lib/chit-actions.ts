@@ -18,18 +18,25 @@ import { refreshScreens } from "@/lib/refresh";
 import { loadChitGroup, NEEDS_159 } from "@/lib/chit-data";
 import { canManageChits } from "@/lib/access";
 import { visibleDivisions } from "@/lib/scope";
+import { parsePercent } from "@/lib/chit";
 import {
-  ChitStop, cancelChitLift, cancelChitReceipt, compareLift, compareReceipt, createChitGroup, recordChitLift, recordChitReceipt,
-  saveChitMembers, saveChitSchedule, type MoneyPlace,
+  ChitStop, cancelChitHolderPayment, cancelChitLift, cancelChitReceipt, compareHolderPayment, compareLift, compareReceipt, createChitGroup,
+  IN_BOOKS, recordChitHolderPayment, recordChitLift, recordChitReceipt, saveChitMembers, saveChitRunFor, saveChitSchedule, type MoneyPlace,
 } from "@/lib/chit-save";
 
 const text = (f: FormData, k: string, max = 200) => String(f.get(k) ?? "").trim().slice(0, max);
 const int = (f: FormData, k: string) => { const v = text(f, k, 12); return /^\d{1,9}$/.test(v) ? Number(v) : NaN; };
 const money = (f: FormData, k: string) => { const v = text(f, k, 20); return v ? parseRupees(v) : null; };
+/*
+ * Change (2 Jan 2027, migration 161), Ravi Shanker Vidapalapati: "OWN:<division>" = inside the books, for a ticket held
+ * by our own division; its method is always IN_BOOKS (the save checks it against the ticket). Before: bank or cash only.
+ */
 const place = (f: FormData): MoneyPlace | null => {
-  const m = /^(CASH|BANK):([1-9]\d{0,9})$/.exec(text(f, "account", 30));
-  return m ? { kind: m[1] as "CASH" | "BANK", id: Number(m[2]) } : null;
+  const m = /^(CASH|BANK|OWN):([1-9]\d{0,9})$/.exec(text(f, "account", 30));
+  if (!m) return null;
+  return { kind: m[1] === "OWN" ? "OWN_DIVISION" : (m[1] as "CASH" | "BANK"), id: Number(m[2]) };
 };
+const methodFor = (f: FormData, where: MoneyPlace | null) => (where?.kind === "OWN_DIVISION" ? IN_BOOKS : text(f, "method", 20));
 const go = (path: string, key: "saved" | "error", msg: string): never => {
   if (key === "saved") refreshScreens("/chits");
   redirect(`${path}${path.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(msg)}`);
@@ -66,7 +73,7 @@ export async function createChitGroupAction(form: FormData): Promise<void> {
     const r = await createChitGroup(db, user, {
       name: text(form, "group_name", 120), value: money(form, "chit_value"), members: int(form, "members_count"), months: int(form, "months_count"),
       startMonth: /^\d{4}-\d{2}$/.test(startMonth) ? `${startMonth}-01` : "", dueDay: int(form, "due_day"), divisionId: int(form, "division_id"),
-      note: text(form, "note", 300) || null,
+      note: text(form, "note", 300) || null, runFor: text(form, "run_for", 10) === "HOLDER" ? "HOLDER" : "OWN",
     });
     id = r.id;
   } catch (e) {
@@ -96,6 +103,7 @@ export async function saveChitMembersAction(form: FormData): Promise<void> {
   if (!groupId || !members) redirect("/chits");
   const rows = Array.from({ length: members }, (_, i) => ({
     ticketNo: i + 1, name: text(form, `name_${i + 1}`, 120), phone: text(form, `phone_${i + 1}`, 20), isOwner: form.get(`owner_${i + 1}`) === "1",
+    heldBy: Number.isInteger(int(form, `held_by_${i + 1}`)) && int(form, `held_by_${i + 1}`) > 0 ? int(form, `held_by_${i + 1}`) : null,
   }));
   try { await saveChitMembers(db, user, groupId, rows); }
   catch (e) { unstable_rethrow(e); go(`/chits/${groupId}?tab=members`, "error", said(e)); }
@@ -109,7 +117,11 @@ export async function recordChitLiftAction(form: FormData): Promise<void> {
   const back = `/chits/${groupId}?month=${month}`;
   const where = place(form);
   if (!where) go(back, "error", "Choose where the money is paid from.");
-  const input = { groupId, month, memberId: int(form, "member_id"), date: text(form, "lift_date", 10), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  // 2 Jan 2027 (161): a group run for the chit holder sends this month's fee percentage; a wrong figure is refused.
+  const feeTyped = form.has("fee_pct") ? text(form, "fee_pct", 10) : null;
+  const feePct = feeTyped === null ? null : parsePercent(feeTyped);
+  if (feeTyped !== null && feePct === null) go(back, "error", "Type the fee as a percentage from 0 to 100, for example 1 or 1.5.");
+  const input = { groupId, month, memberId: int(form, "member_id"), date: text(form, "lift_date", 10), place: where as MoneyPlace, method: methodFor(form, where), reference: text(form, "reference", 60), opKey: moneyFormKey(form), feePct };
   let msg = "";
   let unclear = false;
   try {
@@ -139,7 +151,7 @@ export async function recordChitReceiptAction(form: FormData): Promise<void> {
   await inMyDivisions(user, groupId);
   const where = place(form);
   if (!where) go(back, "error", "Choose where the money came into.");
-  const input = { groupId, memberId: int(form, "member_id"), month, date: text(form, "receipt_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  const input = { groupId, memberId: int(form, "member_id"), month, date: text(form, "receipt_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: methodFor(form, where), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
   let msg = "";
   let unclear = false;
   try {
@@ -179,4 +191,56 @@ export async function cancelChitLiftAction(form: FormData): Promise<void> {
   try { no = await cancelChitLift(db, user, groupId, int(form, "lift_id"), text(form, "reason", 300)); }
   catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
   go(back, "saved", `${no} cancelled. The month can be lifted again.`);
+}
+
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 13:31, migration 161): who the chit is run for, and money transferred to the chit
+ * holder (owner and accountant only, checked here on the server).
+ */
+export async function saveChitRunForAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?tab=schedule`;
+  const user = await manager(back);
+  try { await saveChitRunFor(db, user, groupId, text(form, "run_for", 10)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", "Saved who the chit is run for.");
+}
+
+export async function recordChitHolderPaymentAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?tab=holder`;
+  const user = await manager(back);
+  const where = place(form);
+  if (!where || where.kind === "OWN_DIVISION") go(back, "error", "Choose the bank or cash drawer the money is paid from.");
+  const input = { groupId, date: text(form, "payment_date", 10), amount: money(form, "amount"), place: where as MoneyPlace, method: text(form, "method", 20), reference: text(form, "reference", 60), opKey: moneyFormKey(form) };
+  let msg = "";
+  let unclear = false;
+  try {
+    const r = await recordChitHolderPayment(db, user, input);
+    msg = r.state === "already" ? `Already saved as ${r.no}. Nothing was paid twice.` : `${r.no} saved: transferred to the chit holder.`;
+  } catch (e) {
+    unstable_rethrow(e);
+    if (e instanceof ChitStop || isMissingTable(e)) go(back, "error", said(e));
+    console.error("Chit holder transfer stopped:", e);
+    unclear = true;
+  }
+  if (unclear) {
+    const f = await findAfterError(db, user.legal_business_id, input.opKey);
+    if (f.state === "not-saved") go(back, "error", NOT_SAVED_AFTER_ERROR);
+    if (f.state === "unknown") go(back, "error", WAITING_TO_CONFIRM);
+    const v = f.state === "saved" ? await compareHolderPayment(db, user.legal_business_id, f.used, input).catch(() => null) : null;
+    go(back, v?.ok ? "saved" : "error", v?.ok ? `Saved as ${f.state === "saved" ? f.used.recordNo : ""} (checked after the error).` : WAITING_TO_CONFIRM);
+  }
+  go(back, "saved", msg);
+}
+
+export async function cancelChitHolderPaymentAction(form: FormData): Promise<void> {
+  const groupId = int(form, "group_id");
+  const back = `/chits/${groupId}?tab=holder`;
+  const user = await manager(back);
+  let no = "";
+  try { no = await cancelChitHolderPayment(db, user, groupId, int(form, "payment_id"), text(form, "reason", 300)); }
+  catch (e) { unstable_rethrow(e); go(back, "error", said(e)); }
+  go(back, "saved", `${no} cancelled.`);
 }

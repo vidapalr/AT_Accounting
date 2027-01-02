@@ -187,6 +187,7 @@ legal_business_id, op_key) and **136_approval_post_attempt.sql** (column post_at
 | 158 | 158_card_due_after_bill.sql | Unknown |  |  | Owner said Done 1 Jan 2027 18:27; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-c (card due "days after the bill"). Adds one column; no figures change. Safe to run twice |
 | 159 | 159_chit_funds.sql | Unknown |  |  | Owner said run on live 1 Jan 2027 20:43; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-f (Chits). Five new tables and the accounts 1140 / 4400 for every company; no figures change. Safe to run twice |
 | 160 | 160_division_web_address.sql | Unknown |  |  | Owner said run on live 1 Jan 2027 20:43; not yet checked with scripts/verify-migrations.sql | Needed by release 2027-01-01-g (division web addresses). Adds one column and an index to acct_business_hosts; no figures change. Safe to run twice |
+| 161 | 161_chit_holder_and_own_tickets.sql | Pending |  |  |  | Needed by release 2027-01-02-a (chit run for the chit holder, Textiles' ticket, bank by division). New columns on the chit tables, one new table (acct_chit_holder_payments) and the accounts 1145 / 2150 / 4410 for every company; no existing figures or posted entries change. Safe to run twice |
 
 ## Evidence (live checks)
 

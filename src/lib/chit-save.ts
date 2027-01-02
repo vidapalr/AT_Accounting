@@ -17,8 +17,12 @@ import { checkSavedRecord, field } from "@/lib/saved-record-check";
 import { drawerCashOutProblem } from "@/lib/cash-deposit";
 import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { rupeesText } from "@/lib/sale-payments";
-import { groupProblem, liftMoney, monthStart, nextLiftMonth, receiptProblem, scheduleProblem, ticketDue, type ChitMonth, type ChitTicket, type GroupInput } from "@/lib/chit";
-import { loadChitGroup, paidForMonth } from "@/lib/chit-data";
+import { toPaise } from "@/lib/reports/money";
+import {
+  feeFor, groupProblem, holderBalance, holderSplit, holderTransferProblem, liftMoney, monthStart, nextLiftMonth, receiptProblem, scheduleProblem, ticketDue,
+  type ChitMonth, type ChitTicket, type GroupInput,
+} from "@/lib/chit";
+import { loadChitGroup, NEEDS_161, paidForMonth, type ChitMember } from "@/lib/chit-data";
 
 type Row = RowDataPacket & Record<string, unknown>;
 export type Actor = { id: number; legal_business_id: number };
@@ -48,20 +52,53 @@ async function lockedGroup(conn: PoolConnection, businessId: number, groupId: nu
   return data;
 }
 
+/** Whether database step 161 is run (the chit holder and own-ticket columns exist). Any other failure stops. */
+async function has161(conn: PoolConnection): Promise<boolean> {
+  const [r] = await conn.execute<Row[]>(
+    `SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_chit_groups' AND COLUMN_NAME = 'run_for'`);
+  return Number(r[0].n) === 1;
+}
+
+/**
+ * Who the group is run for (2 Jan 2027, migration 161): changeable only while no lift is recorded, because a recorded
+ * lift's leftover is already in the books as income or as held for the chit holder. Payments do not depend on it.
+ */
+export async function saveChitRunFor(pool: Pool, actor: Actor, groupId: number, runFor: string): Promise<void> {
+  if (runFor !== "OWN" && runFor !== "HOLDER") throw new ChitStop("Choose who the chit is run for.");
+  await inTx(pool, actor.legal_business_id, async (conn) => {
+    if (!(await has161(conn))) throw new ChitStop(NEEDS_161);
+    const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    if (data.group.runFor === runFor) return;
+    if (data.lifts.some((l) => l.status === "RECORDED")) throw new ChitStop("A lift is already recorded, so who the chit is run for cannot change now.");
+    await conn.execute(`UPDATE acct_chit_groups SET run_for = ? WHERE legal_business_id = ? AND id = ?`, [runFor, actor.legal_business_id, groupId]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_RUN_FOR_CHANGED', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify({ from: data.group.runFor, to: runFor })]);
+  });
+}
+
 // -------------------------------------------------------------------------------- group, schedule, tickets
 
 /** A new group with a first schedule (every month: the chit value / members for both amounts) and empty tickets. */
-export async function createChitGroup(pool: Pool, actor: Actor, g: GroupInput & { divisionId: number; note: string | null }): Promise<{ id: number; no: string }> {
+/*
+ * Change (2 Jan 2027, owner 2 Jan 13:31, migration 161), Ravi Shanker Vidapalapati: `runFor`. Before: every group's
+ * leftover was the business's income. Now: "HOLDER" = run for the chit holder (needs 161); "OWN" saves as before.
+ */
+export async function createChitGroup(pool: Pool, actor: Actor, g: GroupInput & { divisionId: number; note: string | null; runFor?: "OWN" | "HOLDER" }): Promise<{ id: number; no: string }> {
   const problem = groupProblem(g);
   if (problem) throw new ChitStop(problem);
   return inTx(pool, actor.legal_business_id, async (conn) => {
     const [d] = await conn.execute<Row[]>(`SELECT id FROM acct_divisions WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`, [actor.legal_business_id, g.divisionId]);
     if (d.length !== 1) throw new ChitStop("Choose the division the chit belongs to (Set-up > Divisions).");
+    if (g.runFor === "HOLDER" && !(await has161(conn))) throw new ChitStop(NEEDS_161);
     const no = await nextCode(conn, { table: "acct_chit_groups", column: "group_no", prefix: "CHIT-", width: 3, where: "legal_business_id = ?", params: [actor.legal_business_id] });
     const [ins] = await conn.execute<ResultSetHeader>(
       `INSERT INTO acct_chit_groups (legal_business_id, division_id, group_no, group_name, chit_value, members_count, months_count, start_month, due_day, note, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [actor.legal_business_id, g.divisionId, no, g.name.trim(), rupeesText(g.value as bigint), g.members, g.months, g.startMonth, g.dueDay, g.note, actor.id]);
+    if (g.runFor === "HOLDER") {
+      await conn.execute(`UPDATE acct_chit_groups SET run_for = 'HOLDER' WHERE legal_business_id = ? AND id = ?`, [actor.legal_business_id, ins.insertId]);
+    }
     const each = rupeesText((g.value as bigint) / BigInt(g.members));
     for (let m = 1; m <= g.months; m++) {
       await conn.execute(
@@ -70,7 +107,7 @@ export async function createChitGroup(pool: Pool, actor: Actor, g: GroupInput & 
     }
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_GROUP_CREATED', 'CHIT_GROUP', ?, ?)`,
-      [actor.legal_business_id, actor.id, ins.insertId, JSON.stringify({ groupNo: no, name: g.name.trim(), value: rupeesText(g.value as bigint), members: g.members })]);
+      [actor.legal_business_id, actor.id, ins.insertId, JSON.stringify({ groupNo: no, name: g.name.trim(), value: rupeesText(g.value as bigint), members: g.members, runFor: g.runFor ?? "OWN" })]);
     return { id: ins.insertId, no };
   });
 }
@@ -96,43 +133,95 @@ export async function saveChitSchedule(pool: Pool, actor: Actor, groupId: number
   });
 }
 
-/** Names and phones of the tickets (1..members). A name may change any time; an empty name leaves the ticket unnamed. */
-export async function saveChitMembers(pool: Pool, actor: Actor, groupId: number, rows: Array<{ ticketNo: number; name: string; phone: string; isOwner: boolean }>): Promise<void> {
+/**
+ * Names and phones of the tickets (1..members). A name may change any time; an empty name leaves the ticket unnamed.
+ * Change (2 Jan 2027, owner 2 Jan 13:31 "Abhiram Textiles is also one member", migration 161), Ravi Shanker
+ * Vidapalapati: `heldBy`, the business's own division that holds the ticket. Before: not there. Now: an active division
+ * of this company, not the chit's own division and not also "mine"; it cannot change once the ticket has money
+ * recorded (those payments were booked inside the books, or through a bank, by it).
+ */
+export async function saveChitMembers(pool: Pool, actor: Actor, groupId: number, rows: Array<{ ticketNo: number; name: string; phone: string; isOwner: boolean; heldBy?: number | null }>): Promise<void> {
   await inTx(pool, actor.legal_business_id, async (conn) => {
     const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    const anyHeld = rows.some((r) => r.heldBy != null);
+    if (anyHeld && !data.group.has161) throw new ChitStop(NEEDS_161);
+    const [dv] = await conn.execute<Row[]>(`SELECT id FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE'`, [actor.legal_business_id]);
+    const activeDivisions = new Set(dv.map((d) => Number(d.id)));
+    for (const r of rows) {
+      const heldBy = r.heldBy ?? null;
+      if (heldBy !== null) {
+        if (!activeDivisions.has(heldBy)) throw new ChitStop(`Ticket ${r.ticketNo}: that division cannot be used.`);
+        if (heldBy === data.group.divisionId) throw new ChitStop(`Ticket ${r.ticketNo}: the chit's own division cannot hold a ticket; choose another division.`);
+        if (r.isOwner) throw new ChitStop(`Ticket ${r.ticketNo}: a ticket is either yours or held by a division, not both.`);
+        if (!r.name.trim()) throw new ChitStop(`Ticket ${r.ticketNo}: type the name (for example the division's name).`);
+      }
+      const before = data.members.find((m) => m.ticketNo === r.ticketNo);
+      if (before && data.group.has161 && (before.heldByDivisionId ?? null) !== heldBy && hasMoney(data, before)) {
+        throw new ChitStop(`Ticket ${r.ticketNo} has money recorded; which division holds it cannot change now.`);
+      }
+    }
     for (const r of rows) {
       if (!Number.isInteger(r.ticketNo) || r.ticketNo < 1 || r.ticketNo > data.group.members) throw new ChitStop(`Ticket ${r.ticketNo} is not part of this group.`);
       const name = r.name.trim().replace(/\s+/g, " ").slice(0, 120);
       const phone = r.phone.replace(/[^\d+]/g, "").slice(0, 20) || null;
       const existing = data.members.find((m) => m.ticketNo === r.ticketNo);
       if (!name) {
-        if (existing && (existing.liftedMonth !== null || data.receipts.some((x) => x.memberId === existing.id && x.status === "RECORDED"))) {
+        if (existing && hasMoney(data, existing)) {
           throw new ChitStop(`Ticket ${r.ticketNo} has money recorded; its name cannot be removed.`);
         }
         if (existing) await conn.execute(`DELETE FROM acct_chit_members WHERE legal_business_id = ? AND id = ?`, [actor.legal_business_id, existing.id]);
         continue;
       }
+      let id = existing?.id ?? 0;
       if (existing) {
         await conn.execute(`UPDATE acct_chit_members SET member_name = ?, phone = ?, is_owner = ? WHERE legal_business_id = ? AND id = ?`,
           [name, phone, r.isOwner ? 1 : 0, actor.legal_business_id, existing.id]);
       } else {
-        await conn.execute(`INSERT INTO acct_chit_members (legal_business_id, group_id, ticket_no, member_name, phone, is_owner, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        const [ins] = await conn.execute<ResultSetHeader>(`INSERT INTO acct_chit_members (legal_business_id, group_id, ticket_no, member_name, phone, is_owner, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [actor.legal_business_id, groupId, r.ticketNo, name, phone, r.isOwner ? 1 : 0, actor.id]);
+        id = ins.insertId;
+      }
+      if (data.group.has161) {
+        await conn.execute(`UPDATE acct_chit_members SET held_by_division_id = ? WHERE legal_business_id = ? AND id = ?`, [r.heldBy ?? null, actor.legal_business_id, id]);
       }
     }
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_MEMBERS_SAVED', 'CHIT_GROUP', ?, ?)`,
-      [actor.legal_business_id, actor.id, groupId, JSON.stringify(rows.map((r) => [r.ticketNo, r.name.trim(), r.isOwner]))]);
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify(rows.map((r) => [r.ticketNo, r.name.trim(), r.isOwner, r.heldBy ?? null]))]);
   });
 }
 
 // -------------------------------------------------------------------------------- money: where it moved
 
-export type MoneyPlace = { kind: "BANK" | "CASH"; id: number };
+/** Where money moved. OWN_DIVISION (2 Jan 2027, 161): inside the books, `id` is the division that holds the ticket. */
+export type MoneyPlace = { kind: "BANK" | "CASH" | "OWN_DIVISION"; id: number };
 const METHODS = new Set(["CASH", "UPI", "BANK_TRANSFER", "CHEQUE"]);
+/** The method saved for money that moves only inside the books (a ticket held by our own division). */
+export const IN_BOOKS = "IN_BOOKS";
+
+/** A ticket has money recorded: it lifted, or a payment of it is recorded. */
+function hasMoney(data: { receipts: Array<{ memberId: number; status: string }> }, m: ChitTicket): boolean {
+  return m.liftedMonth !== null || data.receipts.some((x) => x.memberId === m.id && x.status === "RECORDED");
+}
+
+/**
+ * A ticket held by one of our divisions pays and receives only inside the books (no bank, no drawer); any other ticket
+ * never does (2 Jan 2027, migration 161). Checked under the lock, whatever the screen sent.
+ */
+function ownTicketProblem(member: ChitMember, place: MoneyPlace, method: string): string | null {
+  if (member.heldByDivisionId !== null) {
+    if (place.kind !== "OWN_DIVISION" || place.id !== member.heldByDivisionId || method !== IN_BOOKS) {
+      return `${member.name} is held by our own division: its money moves inside the books, not through a bank or drawer.`;
+    }
+    return null;
+  }
+  if (place.kind === "OWN_DIVISION" || method === IN_BOOKS) return "Only a ticket held by our own division moves money inside the books.";
+  return null;
+}
 
 /** A business bank that can send or receive, or an active cash drawer; the method must fit it. */
 async function checkPlace(conn: PoolConnection, businessId: number, place: MoneyPlace, method: string): Promise<void> {
+  if (place.kind === "OWN_DIVISION") return; // checked by ownTicketProblem against the ticket
   if (!METHODS.has(method)) throw new ChitStop("Choose how the money moved.");
   if (place.kind === "CASH") {
     if (method !== "CASH") throw new ChitStop("A cash drawer takes cash only.");
@@ -153,17 +242,29 @@ export type SaveOutcome = { state: "saved" | "already"; id: number; no: string }
 
 // -------------------------------------------------------------------------------- a month's lift
 
-export type LiftInput = { groupId: number; month: number; memberId: number; date: string; place: MoneyPlace; method: string; reference: string; opKey: string | null };
+/** `feePct` (2 Jan 2027, 161): a group run for the chit holder: the month's fee in hundredths of a percent of the chit value. */
+export type LiftInput = { groupId: number; month: number; memberId: number; date: string; place: MoneyPlace; method: string; reference: string; opKey: string | null; feePct?: number | null };
 
-/** Compares a lift found under the form's reference with what this form asks for. */
-export const compareLift = (conn: Pick<Pool, "execute"> | PoolConnection, businessId: number, used: UsedOperation, l: LiftInput) =>
-  checkSavedRecord(conn as PoolConnection, "acct_chit_lifts", businessId, used.recordId, {
+/**
+ * Compares a lift found under the form's reference with what this form asks for.
+ * Change (2 Jan 2027, 161): the month's fee too, when the form carries one (worked out from the group's chit value),
+ * so a second press with another percentage is never taken as the same lift.
+ */
+export async function compareLift(conn: Pick<Pool, "execute"> | PoolConnection, businessId: number, used: UsedOperation, l: LiftInput) {
+  const fields: Parameters<typeof checkSavedRecord>[4] = {
     group_id: field.id(l.groupId), month_no: field.id(l.month), member_id: field.id(l.memberId), lift_date: field.date(l.date),
     paid_from: field.text(l.place.kind), payment_method: field.text(l.method),
     bank_account_id: field.id(l.place.kind === "BANK" ? l.place.id : null, l.place.kind === "BANK"), cash_account_id: field.id(l.place.kind === "CASH" ? l.place.id : null, l.place.kind === "CASH"),
     status: field.text("RECORDED"),
-  }, { label: `Lift ${used.recordNo ?? ""}`.trim(), type: "CHIT_LIFT", usedType: used.recordType,
-    words: { group_id: "group", month_no: "month", member_id: "member", lift_date: "date", paid_from: "paid from", payment_method: "how", bank_account_id: "bank", cash_account_id: "cash drawer", status: "status" } });
+  };
+  if (l.feePct != null) {
+    const [g] = await (conn as PoolConnection).execute<Row[]>(`SELECT chit_value FROM acct_chit_groups WHERE legal_business_id = ? AND id = ?`, [businessId, l.groupId]);
+    if (g.length === 1) fields.fee_amount = field.money(feeFor(toPaise(String(g[0].chit_value)), l.feePct));
+  }
+  return checkSavedRecord(conn as PoolConnection, "acct_chit_lifts", businessId, used.recordId, fields,
+    { label: `Lift ${used.recordNo ?? ""}`.trim(), type: "CHIT_LIFT", usedType: used.recordType,
+      words: { group_id: "group", month_no: "month", member_id: "member", lift_date: "date", paid_from: "paid from", payment_method: "how", bank_account_id: "bank", cash_account_id: "cash drawer", status: "status", fee_amount: "fee" } });
+}
 
 /**
  * Records a month's lift: the next month in order, a named ticket that has not lifted. The chit value less the
@@ -196,6 +297,16 @@ export async function recordChitLift(pool: Pool, actor: Actor, l: LiftInput): Pr
     if (lifter.liftedMonth !== null) throw new ChitStop(`${lifter.name} already lifted in month ${lifter.liftedMonth}.`);
     const month = schedule.find((m) => m.month === l.month) as ChitMonth;
     const money = liftMoney(month, named);
+    // 2 Jan 2027 (161): run for the chit holder: the month's fee is typed each month; only it is income.
+    let split: { fee: bigint; holder: bigint } | null = null;
+    if (group.runFor === "HOLDER") {
+      if (l.feePct == null) throw new ChitStop("Type this month's fee percentage (0 if none).");
+      const s = holderSplit(money.income, feeFor(group.value, l.feePct));
+      if (typeof s === "string") throw new ChitStop(s);
+      split = s;
+    } else if (l.feePct != null) throw new ChitStop("This chit's leftover is the business's income; it takes no fee.");
+    const ownProblem = ownTicketProblem(lifter, l.place, l.method);
+    if (ownProblem) throw new ChitStop(ownProblem);
     await checkPlace(conn, actor.legal_business_id, l.place, l.method);
     if (l.place.kind === "CASH") {
       const problem = await drawerCashOutProblem(conn, { businessId: actor.legal_business_id, cashAccountId: l.place.id, date: l.date, amountPaise: money.paid });
@@ -211,9 +322,15 @@ export async function recordChitLift(pool: Pool, actor: Actor, l: LiftInput): Pr
       [actor.legal_business_id, l.groupId, l.month, l.memberId, liftNo, l.date, rupeesText(money.payout), rupeesText(money.setOff), rupeesText(money.paid),
         rupeesText(money.dues), (money.income < 0n ? "-" : "") + rupeesText(money.income < 0n ? -money.income : money.income),
         l.method, l.place.kind, l.place.kind === "BANK" ? l.place.id : null, l.place.kind === "CASH" ? l.place.id : null, l.reference.slice(0, 60) || null, l.month, l.memberId, actor.id]);
+    if (split) {
+      const signed = (v: bigint) => (v < 0n ? "-" : "") + rupeesText(v < 0n ? -v : v);
+      await conn.execute(`UPDATE acct_chit_lifts SET fee_amount = ?, holder_amount = ? WHERE legal_business_id = ? AND id = ?`,
+        [rupeesText(split.fee), signed(split.holder), actor.legal_business_id, ins.insertId]);
+    }
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_LIFTED', 'CHIT_GROUP', ?, ?)`,
-      [actor.legal_business_id, actor.id, l.groupId, JSON.stringify({ liftNo, month: l.month, member: lifter.name, payout: rupeesText(money.payout), setOff: rupeesText(money.setOff), paid: rupeesText(money.paid), dues: rupeesText(money.dues) })]);
+      [actor.legal_business_id, actor.id, l.groupId, JSON.stringify({ liftNo, month: l.month, member: lifter.name, payout: rupeesText(money.payout), setOff: rupeesText(money.setOff), paid: rupeesText(money.paid), dues: rupeesText(money.dues),
+        ...(split ? { feePct: l.feePct, fee: rupeesText(split.fee), forHolder: split.holder.toString() } : {}), ...(l.place.kind === "OWN_DIVISION" ? { insideBooks: l.place.id } : {}) })]);
     await recordOperation(conn, actor.legal_business_id, l.opKey, { type: "CHIT_LIFT", id: ins.insertId, no: liftNo, link: `/chits/${l.groupId}?month=${l.month}` });
     return { state: "saved", id: ins.insertId, no: liftNo };
   });
@@ -265,6 +382,8 @@ export async function recordChitReceipt(pool: Pool, actor: Actor, r: ReceiptInpu
     if (!owed) throw new ChitStop("The schedule is not complete.");
     const problem = receiptProblem(r.amount, owed.due, owed.paid);
     if (problem) throw new ChitStop(problem);
+    const ownProblem = ownTicketProblem(member, r.place, r.method);
+    if (ownProblem) throw new ChitStop(ownProblem);
     await checkPlace(conn, actor.legal_business_id, r.place, r.method);
     const no = await nextCode(conn, { table: "acct_chit_receipts", column: "receipt_no", prefix: "CHR-", width: 4, where: "legal_business_id = ?", params: [actor.legal_business_id] });
     const [ins] = await conn.execute<ResultSetHeader>(
@@ -314,6 +433,9 @@ export async function cancelChitLift(pool: Pool, actor: Actor, groupId: number, 
     if (data.receipts.some((x) => x.status === "RECORDED" && x.memberId === lift.memberId && x.month > lift.month)) {
       throw new ChitStop("This member already paid a later month at the lifted rate. Cancel that payment first.");
     }
+    // 2 Jan 2027 (161): the chit holder must not end up paid more than is held for them.
+    const after = holderBalance(live.filter((x) => x.id !== liftId), data.transfers);
+    if (after.left < 0n) throw new ChitStop("More has been transferred to the chit holder than would be held without this lift. Cancel a transfer first.");
     const [lock] = await conn.execute<Row[]>(`SELECT id FROM acct_chit_lifts WHERE legal_business_id = ? AND id = ? AND status = 'RECORDED' FOR UPDATE`, [actor.legal_business_id, liftId]);
     if (lock.length !== 1) throw new ChitStop("That lift is already cancelled.");
     const rev = await autoReverseForEdit(conn, { businessId: actor.legal_business_id, userId: actor.id, sourceType: "CHIT_LIFT", sourceId: liftId, reason: `Cancelled: ${reason.trim().slice(0, 200)}` });
@@ -324,6 +446,79 @@ export async function cancelChitLift(pool: Pool, actor: Actor, groupId: number, 
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_LIFT_CANCELLED', 'CHIT_GROUP', ?, ?)`,
       [actor.legal_business_id, actor.id, groupId, JSON.stringify({ liftNo: lift.liftNo, month: lift.month, reason: reason.trim().slice(0, 300), reversed: rev.reversed })]);
     return lift.liftNo;
+  });
+}
+
+// -------------------------------------------------------------------------------- transfers to the chit holder
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 13:31 "we will transfer to that member", migration 161): money handed over to the
+ * chit holder from what is held for them. Never more than is still held (worked out under the company lock, so two
+ * presses or two people cannot both take the last of it). A cash transfer must be in the drawer on every day from its
+ * date to today. Cancelling reverses its entry in the same transaction.
+ */
+export type HolderPaymentInput = { groupId: number; date: string; amount: bigint | null; place: MoneyPlace; method: string; reference: string; opKey: string | null };
+
+export const compareHolderPayment = (conn: Pick<Pool, "execute"> | PoolConnection, businessId: number, used: UsedOperation, h: HolderPaymentInput) =>
+  checkSavedRecord(conn as PoolConnection, "acct_chit_holder_payments", businessId, used.recordId, {
+    group_id: field.id(h.groupId), payment_date: field.date(h.date), amount: field.money(h.amount), paid_from: field.text(h.place.kind), payment_method: field.text(h.method),
+    bank_account_id: field.id(h.place.kind === "BANK" ? h.place.id : null, h.place.kind === "BANK"), cash_account_id: field.id(h.place.kind === "CASH" ? h.place.id : null, h.place.kind === "CASH"),
+    status: field.text("RECORDED"),
+  }, { label: `Transfer ${used.recordNo ?? ""}`.trim(), type: "CHIT_HOLDER_PAYMENT", usedType: used.recordType,
+    words: { group_id: "group", payment_date: "date", amount: "amount", paid_from: "paid from", payment_method: "how", bank_account_id: "bank", cash_account_id: "cash drawer", status: "status" } });
+
+export async function recordChitHolderPayment(pool: Pool, actor: Actor, h: HolderPaymentInput): Promise<SaveOutcome> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(h.date) || h.date > isoToday()) throw new ChitStop("Check the date (not after today).");
+  if (h.place.kind === "OWN_DIVISION") throw new ChitStop("Choose the bank or cash drawer the money is paid from.");
+  return inTx(pool, actor.legal_business_id, async (conn) => {
+    let used: UsedOperation | null;
+    try { used = await claimRequiredOperation(conn, actor.legal_business_id, h.opKey, actor.id); }
+    catch (e) { if (e instanceof ReferenceRequired) throw new ChitStop(REOPEN_FORM); throw e; }
+    if (used) {
+      const v = await compareHolderPayment(conn, actor.legal_business_id, used, h);
+      if (!v.ok) throw new ChitStop(`This form was saved before${used.recordNo ? ` as ${used.recordNo}` : ""}, but that transfer now differs (${v.reason}). Nothing was saved again.`);
+      return { state: "already", id: used.recordId as number, no: used.recordNo ?? "" };
+    }
+    const data = await lockedGroup(conn, actor.legal_business_id, h.groupId);
+    if (!data.group.has161) throw new ChitStop(NEEDS_161);
+    if (data.group.runFor !== "HOLDER") throw new ChitStop("This chit is not run for a chit holder.");
+    if (h.date < monthStart(data.group.startMonth, 1)) throw new ChitStop("The date is before the chit started.");
+    const bal = holderBalance(data.lifts, data.transfers);
+    const problem = holderTransferProblem(h.amount, bal.left);
+    if (problem) throw new ChitStop(problem);
+    await checkPlace(conn, actor.legal_business_id, h.place, h.method);
+    if (h.place.kind === "CASH") {
+      const cashProblem = await drawerCashOutProblem(conn, { businessId: actor.legal_business_id, cashAccountId: h.place.id, date: h.date, amountPaise: h.amount as bigint });
+      if (cashProblem) throw new ChitStop(cashProblem);
+    }
+    const no = await nextCode(conn, { table: "acct_chit_holder_payments", column: "payment_no", prefix: "CHH-", width: 4, where: "legal_business_id = ?", params: [actor.legal_business_id] });
+    const [ins] = await conn.execute<ResultSetHeader>(
+      `INSERT INTO acct_chit_holder_payments (legal_business_id, group_id, payment_no, payment_date, amount, payment_method, paid_from, bank_account_id, cash_account_id, reference, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [actor.legal_business_id, h.groupId, no, h.date, rupeesText(h.amount as bigint), h.method, h.place.kind,
+        h.place.kind === "BANK" ? h.place.id : null, h.place.kind === "CASH" ? h.place.id : null, h.reference.slice(0, 60) || null, actor.id]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_HOLDER_PAID', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, h.groupId, JSON.stringify({ paymentNo: no, amount: rupeesText(h.amount as bigint), heldBefore: bal.left.toString() })]);
+    await recordOperation(conn, actor.legal_business_id, h.opKey, { type: "CHIT_HOLDER_PAYMENT", id: ins.insertId, no, link: `/chits/${h.groupId}?tab=holder` });
+    return { state: "saved", id: ins.insertId, no };
+  });
+}
+
+/** Cancels a transfer to the chit holder; its entry is reversed on its own date in the same transaction. */
+export async function cancelChitHolderPayment(pool: Pool, actor: Actor, groupId: number, paymentId: number, reason: string): Promise<string> {
+  if (!reason.trim()) throw new ChitStop("Say why it is cancelled.");
+  return inTx(pool, actor.legal_business_id, async (conn) => {
+    const [r] = await conn.execute<Row[]>(`SELECT payment_no, status FROM acct_chit_holder_payments WHERE legal_business_id = ? AND group_id = ? AND id = ? FOR UPDATE`, [actor.legal_business_id, groupId, paymentId]);
+    if (r.length !== 1) throw new ChitStop("That transfer was not found.");
+    if (String(r[0].status) !== "RECORDED") throw new ChitStop("That transfer is already cancelled.");
+    const rev = await autoReverseForEdit(conn, { businessId: actor.legal_business_id, userId: actor.id, sourceType: "CHIT_HOLDER_PAYMENT", sourceId: paymentId, reason: `Cancelled: ${reason.trim().slice(0, 200)}` });
+    if (!rev.ok) throw new ChitStop(rev.reason === "period-closed" ? "Its month is closed in the books; reopen the month first. Nothing changed." : "Its entry in the books could not be reversed. Nothing changed.");
+    await conn.execute(`UPDATE acct_chit_holder_payments SET status = 'CANCELLED', cancel_reason = ? WHERE legal_business_id = ? AND id = ?`, [reason.trim().slice(0, 300), actor.legal_business_id, paymentId]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_HOLDER_PAYMENT_CANCELLED', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify({ paymentNo: String(r[0].payment_no), reason: reason.trim().slice(0, 300), reversed: rev.reversed })]);
+    return String(r[0].payment_no);
   });
 }
 
