@@ -45,6 +45,7 @@ import {
   chitLiftEntry,
   chitReceiptEntry,
   chitHolderPaymentEntry,
+  chitRefundEntry,
   cashTakenEntry,
   cashDepositEntry,
   changeSettlementEntry,
@@ -132,6 +133,7 @@ const SOURCE_ORDER: SourceType[] = [
   "CHIT_LIFT",
   "CHIT_RECEIPT",
   "CHIT_HOLDER_PAYMENT",
+  "CHIT_REFUND",
 ];
 
 const str = (v: unknown): string => String(v ?? "");
@@ -855,6 +857,28 @@ export async function buildLedgerDrafts(
         id: Number(r.id), receiptNo: str(r.receipt_no), groupName: str(r.group_name), memberName: str(r.member_name), monthNo: Number(r.month_no),
         date: str(r.d), amount: str(r.amount), dims: dims(r.division_id, null), settlement, ownDivisionId: ownDivision,
       });
+    });
+  }
+  // Money returned to chit members (2 Jan 2027, migration 162). Before 162 the table does not exist: none.
+  for (const f of await selectOptional(
+    conn,
+    `SELECT f.id, f.refund_no, DATE_FORMAT(f.refund_date, '%Y-%m-%d') AS d, f.amount, f.paid_from, f.bank_account_id, f.cash_account_id, f.member_id,
+            g.group_name, g.division_id, m.member_name
+       FROM acct_chit_refunds f
+       JOIN acct_chit_groups g ON g.legal_business_id = f.legal_business_id AND g.id = f.group_id
+       JOIN acct_chit_members m ON m.legal_business_id = f.legal_business_id AND m.id = f.member_id
+      WHERE f.legal_business_id = ? AND f.status = 'RECORDED' ORDER BY f.refund_date, f.id`,
+    [businessId]
+  )) {
+    const label = `Chit refund ${str(f.refund_no)}`;
+    add(label, () => {
+      const own = str(f.paid_from) === "OWN_DIVISION";
+      const ownDivision = own ? ownTicket.get(Number(f.member_id)) ?? null : null;
+      if (own && ownDivision === null) throw new Error(`${label}: returned inside the books, but the ticket is not held by one of our divisions`);
+      const bank = str(f.paid_from) === "BANK";
+      const settlement = own ? null : settle(label, bank ? "BANK" : "CASH", bank ? f.bank_account_id : null, bank ? null : f.cash_account_id);
+      if (!own && !settlement) return null;
+      return chitRefundEntry({ id: Number(f.id), refundNo: str(f.refund_no), groupName: str(f.group_name), memberName: str(f.member_name), date: str(f.d), amount: str(f.amount), dims: dims(f.division_id, null), settlement, ownDivisionId: ownDivision });
     });
   }
   // Money transferred to the chit holder (2 Jan 2027, migration 161). Before 161 the table does not exist: none.

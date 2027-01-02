@@ -207,6 +207,14 @@ export async function loadCashMovements(
         AND ((payment_date > ? AND payment_date <= ?) OR (payment_date <= ? AND created_at > ?))`,
     "OUT", (r) => `Chit money given to the chit holder, ${r.payment_no}`, true
   );
+  // Change (2 Jan 2027, migration 162): chit money returned to a member in cash. Before 162 the table does not exist.
+  await run(
+    `SELECT DATE_FORMAT(refund_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, refund_no
+       FROM acct_chit_refunds
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_from = 'CASH' AND status = 'RECORDED'
+        AND ((refund_date > ? AND refund_date <= ?) OR (refund_date <= ? AND created_at > ?))`,
+    "OUT", (r) => `Chit money returned to a member, ${r.refund_no}`, true
+  );
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 

@@ -118,7 +118,8 @@ export type SourceType =
   | "TAX_CHALLAN"
   | "CHIT_LIFT"
   | "CHIT_RECEIPT"
-  | "CHIT_HOLDER_PAYMENT";
+  | "CHIT_HOLDER_PAYMENT"
+  | "CHIT_REFUND";
 
 export type Dimensions = {
   divisionId: number | null;
@@ -1091,6 +1092,27 @@ export function chitReceiptEntry(r: {
       ? debit(ACCOUNT.CHIT_TICKETS, amount, { divisionId: own, branchId: null }, `${memo} (paid by our own ticket, inside the books)`)
       : debit(settlementAccount(r.settlement as Settlement), amount, lineDims(r.settlement as Settlement, r.dims), memo),
     credit(ACCOUNT.CHIT_DUES, amount, r.dims, memo),
+  ]);
+}
+
+/**
+ * Money returned to a chit member (2 Jan 2027, owner 18:02, migration 162), before the first lift (a chitti that did
+ * not start): the members' payments were credited to the chit dues, so the return debits them back; the bank or
+ * drawer goes down. Our own division's ticket gets its money back inside the books (1145 down in that division).
+ */
+export function chitRefundEntry(r: {
+  id: number; refundNo: string; groupName: string; memberName: string; date: string; amount: string; dims: Dimensions;
+  settlement: Settlement | null; ownDivisionId?: number | null;
+}): JournalDraft {
+  const own = r.ownDivisionId ?? null;
+  if (own === null && r.settlement?.kind !== "ACCOUNT") throw new Error(`Chit refund ${r.id}: paid from a business bank or cash only`);
+  const amount = parseMoney(r.amount);
+  const memo = `Chit ${r.groupName} ${r.refundNo}: money returned to ${r.memberName}`;
+  return makeDraft("CHIT_REFUND", r.id, r.date, memo, [
+    debit(ACCOUNT.CHIT_DUES, amount, r.dims, memo),
+    own !== null
+      ? credit(ACCOUNT.CHIT_TICKETS, amount, { divisionId: own, branchId: null }, `${memo} (our own ticket, inside the books)`)
+      : credit(settlementAccount(r.settlement as Settlement), amount, lineDims(r.settlement as Settlement, r.dims), memo),
   ]);
 }
 

@@ -24,6 +24,7 @@ type Props = {
     why?: string;
     no?: string;
     ref?: string;
+    chit?: string;
   }>;
 };
 
@@ -31,6 +32,9 @@ const categories = EXPENSE_CATEGORIES;
 
 const messages: Record<string, string> = {
   created: "Expense saved successfully.",
+  // 2 Jan 2027 (migration 162): an expense for a chitti.
+  "chit-division": "Not saved: an expense for a chitti must be booked to that chitti's division (or one of its branches). Open it again from the chitti's page.",
+  "needs-162": "Not saved: expenses for a chitti need the database step 162_chit_cancel_refunds_member_details. Paste it in the phpMyAdmin SQL tab, then try again.",
   "invalid-gst": "Please check the GST boxes: claiming GST back needs the seller's 15-character GSTIN, and the rate must be a number.",
   invalid: "Please check the expense details. The name of the person or shop paid is needed.",
   "choose-branch": "Only the owner or the accountant (for the whole group) can book a cost to the whole group or division. Pick your branch.",
@@ -91,7 +95,19 @@ async function ExpensesContent({ searchParams }: Props) {
   const user = await requireAccess("expenses");
   const [brand, activeDivision] = await Promise.all([getBrand(user.legal_business_id), getActiveDivision(user)]);
   const businessId = user.legal_business_id;
-  const { result, id, why, no, ref } = await searchParams;
+  const { result, id, why, no, ref, chit } = await searchParams;
+  /*
+   * Author: Ravi Shanker Vidapalapati
+   * Change (2 Jan 2027, owner 18:02, migration 162): opened from a chitti's "Spent for this chitti", the form names the
+   * chitti (banner and a hidden field) when it is this company's and in the division worked in. Before: not there.
+   * The save checks it again.
+   */
+  let forChit: { id: number; name: string; groupNo: string } | null = null;
+  if (chit && /^[1-9]\d{0,9}$/.test(chit)) {
+    const [cg] = await db.execute<RowDataPacket[]>(`SELECT id, group_no, group_name, division_id FROM acct_chit_groups WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, Number(chit)])
+      .catch((e) => { if ((e as { code?: string }).code === "ER_NO_SUCH_TABLE") return [[]] as unknown as [RowDataPacket[]]; throw e; });
+    if (cg.length === 1 && Number(cg[0].division_id) === activeDivision.id) forChit = { id: Number(cg[0].id), name: String(cg[0].group_name), groupNo: String(cg[0].group_no) };
+  }
 
   const [banks] = await db.execute<RowDataPacket[]>(
     `SELECT
@@ -279,6 +295,12 @@ async function ExpensesContent({ searchParams }: Props) {
         >
           {/* Author: Ravi Shanker Vidapalapati (14 Dec 2026, tracker 1.55, review D2-02): one-time token; a double tap above the limit sends one approval request. */}
           <input type="hidden" name="submit_token" value={randomUUID()} />
+          {forChit && (
+            <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 8, padding: "10px 14px" }}>
+              <input type="hidden" name="chit_group_id" value={forChit.id} />
+              <strong>For chitti {forChit.name}</strong> ({forChit.groupNo}). It will show on that chitti&rsquo;s statement. <Link href={`/chits/${forChit.id}`}>Back to the chitti</Link>
+            </div>
+          )}
           <ExpenseAllocationFields
             groupName={brand.groupName}
             division={activeDivision}

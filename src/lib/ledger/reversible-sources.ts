@@ -13,6 +13,7 @@ export const APP_POSTED_SOURCES = [
   "TAX_CHALLAN", // tracker 1.61 part C (16 Dec 2026): income tax paid from the business
   "CHIT_LIFT", "CHIT_RECEIPT", // 1 Jan 2027, migration 159: chit funds run by the business
   "CHIT_HOLDER_PAYMENT", // 2 Jan 2027, migration 161: money transferred to the chit holder
+  "CHIT_REFUND", // 2 Jan 2027, migration 162: money returned to a chit member
 ] as const;
 
 export const isAppPostedSource = (source: string | null): boolean =>

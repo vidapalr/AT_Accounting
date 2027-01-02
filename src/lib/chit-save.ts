@@ -19,10 +19,12 @@ import { autoReverseForEdit } from "@/lib/ledger/reverse-in-tx";
 import { rupeesText } from "@/lib/sale-payments";
 import { toPaise } from "@/lib/reports/money";
 import {
+  cancelProblem, cleanMemberDetails, netPaid, panHint, refundProblem,
   feeFor, groupProblem, holderBalance, holderSplit, holderTransferProblem, liftMoney, monthStart, nextLiftMonth, receiptProblem, scheduleProblem, ticketDue,
   type ChitMonth, type ChitTicket, type GroupInput,
 } from "@/lib/chit";
-import { loadChitGroup, NEEDS_161, paidForMonth, type ChitMember } from "@/lib/chit-data";
+import { loadChitGroup, NEEDS_161, NEEDS_162, paidForMonth, type ChitMember } from "@/lib/chit-data";
+import { sealSecret } from "@/lib/secret-box";
 
 type Row = RowDataPacket & Record<string, unknown>;
 export type Actor = { id: number; legal_business_id: number };
@@ -118,6 +120,7 @@ export async function saveChitSchedule(pool: Pool, actor: Actor, groupId: number
     const data = await lockedGroup(conn, actor.legal_business_id, groupId);
     const problem = scheduleProblem(rows, data.group.months);
     if (problem) throw new ChitStop(problem);
+    if (data.group.status !== "ACTIVE") throw new ChitStop("This chitti is not running, so its schedule cannot change.");
     if (data.lifts.some((l) => l.status === "RECORDED") || data.receipts.some((r) => r.status === "RECORDED")) {
       throw new ChitStop("The schedule cannot change once a lift or a payment is recorded: the dues already worked out would change.");
     }
@@ -284,7 +287,7 @@ export async function recordChitLift(pool: Pool, actor: Actor, l: LiftInput): Pr
     }
     const data = await lockedGroup(conn, actor.legal_business_id, l.groupId);
     const { group, schedule, members } = data;
-    if (group.status !== "ACTIVE") throw new ChitStop("This chit group is closed.");
+    if (group.status !== "ACTIVE") throw new ChitStop(group.status === "CANCELLED" ? "This chitti is cancelled." : "This chit group is closed.");
     if (schedule.length !== group.months) throw new ChitStop("The schedule is not complete.");
     const named = members.filter((m) => m.status === "ACTIVE");
     if (named.length !== group.members) throw new ChitStop(`Name all ${group.members} tickets before the first lift (${named.length} named).`);
@@ -373,7 +376,7 @@ export async function recordChitReceipt(pool: Pool, actor: Actor, r: ReceiptInpu
       return { state: "already", id: used.recordId as number, no: used.recordNo ?? "" };
     }
     const data = await lockedGroup(conn, actor.legal_business_id, r.groupId);
-    if (data.group.status !== "ACTIVE") throw new ChitStop("This chit group is closed.");
+    if (data.group.status !== "ACTIVE") throw new ChitStop(data.group.status === "CANCELLED" ? "This chitti is cancelled." : "This chit group is closed.");
     const member = data.members.find((m) => m.id === r.memberId && m.status === "ACTIVE");
     if (!member) throw new ChitStop("Choose a member of this group.");
     if (!Number.isInteger(r.month) || r.month < 1 || r.month > data.group.months) throw new ChitStop(`Choose a month from 1 to ${data.group.months}.`);
@@ -408,6 +411,17 @@ export async function cancelChitReceipt(pool: Pool, actor: Actor, groupId: numbe
     const [r] = await conn.execute<Row[]>(`SELECT receipt_no, status FROM acct_chit_receipts WHERE legal_business_id = ? AND group_id = ? AND id = ? FOR UPDATE`, [actor.legal_business_id, groupId, receiptId]);
     if (r.length !== 1) throw new ChitStop("That payment was not found.");
     if (String(r[0].status) !== "RECORDED") throw new ChitStop("That payment is already cancelled.");
+    /*
+     * Change (2 Jan 2027, migration 162), Ravi Shanker Vidapalapati. Before: any recorded payment could be cancelled.
+     * Now: not in a cancelled chitti (its money was settled by refunds), and not when the member would then have been
+     * given back more than they paid in (cancel the refund first). Why: money returned must match money received.
+     */
+    const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    if (data.group.status === "CANCELLED") throw new ChitStop("This chitti is cancelled; its payments stay as they are.");
+    const rec = data.receipts.find((x) => x.id === receiptId);
+    if (rec && netPaid(rec.memberId, data.receipts.filter((x) => x.id !== receiptId), data.refunds) < 0n) {
+      throw new ChitStop("Money was already returned to this member for this payment. Cancel that refund first.");
+    }
     const rev = await autoReverseForEdit(conn, { businessId: actor.legal_business_id, userId: actor.id, sourceType: "CHIT_RECEIPT", sourceId: receiptId, reason: `Cancelled: ${reason.trim().slice(0, 200)}` });
     if (!rev.ok) throw new ChitStop(rev.reason === "period-closed" ? "Its month is closed in the books; reopen the month first. Nothing changed." : "Its entry in the books could not be reversed. Nothing changed.");
     await conn.execute(`UPDATE acct_chit_receipts SET status = 'CANCELLED', cancel_reason = ? WHERE legal_business_id = ? AND id = ?`, [reason.trim().slice(0, 300), actor.legal_business_id, receiptId]);
@@ -519,6 +533,134 @@ export async function cancelChitHolderPayment(pool: Pool, actor: Actor, groupId:
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_HOLDER_PAYMENT_CANCELLED', 'CHIT_GROUP', ?, ?)`,
       [actor.legal_business_id, actor.id, groupId, JSON.stringify({ paymentNo: String(r[0].payment_no), reason: reason.trim().slice(0, 300), reversed: rev.reversed })]);
     return String(r[0].payment_no);
+  });
+}
+
+// -------------------------------------------------------------------------------- member details, refunds, cancel
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 18:02, migration 162).
+ * - Member details: emergency phone, address, the last 4 digits of the Aadhaar number (never the full number) and the
+ *   PAN (encrypted with the app's key; an empty PAN box keeps the saved one, "remove" clears it). All optional.
+ * - Money returned: only before the first lift, never more than the member paid in (worked out under the company lock,
+ *   so two presses or two people cannot both return the same money); cash must be in the drawer from its date to today;
+ *   our own division's ticket is returned inside the books. Cancelling one reverses its entry.
+ * - Cancel a chitti: only before any lift and once every member's money is returned; saved with the reason.
+ */
+export const PAN_PURPOSE = "chit-member-pan";
+
+export async function saveChitMemberDetails(pool: Pool, actor: Actor, groupId: number, memberId: number,
+  typed: { emergencyPhone: string; address: string; aadhaar: string; pan: string; removePan: boolean }): Promise<void> {
+  await inTx(pool, actor.legal_business_id, async (conn) => {
+    const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    if (!data.group.has162) throw new ChitStop(NEEDS_162);
+    const m = data.members.find((x) => x.id === memberId);
+    if (!m) throw new ChitStop("That member was not found in this chitti.");
+    const d = cleanMemberDetails(typed, m.ticketNo);
+    if (typeof d === "string") throw new ChitStop(d);
+    let sealed: Buffer | null | undefined; // undefined: keep what is saved
+    if (typed.removePan) sealed = null;
+    else if (d.pan) {
+      try { sealed = sealSecret(d.pan, PAN_PURPOSE); }
+      catch { throw new ChitStop("The PAN cannot be saved: the server's encryption key is not set. The other details were not saved either."); }
+    }
+    await conn.execute(`UPDATE acct_chit_members SET emergency_phone = ?, address = ?, aadhaar_last4 = ? WHERE legal_business_id = ? AND id = ?`,
+      [d.emergencyPhone, d.address, d.aadhaarLast4, actor.legal_business_id, memberId]);
+    if (sealed !== undefined) {
+      await conn.execute(`UPDATE acct_chit_members SET pan_sealed = ?, pan_hint = ? WHERE legal_business_id = ? AND id = ?`,
+        [sealed, sealed && d.pan ? panHint(d.pan) : null, actor.legal_business_id, memberId]);
+    }
+    // History without the PAN or Aadhaar digits themselves.
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_MEMBER_DETAILS', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify({ ticket: m.ticketNo, emergencyPhone: !!d.emergencyPhone, address: !!d.address, aadhaar: !!d.aadhaarLast4, pan: typed.removePan ? "removed" : d.pan ? "changed" : "kept" })]);
+  });
+}
+
+export type RefundInput = { groupId: number; memberId: number; date: string; amount: bigint | null; place: MoneyPlace; method: string; reference: string; opKey: string | null };
+
+export const compareRefund = (conn: Pick<Pool, "execute"> | PoolConnection, businessId: number, used: UsedOperation, r: RefundInput) =>
+  checkSavedRecord(conn as PoolConnection, "acct_chit_refunds", businessId, used.recordId, {
+    group_id: field.id(r.groupId), member_id: field.id(r.memberId), refund_date: field.date(r.date), amount: field.money(r.amount),
+    paid_from: field.text(r.place.kind), payment_method: field.text(r.method),
+    bank_account_id: field.id(r.place.kind === "BANK" ? r.place.id : null, r.place.kind === "BANK"), cash_account_id: field.id(r.place.kind === "CASH" ? r.place.id : null, r.place.kind === "CASH"),
+    status: field.text("RECORDED"),
+  }, { label: `Refund ${used.recordNo ?? ""}`.trim(), type: "CHIT_REFUND", usedType: used.recordType,
+    words: { group_id: "group", member_id: "member", refund_date: "date", amount: "amount", paid_from: "paid from", payment_method: "how", bank_account_id: "bank", cash_account_id: "cash drawer", status: "status" } });
+
+export async function recordChitRefund(pool: Pool, actor: Actor, r: RefundInput): Promise<SaveOutcome> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date) || r.date > isoToday()) throw new ChitStop("Check the date (not after today).");
+  return inTx(pool, actor.legal_business_id, async (conn) => {
+    let used: UsedOperation | null;
+    try { used = await claimRequiredOperation(conn, actor.legal_business_id, r.opKey, actor.id); }
+    catch (e) { if (e instanceof ReferenceRequired) throw new ChitStop(REOPEN_FORM); throw e; }
+    if (used) {
+      const v = await compareRefund(conn, actor.legal_business_id, used, r);
+      if (!v.ok) throw new ChitStop(`This form was saved before${used.recordNo ? ` as ${used.recordNo}` : ""}, but that refund now differs (${v.reason}). Nothing was saved again.`);
+      return { state: "already", id: used.recordId as number, no: used.recordNo ?? "" };
+    }
+    const data = await lockedGroup(conn, actor.legal_business_id, r.groupId);
+    if (!data.group.has162) throw new ChitStop(NEEDS_162);
+    if (data.group.status !== "ACTIVE") throw new ChitStop("This chitti is not running.");
+    const member = data.members.find((m) => m.id === r.memberId);
+    if (!member) throw new ChitStop("Choose a member of this chitti.");
+    const paidIn = netPaid(member.id, data.receipts, data.refunds);
+    const problem = refundProblem(r.amount, paidIn, data.lifts.some((l) => l.status === "RECORDED"));
+    if (problem) throw new ChitStop(problem);
+    const firstPaid = data.receipts.filter((x) => x.status === "RECORDED" && x.memberId === member.id).map((x) => x.date).sort()[0];
+    if (firstPaid && r.date < firstPaid) throw new ChitStop(`The date is before this member's first payment (${firstPaid}).`);
+    const ownProblem = ownTicketProblem(member, r.place, r.method);
+    if (ownProblem) throw new ChitStop(ownProblem);
+    await checkPlace(conn, actor.legal_business_id, r.place, r.method);
+    if (r.place.kind === "CASH") {
+      const cashProblem = await drawerCashOutProblem(conn, { businessId: actor.legal_business_id, cashAccountId: r.place.id, date: r.date, amountPaise: r.amount as bigint });
+      if (cashProblem) throw new ChitStop(cashProblem);
+    }
+    const no = await nextCode(conn, { table: "acct_chit_refunds", column: "refund_no", prefix: "CHF-", width: 4, where: "legal_business_id = ?", params: [actor.legal_business_id] });
+    const [ins] = await conn.execute<ResultSetHeader>(
+      `INSERT INTO acct_chit_refunds (legal_business_id, group_id, member_id, refund_no, refund_date, amount, payment_method, paid_from, bank_account_id, cash_account_id, reference, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [actor.legal_business_id, r.groupId, r.memberId, no, r.date, rupeesText(r.amount as bigint), r.method, r.place.kind,
+        r.place.kind === "BANK" ? r.place.id : null, r.place.kind === "CASH" ? r.place.id : null, r.reference.slice(0, 60) || null, actor.id]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_REFUNDED', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, r.groupId, JSON.stringify({ refundNo: no, member: member.name, amount: rupeesText(r.amount as bigint), paidInBefore: paidIn.toString() })]);
+    await recordOperation(conn, actor.legal_business_id, r.opKey, { type: "CHIT_REFUND", id: ins.insertId, no, link: `/chits/${r.groupId}?tab=member&member=${r.memberId}` });
+    return { state: "saved", id: ins.insertId, no };
+  });
+}
+
+/** Cancels a refund entered by mistake (the money was not returned); its entry is reversed in the same transaction. */
+export async function cancelChitRefund(pool: Pool, actor: Actor, groupId: number, refundId: number, reason: string): Promise<string> {
+  if (!reason.trim()) throw new ChitStop("Say why it is cancelled.");
+  return inTx(pool, actor.legal_business_id, async (conn) => {
+    const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    if (data.group.status === "CANCELLED") throw new ChitStop("This chitti is cancelled; its refunds stay as they are.");
+    const [r] = await conn.execute<Row[]>(`SELECT refund_no, status FROM acct_chit_refunds WHERE legal_business_id = ? AND group_id = ? AND id = ? FOR UPDATE`, [actor.legal_business_id, groupId, refundId]);
+    if (r.length !== 1) throw new ChitStop("That refund was not found.");
+    if (String(r[0].status) !== "RECORDED") throw new ChitStop("That refund is already cancelled.");
+    const rev = await autoReverseForEdit(conn, { businessId: actor.legal_business_id, userId: actor.id, sourceType: "CHIT_REFUND", sourceId: refundId, reason: `Cancelled: ${reason.trim().slice(0, 200)}` });
+    if (!rev.ok) throw new ChitStop(rev.reason === "period-closed" ? "Its month is closed in the books; reopen the month first. Nothing changed." : "Its entry in the books could not be reversed. Nothing changed.");
+    await conn.execute(`UPDATE acct_chit_refunds SET status = 'CANCELLED', cancel_reason = ? WHERE legal_business_id = ? AND id = ?`, [reason.trim().slice(0, 300), actor.legal_business_id, refundId]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_REFUND_CANCELLED', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify({ refundNo: String(r[0].refund_no), reason: reason.trim().slice(0, 300), reversed: rev.reversed })]);
+    return String(r[0].refund_no);
+  });
+}
+
+export async function cancelChitGroup(pool: Pool, actor: Actor, groupId: number, reason: string): Promise<void> {
+  if (!reason.trim()) throw new ChitStop("Say why the chitti is cancelled.");
+  await inTx(pool, actor.legal_business_id, async (conn) => {
+    const data = await lockedGroup(conn, actor.legal_business_id, groupId);
+    if (!data.group.has162) throw new ChitStop(NEEDS_162);
+    const problem = cancelProblem({ status: data.group.status, lifts: data.lifts, members: data.members, receipts: data.receipts, refunds: data.refunds });
+    if (problem) throw new ChitStop(problem);
+    await conn.execute(`UPDATE acct_chit_groups SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE legal_business_id = ? AND id = ? AND status = 'ACTIVE'`,
+      [reason.trim().slice(0, 300), actor.id, actor.legal_business_id, groupId]);
+    await conn.execute(
+      `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_GROUP_CANCELLED', 'CHIT_GROUP', ?, ?)`,
+      [actor.legal_business_id, actor.id, groupId, JSON.stringify({ groupNo: data.group.groupNo, reason: reason.trim().slice(0, 300), refunds: data.refunds.filter((x) => x.status === "RECORDED").length })]);
   });
 }
 
