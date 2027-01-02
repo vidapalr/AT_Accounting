@@ -11,6 +11,10 @@ export default function DivisionSwitcher({
   activeId: number;
 }) {
   const pathname = usePathname();
+  // Change (2 Jan 2027, owner 17:15 "now we got two dropdowns"), Ravi Shanker Vidapalapati: Before: shown on every page,
+  // so the dashboards had this box and their own "Show" box. Now: hidden on the dashboards, whose "Show" box also sets
+  // the division worked in; every other page keeps this box.
+  if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) return null;
   return (
     <form action={setActiveDivisionAction} style={{ display: "flex", alignItems: "center", gap: 8 }}>
       <input type="hidden" name="back" value={pathname} />

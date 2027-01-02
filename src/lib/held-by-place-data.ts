@@ -53,29 +53,46 @@ export async function loadHeldLines(businessId: number, to: string, q: Pick<type
  * Created (2 Jan 2027, owner 2 Jan 13:31): the books lines of each of the group's own bank accounts and cash drawers, by
  * division, dated up to `to` (posted entries; a reversal is an entry of its own and takes its amount off from its
  * date). Rules in bank-by-division.ts. An unreadable amount stops the page (never taken as zero).
+ * Change (2 Jan 2027, owner 17:15 "the pages are not loading"): Before: the bank and drawer names were joined in one
+ * SQL UNION; the live database keeps those two tables in different text collations, and MariaDB refuses such a UNION
+ * ("Illegal mix of collations"), so the division dashboard and Bank balance by division failed on live. Now: the names
+ * are read in two separate queries and joined here; the lines are read by books account id only (numbers, no text).
+ * A books account used by both a bank and a drawer is still counted once.
  */
 export async function loadBankByDivision(businessId: number, to: string, q: Pick<typeof db, "execute"> = db) {
+  const [banks] = await q.execute<Row[]>(
+    `SELECT gl_account_id AS id, bank_name, account_number_last4, account_label
+       FROM acct_bank_accounts WHERE legal_business_id = ? AND ownership_type <> 'INVESTOR' AND gl_account_id IS NOT NULL ORDER BY id`,
+    [businessId]
+  );
+  const [drawers] = await q.execute<Row[]>(
+    `SELECT gl_account_id AS id, cash_name FROM acct_cash_accounts WHERE legal_business_id = ? AND gl_account_id IS NOT NULL ORDER BY id`,
+    [businessId]
+  );
+  const names = new Map<number, string>();
+  for (const b of banks) {
+    const name = `${String(b.bank_name ?? "").trim()} ${b.account_number_last4 ? `…${String(b.account_number_last4)}` : String(b.account_label ?? "")}`.trim();
+    if (!names.has(Number(b.id))) names.set(Number(b.id), name);
+  }
+  for (const d of drawers) if (!names.has(Number(d.id))) names.set(Number(d.id), `Cash: ${String(d.cash_name ?? "").trim()}`);
+  const ids = [...names.keys()];
+  const [dv] = await q.execute<Row[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ?`, [businessId]);
+  const divisionNames = new Map(dv.map((d) => [Number(d.id), String(d.name)]));
+  if (ids.length === 0) return { lines: [], divisionNames };
   const [rows] = await q.execute<Row[]>(
-    `SELECT l.account_id, a.name AS account_name, l.division_id, CAST(SUM(l.debit) AS CHAR) AS debit, CAST(SUM(l.credit) AS CHAR) AS credit
+    `SELECT l.account_id, l.division_id, CAST(SUM(l.debit) AS CHAR) AS debit, CAST(SUM(l.credit) AS CHAR) AS credit
        FROM acct_journal_lines l
        JOIN acct_journal_entries j ON j.id = l.journal_entry_id AND j.legal_business_id = l.legal_business_id
-       JOIN (SELECT id, MIN(name) AS name FROM (   -- one row per books account, even if a bank and a drawer shared one (never counted twice)
-               SELECT gl_account_id AS id, CONCAT(bank_name, ' ', COALESCE(CONCAT('…', account_number_last4), account_label, '')) AS name
-                 FROM acct_bank_accounts WHERE legal_business_id = ? AND ownership_type <> 'INVESTOR' AND gl_account_id IS NOT NULL
-               UNION ALL
-               SELECT gl_account_id, CONCAT('Cash: ', cash_name) FROM acct_cash_accounts WHERE legal_business_id = ? AND gl_account_id IS NOT NULL) x
-             GROUP BY id) a
-         ON a.id = l.account_id
       WHERE l.legal_business_id = ? AND j.status = 'POSTED' AND j.entry_date <= ?
-      GROUP BY l.account_id, a.name, l.division_id`,
-    [businessId, businessId, businessId, to]
+        AND l.account_id IN (${ids.map(() => "?").join(", ")})
+      GROUP BY l.account_id, l.division_id`,
+    [businessId, to, ...ids]
   );
-  const [dv] = await q.execute<Row[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ?`, [businessId]);
   return {
     lines: rows.map((r) => ({
-      accountId: Number(r.account_id), accountName: String(r.account_name ?? "").trim(),
+      accountId: Number(r.account_id), accountName: names.get(Number(r.account_id)) ?? `Account ${String(r.account_id)}`,
       divisionId: r.division_id === null ? null : Number(r.division_id), debit: paise(r.debit), credit: paise(r.credit),
     })),
-    divisionNames: new Map(dv.map((d) => [Number(d.id), String(d.name)])),
+    divisionNames,
   };
 }

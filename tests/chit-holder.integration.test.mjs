@@ -220,3 +220,23 @@ test("spending by kind for one division only", { skip: !enabled }, async () => {
   assert.deepEqual(all.filter((e) => e.code === "6000").map((e) => e.amount), [1000000n]);
   // A posted journal cannot be deleted (immutable): it is left; this company's figures are only for this test.
 });
+
+// Regression (2 Jan 2027, owner 17:15 "the pages are not loading"): on live the bank and cash tables keep their names in
+// different text collations; the first version joined the two names in one SQL UNION and MariaDB refused it, so the
+// division dashboard and Bank balance by division failed. Here the drawer name is given another collation for the test.
+test("bank by division works when the bank and cash tables use different text collations", { skip: !enabled }, async () => {
+  const [[col]] = await pool.query(
+    `SELECT COLLATION_NAME AS c, IS_NULLABLE AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_cash_accounts' AND COLUMN_NAME = 'cash_name'`);
+  const [[bankCol]] = await pool.query(
+    `SELECT COLLATION_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'acct_bank_accounts' AND COLUMN_NAME = 'bank_name'`);
+  const other = bankCol.c === "utf8mb4_unicode_ci" ? "utf8mb4_general_ci" : "utf8mb4_unicode_ci";
+  await pool.query(`ALTER TABLE acct_cash_accounts MODIFY cash_name VARCHAR(150) CHARACTER SET utf8mb4 COLLATE ${other} NOT NULL`);
+  try {
+    const { lines, divisionNames } = await loadBankByDivision(C, "2026-12-31", pool);
+    const split = splitByDivision(lines, divisionNames);
+    assert.ok(split.some((a) => a.accountId === ACC.bank && a.accountName.startsWith("Canara")));
+    assert.ok(split.some((a) => a.accountId === ACC.cash && a.accountName === "Cash: Chit drawer"));
+  } finally {
+    await pool.query(`ALTER TABLE acct_cash_accounts MODIFY cash_name VARCHAR(150) CHARACTER SET utf8mb4 COLLATE ${col.c} ${col.n === "YES" ? "NULL" : "NOT NULL"}`);
+  }
+});
