@@ -44,6 +44,7 @@ import {
   taxChallanEntry,
   chitLiftEntry,
   chitReceiptEntry,
+  chitHolderPaymentEntry,
   cashTakenEntry,
   cashDepositEntry,
   changeSettlementEntry,
@@ -130,6 +131,7 @@ const SOURCE_ORDER: SourceType[] = [
   "GST_PAYMENT",
   "CHIT_LIFT",
   "CHIT_RECEIPT",
+  "CHIT_HOLDER_PAYMENT",
 ];
 
 const str = (v: unknown): string => String(v ?? "");
@@ -786,15 +788,37 @@ export async function buildLedgerDrafts(
      WHERE l.legal_business_id = ? AND l.status = 'RECORDED' ORDER BY l.lift_date, l.id`,
     [businessId]
   );
+  /*
+   * Change (2 Jan 2027, owner 2 Jan 13:31, migration 161), Ravi Shanker Vidapalapati: a group run for the chit holder
+   * (only the fee is income, the rest is held for the holder) and a ticket held by one of the business's own divisions
+   * (paid in and received inside the books). Read separately, so before 161 every lift still posts as before.
+   * Before: every lift's leftover was income and every payout left a bank or drawer.
+   */
+  const chitExtra = new Map<number, Row>();
+  for (const x of await selectOptional(
+    conn,
+    `SELECT l.id, l.paid_from, l.fee_amount, g.run_for, m.held_by_division_id
+       FROM acct_chit_lifts l
+       JOIN acct_chit_groups g ON g.legal_business_id = l.legal_business_id AND g.id = l.group_id
+       JOIN acct_chit_members m ON m.legal_business_id = l.legal_business_id AND m.id = l.member_id
+      WHERE l.legal_business_id = ? AND l.status = 'RECORDED'`,
+    [businessId]
+  )) chitExtra.set(Number(x.id), x);
   for (const l of chitLifts) {
     const label = `Chit lift ${str(l.lift_no)}`;
     add(label, () => {
+      const x = chitExtra.get(Number(l.id));
+      const own = str(l.paid_from) === "OWN_DIVISION";
+      if (own && (!x || x.held_by_division_id == null)) throw new Error(`${label}: paid inside the books, but the ticket is not held by one of our divisions`);
+      const holder = x && str(x.run_for) === "HOLDER";
+      if (holder && x.fee_amount == null) throw new Error(`${label}: run for the chit holder, but its fee is missing`);
       const bank = str(l.paid_from) === "BANK";
-      const settlement = settle(label, bank ? "BANK" : "CASH", bank ? l.bank_account_id : null, bank ? null : l.cash_account_id);
-      if (!settlement) return null;
+      const settlement = own ? null : settle(label, bank ? "BANK" : "CASH", bank ? l.bank_account_id : null, bank ? null : l.cash_account_id);
+      if (!own && !settlement) return null;
       return chitLiftEntry({
         id: Number(l.id), liftNo: str(l.lift_no), groupName: str(l.group_name), memberName: str(l.member_name), date: str(l.d),
         payout: str(l.payout_amount), setOff: str(l.set_off_amount), dues: str(l.month_dues), dims: dims(l.division_id, null), settlement,
+        ownDivisionId: own ? Number(x?.held_by_division_id) : null, holderFee: holder ? str(x?.fee_amount) : null,
       });
     });
   }
@@ -808,16 +832,47 @@ export async function buildLedgerDrafts(
      WHERE r.legal_business_id = ? AND r.status = 'RECORDED' ORDER BY r.receipt_date, r.id`,
     [businessId]
   );
+  const ownTicket = new Map<number, number>();
+  for (const x of await selectOptional(
+    conn,
+    `SELECT id, held_by_division_id FROM acct_chit_members WHERE legal_business_id = ? AND held_by_division_id IS NOT NULL`,
+    [businessId]
+  )) ownTicket.set(Number(x.id), Number(x.held_by_division_id));
+  const chitReceiptMember = new Map<number, number>();
+  for (const x of await selectOptional(conn, `SELECT id, member_id FROM acct_chit_receipts WHERE legal_business_id = ? AND paid_into = 'OWN_DIVISION'`, [businessId])) {
+    chitReceiptMember.set(Number(x.id), Number(x.member_id));
+  }
   for (const r of chitReceipts) {
     const label = `Chit receipt ${str(r.receipt_no)}`;
     add(label, () => {
+      const own = str(r.paid_into) === "OWN_DIVISION";
+      const ownDivision = own ? ownTicket.get(chitReceiptMember.get(Number(r.id)) ?? 0) ?? null : null;
+      if (own && ownDivision === null) throw new Error(`${label}: paid inside the books, but the ticket is not held by one of our divisions`);
       const bank = str(r.paid_into) === "BANK";
-      const settlement = settle(label, bank ? "BANK" : "CASH", bank ? r.bank_account_id : null, bank ? null : r.cash_account_id);
-      if (!settlement) return null;
+      const settlement = own ? null : settle(label, bank ? "BANK" : "CASH", bank ? r.bank_account_id : null, bank ? null : r.cash_account_id);
+      if (!own && !settlement) return null;
       return chitReceiptEntry({
         id: Number(r.id), receiptNo: str(r.receipt_no), groupName: str(r.group_name), memberName: str(r.member_name), monthNo: Number(r.month_no),
-        date: str(r.d), amount: str(r.amount), dims: dims(r.division_id, null), settlement,
+        date: str(r.d), amount: str(r.amount), dims: dims(r.division_id, null), settlement, ownDivisionId: ownDivision,
       });
+    });
+  }
+  // Money transferred to the chit holder (2 Jan 2027, migration 161). Before 161 the table does not exist: none.
+  for (const h of await selectOptional(
+    conn,
+    `SELECT h.id, h.payment_no, DATE_FORMAT(h.payment_date, '%Y-%m-%d') AS d, h.amount, h.paid_from, h.bank_account_id, h.cash_account_id,
+            g.group_name, g.division_id
+       FROM acct_chit_holder_payments h
+       JOIN acct_chit_groups g ON g.legal_business_id = h.legal_business_id AND g.id = h.group_id
+      WHERE h.legal_business_id = ? AND h.status = 'RECORDED' ORDER BY h.payment_date, h.id`,
+    [businessId]
+  )) {
+    const label = `Chit holder payment ${str(h.payment_no)}`;
+    add(label, () => {
+      const bank = str(h.paid_from) === "BANK";
+      const settlement = settle(label, bank ? "BANK" : "CASH", bank ? h.bank_account_id : null, bank ? null : h.cash_account_id);
+      if (!settlement) return null;
+      return chitHolderPaymentEntry({ id: Number(h.id), paymentNo: str(h.payment_no), groupName: str(h.group_name), date: str(h.d), amount: str(h.amount), dims: dims(h.division_id, null), settlement });
     });
   }
 

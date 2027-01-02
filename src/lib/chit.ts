@@ -168,3 +168,52 @@ export function scheduleMessage(p: { business: string; group: string; value: big
   }
   return lines.join("\n");
 }
+
+// -------------------------------------------------------------------------------- run for the chit holder; own tickets
+/**
+ * Author: Ravi Shanker Vidapalapati
+ * Created (2 Jan 2027, owner 2 Jan 13:31, migration 161): a group "run for the chit holder". The business only keeps
+ * the records and handles the cash: each month's leftover (the month's dues less the chit value) belongs to the chit
+ * holder, less the business's management fee, a percentage of the chit value decided each month ("i take the
+ * percentage, but it has to be decided on everymonth"). Only the fee is the business's income.
+ */
+
+/** A percentage typed as 0 to 100 with at most two decimals, in hundredths of a percent (1.5 -> 150); null if not. */
+export function parsePercent(typed: string): number | null {
+  const t = typed.trim().replace(/%$/, "").trim();
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(t)) return null;
+  const [whole, frac = ""] = t.split(".");
+  const v = Number(whole) * 100 + Number(frac.padEnd(2, "0"));
+  return v <= 10000 ? v : null;
+}
+
+/** The month's fee: the chit value times the percentage, to the paisa (half a paisa rounds up). */
+export function feeFor(value: bigint, hundredthsOfPercent: number): bigint {
+  return (value * BigInt(hundredthsOfPercent) + 5000n) / 10000n;
+}
+
+/**
+ * The split of a month's leftover: the fee (business income) and the rest held for the chit holder. A fee above the
+ * leftover is refused (the holder would owe the business, which is not the arrangement); a month with no leftover
+ * takes no fee, and a loss (dues below the chit value) is the holder's.
+ */
+export function holderSplit(income: bigint, fee: bigint): { fee: bigint; holder: bigint } | string {
+  if (fee < 0n) return "The fee cannot be below zero.";
+  if (fee > 0n && fee > income) return `The fee (₹${(Number(fee) / 100).toLocaleString("en-IN")}) is more than this month's leftover (₹${(Number(income > 0n ? income : 0n) / 100).toLocaleString("en-IN")}). Lower the percentage.`;
+  return { fee, holder: income - fee };
+}
+
+/** Held for the chit holder so far, transferred, and still to transfer (recorded lifts and transfers only). */
+export function holderBalance(lifts: Array<{ holder: bigint | null; status: string }>, transfers: Array<{ amount: bigint; status: string }>) {
+  const held = lifts.filter((l) => l.status === "RECORDED").reduce((t, l) => t + (l.holder ?? 0n), 0n);
+  const transferred = transfers.filter((t) => t.status === "RECORDED").reduce((t, x) => t + x.amount, 0n);
+  return { held, transferred, left: held - transferred };
+}
+
+/** A transfer to the chit holder: above zero and not more than is still held. */
+export function holderTransferProblem(amount: bigint | null, left: bigint): string | null {
+  if (amount === null || amount <= 0n) return "Type the amount transferred.";
+  if (left <= 0n) return "Nothing is held for the chit holder now.";
+  if (amount > left) return `That is more than is held for the chit holder (₹${(Number(left) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}).`;
+  return null;
+}

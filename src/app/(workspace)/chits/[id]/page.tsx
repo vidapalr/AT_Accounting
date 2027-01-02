@@ -6,6 +6,12 @@
  * - Schedule: the month-by-month amounts from the owner's sheet (changeable until money is recorded).
  * - Members: the tickets' names and phones, and the owner's own ticket.
  * - History: every lift and payment, cancelled ones too.
+ * Change (2 Jan 2027, owner 2 Jan 13:31, migration 161), Ravi Shanker Vidapalapati:
+ * - a group run for the chit holder: the lift form asks this month's fee %, shows the fee (our income) and what is held
+ *   for the chit holder; a "Chit holder" tab shows held / transferred / still to transfer and records transfers;
+ * - a ticket held by our own division (Abhiram Textiles): chosen on Members; its payments and lift move inside the
+ *   books (no bank or drawer);
+ * - Schedule: who the chit is run for (changeable until the first lift).
  */
 import { Suspense } from "react";
 import Link from "next/link";
@@ -25,11 +31,12 @@ import SubmitButton from "@/components/SubmitButton";
 import { isMissingTable } from "@/lib/db-errors";
 import { canManageChits } from "@/lib/access";
 import { visibleDivisions } from "@/lib/scope";
-import { liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth, receiptMessage, scheduleMessage, statementMessage, ticketDue } from "@/lib/chit";
+import { holderBalance, liftMoney, monthOf, monthSheet, monthStart, nextLiftMonth, receiptMessage, scheduleMessage, statementMessage, ticketDue } from "@/lib/chit";
 import type { RowDataPacket } from "mysql2";
 import { loadChitGroup, NEEDS_159, paidForMonth } from "@/lib/chit-data";
 import {
-  cancelChitLiftAction, cancelChitReceiptAction, recordChitLiftAction, recordChitReceiptAction, saveChitMembersAction, saveChitScheduleAction,
+  cancelChitHolderPaymentAction, cancelChitLiftAction, cancelChitReceiptAction, recordChitHolderPaymentAction, recordChitLiftAction, recordChitReceiptAction,
+  saveChitMembersAction, saveChitRunForAction, saveChitScheduleAction,
 } from "@/lib/chit-actions";
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; month?: string; member?: string; saved?: string; error?: string }> };
@@ -50,13 +57,14 @@ async function Content({ params, searchParams }: Props) {
   try { data = await loadChitGroup(db, user.legal_business_id, Number(id), visibleDivisions(user)); }
   catch (e) { if (isMissingTable(e)) return <main style={{ padding: 16 }}><Notice tone="warn">{NEEDS_159}</Notice></main>; throw e; }
   if (!data) notFound();
-  const { group, schedule, members, lifts, receipts } = data;
+  const { group, schedule, members, lifts, receipts, transfers } = data;
+  const holderRun = group.runFor === "HOLDER";
   const today = todayInIndia();
   const live = lifts.filter((l) => l.status === "RECORDED");
   const next = nextLiftMonth(live.map((l) => l.month), group.months);
   const calendar = Math.min(Math.max(monthOf(group.startMonth, today), 1), group.months);
   const month = /^\d{1,3}$/.test(q.month ?? "") && Number(q.month) >= 1 && Number(q.month) <= group.months ? Number(q.month) : calendar;
-  const tab = ["schedule", "members", "history", "member"].includes(q.tab ?? "") ? String(q.tab) : "month";
+  const tab = ["schedule", "members", "history", "member", ...(holderRun ? ["holder"] : [])].includes(q.tab ?? "") ? String(q.tab) : "month";
   const base = `/chits/${group.id}`;
   const active = members.filter((m) => m.status === "ACTIVE");
   const money = live.length > 0 || receipts.some((r) => r.status === "RECORDED");
@@ -65,16 +73,23 @@ async function Content({ params, searchParams }: Props) {
   // WhatsApp messages carry the division's name (Abhiram Chits), not the group of companies.
   const [dv] = await db.execute<RowDataPacket[]>(`SELECT name FROM acct_divisions WHERE legal_business_id = ? AND id = ?`, [user.legal_business_id, group.divisionId]);
   const business = String(dv[0]?.name ?? "");
+  // 2 Jan 2027 (161): our other divisions, which may hold a ticket (Abhiram Textiles); never the chit's own division.
+  const [odv] = await db.execute<RowDataPacket[]>(`SELECT id, name FROM acct_divisions WHERE legal_business_id = ? AND status = 'ACTIVE' AND id <> ? ORDER BY name`, [user.legal_business_id, group.divisionId]);
+  const otherDivisions = odv.map((d) => ({ id: Number(d.id), name: String(d.name) }));
+  const divisionName = (id: number | null) => (id === null ? "" : otherDivisions.find((d) => d.id === id)?.name ?? `division ${id}`);
+  const whereWords = (kind: string) => (kind === "CASH" ? "Cash" : kind === "OWN_DIVISION" ? "Inside our books" : "Bank");
+  const heldTickets = members.filter((m) => m.status === "ACTIVE" && m.heldByDivisionId !== null);
   const paidByMonth = (memberId: number) => {
     const m = new Map<number, bigint>();
     for (const r of receipts) if (r.status === "RECORDED" && r.memberId === memberId) m.set(r.month, (m.get(r.month) ?? 0n) + r.amount);
     return m;
   };
 
-  const accountField = (label: string) => (
-    <Field label={label}><select name="account" required defaultValue="" style={field}>
+  const accountField = (label: string, own: Array<{ id: number; name: string }> = []) => (
+    <Field label={label} hint={own.length > 0 ? "A ticket held by our own division: choose “Inside our books”." : undefined}><select name="account" required defaultValue="" style={field}>
       <option value="" disabled>Choose…</option>
       {accounts.map((a) => <option key={a.value} value={a.value}>{a.label}</option>)}
+      {own.map((d) => <option key={`own-${d.id}`} value={`OWN:${d.id}`}>Inside our books ({d.name}&rsquo;s ticket)</option>)}
     </select></Field>
   );
   const methodField = (
@@ -89,6 +104,18 @@ async function Content({ params, searchParams }: Props) {
       <Section title="Schedule">
         <p style={{ ...muted, marginTop: 0 }}>From your sheet: each month, what a member who has not lifted pays, what a member who has lifted pays, and the chit value the month&rsquo;s lifter gets. The lifter&rsquo;s own &ldquo;Non Lift&rdquo; amount for the month is kept back from the chit value.</p>
         {money && <Notice tone="info">Money is recorded, so the schedule can no longer change.</Notice>}
+        {group.has161 && (
+          <form action={saveChitRunForAction} style={{ ...formGrid, margin: "12px 0" }}>
+            <input type="hidden" name="group_id" value={group.id} />
+            <Field label="Run for" hint={live.length > 0 ? "A lift is recorded, so this can no longer change." : "For the chit holder: only your monthly fee is income; the rest is held for the chit holder."}>
+              <select name="run_for" defaultValue={group.runFor} disabled={live.length > 0 || !manages} style={field}>
+                <option value="OWN">Our business (the leftover is our income)</option>
+                <option value="HOLDER">The chit holder (only our fee is income)</option>
+              </select>
+            </Field>
+            {live.length === 0 && manages && <div style={{ alignSelf: "end" }}><SubmitButton label="Save" /></div>}
+          </form>
+        )}
         <form action={saveChitScheduleAction}>
           <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="months_count" value={group.months} />
           <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
@@ -109,11 +136,11 @@ async function Content({ params, searchParams }: Props) {
   } else if (tab === "members") {
     body = (
       <Section title="Members (tickets)">
-        <p style={{ ...muted, marginTop: 0 }}>A name can change any time. Tick your own ticket. The first lift needs all {group.members} named.</p>
+        <p style={{ ...muted, marginTop: 0 }}>A name can change any time. Tick your own ticket. If one of our divisions (for example Abhiram Textiles) holds a ticket, choose it: its payments and its lift then move inside our books, not through the bank. The first lift needs all {group.members} named.</p>
         <form action={saveChitMembersAction}>
           <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="members_count" value={group.members} />
           <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
-            <thead><tr><th style={cell}>Ticket</th><th style={cell}>Name</th><th style={cell}>Phone</th><th style={cell}>Mine</th></tr></thead>
+            <thead><tr><th style={cell}>Ticket</th><th style={cell}>Name</th><th style={cell}>Phone</th><th style={cell}>Mine</th>{group.has161 && <th style={cell}>Held by our division</th>}</tr></thead>
             <tbody>{Array.from({ length: group.members }, (_, i) => {
               const m = members.find((x) => x.ticketNo === i + 1);
               return (
@@ -122,6 +149,10 @@ async function Content({ params, searchParams }: Props) {
                   <td style={cell}><input name={`name_${i + 1}`} defaultValue={m?.name ?? ""} maxLength={120} style={field} /></td>
                   <td style={cell}><input name={`phone_${i + 1}`} defaultValue={m?.phone ?? ""} inputMode="tel" maxLength={20} style={field} /></td>
                   <td style={cell}><input type="checkbox" name={`owner_${i + 1}`} value="1" defaultChecked={m?.isOwner ?? false} style={{ width: 22, height: 22 }} /></td>
+                  {group.has161 && <td style={cell}><select name={`held_by_${i + 1}`} defaultValue={m?.heldByDivisionId ? String(m.heldByDivisionId) : ""} style={field}>
+                    <option value="">No (an outside member)</option>
+                    {otherDivisions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select></td>}
                 </tr>
               );
             })}</tbody>
@@ -167,7 +198,8 @@ async function Content({ params, searchParams }: Props) {
           {lifts.length === 0 ? <EmptyState>No lifts yet.</EmptyState> : (
             <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{lifts.map((l) => (
               <tr key={l.id}><td style={cell}>{l.liftNo} · month {l.month} · {l.date}</td><td style={cell}>{name(l.memberId)}</td>
-                <td style={right}>{inr(l.paid)} paid</td><td style={right}>{inr(l.income)} income</td>
+                <td style={right}>{inr(l.paid)} {l.paidFrom === "OWN_DIVISION" ? "inside our books" : "paid"}</td>
+                <td style={right}>{l.fee !== null ? <>{inr(l.fee)} fee<div style={muted}>{inr(l.holder ?? 0n)} for the chit holder</div></> : <>{inr(l.income)} income</>}</td>
                 <td style={cell}>{l.status === "RECORDED" ? <Badge tone="ok">Recorded</Badge> : <Badge>Cancelled</Badge>}</td></tr>
             ))}</tbody></table>
           )}
@@ -176,8 +208,72 @@ async function Content({ params, searchParams }: Props) {
           {receipts.length === 0 ? <EmptyState>No payments yet.</EmptyState> : (
             <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{receipts.map((r) => (
               <tr key={r.id}><td style={cell}>{r.receiptNo} · {r.date}</td><td style={cell}>{name(r.memberId)} · month {r.month}</td>
-                <td style={right}>{inr(r.amount)}</td><td style={cell}>{r.paidInto === "CASH" ? "Cash" : "Bank"}</td>
+                <td style={right}>{inr(r.amount)}</td><td style={cell}>{whereWords(r.paidInto)}</td>
                 <td style={cell}>{r.status === "RECORDED" ? <Badge tone="ok">Recorded</Badge> : <Badge>Cancelled</Badge>}</td></tr>
+            ))}</tbody></table>
+          )}
+        </Section>
+        {holderRun && (
+          <Section title="Transfers to the chit holder">
+            {transfers.length === 0 ? <EmptyState>No transfers yet.</EmptyState> : (
+              <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{transfers.map((t) => (
+                <tr key={t.id}><td style={cell}>{t.paymentNo} · {t.date}</td><td style={right}>{inr(t.amount)}</td><td style={cell}>{whereWords(t.paidFrom)}</td>
+                  <td style={cell}>{t.status === "RECORDED" ? <Badge tone="ok">Recorded</Badge> : <Badge>Cancelled</Badge>}</td></tr>
+              ))}</tbody></table>
+            )}
+          </Section>
+        )}
+      </>
+    );
+  } else if (tab === "holder") {
+    const bal = holderBalance(lifts, transfers);
+    const liveTransfers = transfers.filter((t) => t.status === "RECORDED");
+    const fees = live.reduce((t, l) => t + (l.fee ?? 0n), 0n);
+    body = (
+      <>
+        <div style={tiles}>
+          <StatTile label="Held for the chit holder" value={inr(bal.held)} note="Leftover of the months lifted, less your fee" />
+          <StatTile label="Transferred" value={inr(bal.transferred)} />
+          <StatTile label="Still to transfer" value={inr(bal.left)} />
+          <StatTile label="Your fee so far" value={inr(fees)} note="Your income from this chit" />
+        </div>
+        <Section title="Month by month">
+          {live.length === 0 ? <EmptyState>No month has lifted yet.</EmptyState> : (
+            <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 520 }}>
+              <thead><tr><th style={cell}>Month</th><th style={right}>Leftover</th><th style={right}>Your fee</th><th style={right}>For the chit holder</th></tr></thead>
+              <tbody>{live.map((l) => (
+                <tr key={l.id}><td style={cell}>{l.month} <span style={muted}>{l.liftNo}</span></td><td style={right}>{inr(l.income)}</td>
+                  <td style={right}>{l.fee === null ? "—" : inr(l.fee)}</td><td style={right}>{l.holder === null ? "—" : inr(l.holder)}</td></tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </Section>
+        {manages && bal.left > 0n && (
+          <Section title="Transfer to the chit holder">
+            <form action={recordChitHolderPaymentAction} style={formGrid}>
+              <input type="hidden" name="submit_token" value={randomUUID()} />
+              <input type="hidden" name="group_id" value={group.id} />
+              <Field label="Amount (₹)"><input name="amount" required inputMode="decimal" defaultValue={rupeesText(bal.left)} style={field} /></Field>
+              <Field label="Date"><input name="payment_date" type="date" required defaultValue={today} max={today} style={field} /></Field>
+              {accountField("Paid from")}
+              {methodField}
+              <Field label="Reference (optional)"><input name="reference" maxLength={60} placeholder="UTR / cheque no." style={field} /></Field>
+              <div style={{ alignSelf: "end" }}><SubmitButton label="Save transfer" question="Record this transfer to the chit holder? The money leaves the chosen bank or cash." /></div>
+            </form>
+          </Section>
+        )}
+        <Section title="Transfers">
+          {liveTransfers.length === 0 ? <EmptyState>No transfers yet.</EmptyState> : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{liveTransfers.map((t) => (
+              <tr key={t.id}>
+                <td style={cell}>{t.paymentNo} · {t.date}</td><td style={right}>{inr(t.amount)}</td><td style={cell}>{whereWords(t.paidFrom)}{t.reference ? ` · ${t.reference}` : ""}</td>
+                <td style={cell}>{manages && <details><summary style={{ cursor: "pointer" }}>Cancel</summary>
+                  <form action={cancelChitHolderPaymentAction} style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                    <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="payment_id" value={t.id} />
+                    <Field label="Why"><input name="reason" required maxLength={300} style={field} /></Field>
+                    <SubmitButton label="Cancel transfer" question="Cancel this transfer? Its entry is reversed in the books." />
+                  </form></details>}</td>
+              </tr>
             ))}</tbody></table>
           )}
         </Section>
@@ -206,13 +302,16 @@ async function Content({ params, searchParams }: Props) {
             <StatTile label={`Month ${month} dues`} value={inr(sheet.dues)} note={monthName(monthStart(group.startMonth, month))} />
             <StatTile label="Collected" value={inr(sheet.paid + sheet.setOff)} note={sheet.setOff > 0n ? `Includes the lifter's ${inr(sheet.setOff)} kept back` : undefined} />
             <StatTile label="Still to collect" value={inr(sheet.balance)} />
-            <StatTile label="Foreman income" value={lifted ? inr(lifted.income) : preview ? inr(preview.income) : "—"} note={lifted ? "This month" : preview ? "When the month lifts" : undefined} />
+            {holderRun
+              ? <StatTile label="Leftover (fee + chit holder)" value={lifted ? inr(lifted.income) : preview ? inr(preview.income) : "—"} note={lifted && lifted.fee !== null ? `Your fee ${inr(lifted.fee)}, chit holder ${inr(lifted.holder ?? 0n)}` : preview ? "When the month lifts" : undefined} />
+              : <StatTile label="Foreman income" value={lifted ? inr(lifted.income) : preview ? inr(preview.income) : "—"} note={lifted ? "This month" : preview ? "When the month lifts" : undefined} />}
           </div>
 
           <Section title={`Month ${month}: who lifts`}>
             {lifted ? (
               <>
-                <p style={{ margin: 0 }}><strong>{members.find((x) => x.id === lifted.memberId)?.name}</strong> lifted on {lifted.date} ({lifted.liftNo}): chit value {inr(lifted.payout)} less their own {inr(lifted.setOff)} = <strong>{inr(lifted.paid)} paid</strong> ({lifted.paidFrom === "CASH" ? "cash" : "bank"}).</p>
+                <p style={{ margin: 0 }}><strong>{members.find((x) => x.id === lifted.memberId)?.name}</strong> lifted on {lifted.date} ({lifted.liftNo}): chit value {inr(lifted.payout)} less their own {inr(lifted.setOff)} = <strong>{inr(lifted.paid)} {lifted.paidFrom === "OWN_DIVISION" ? "received inside our books" : "paid"}</strong> ({whereWords(lifted.paidFrom).toLowerCase()}).
+                  {lifted.fee !== null && <> Your fee {inr(lifted.fee)}; held for the chit holder {inr(lifted.holder ?? 0n)}.</>}</p>
                 {manages && !live.some((l) => l.month > month) && (
                   <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>Cancel this lift</summary>
                     <form action={cancelChitLiftAction} style={{ ...formGrid, marginTop: 8 }}>
@@ -227,7 +326,9 @@ async function Content({ params, searchParams }: Props) {
             : next === month && preview ? (
               active.length !== group.members ? <Notice tone="warn">Name all {group.members} tickets first (<Link href={`${base}?tab=members`}>Members</Link>).</Notice> : (
                 <>
-                  <p style={{ ...muted, marginTop: 0 }}>The lifter gets {inr(preview.payout)} less their own {inr(preview.setOff)} for this month = <strong>{inr(preview.paid)}</strong>. Foreman income this month: {inr(preview.income)}.</p>
+                  <p style={{ ...muted, marginTop: 0 }}>The lifter gets {inr(preview.payout)} less their own {inr(preview.setOff)} for this month = <strong>{inr(preview.paid)}</strong>. {holderRun
+                    ? <>Leftover this month: {inr(preview.income)}. Your fee is the percentage of the chit value ({inr(group.value)}) you type; the rest is held for the chit holder.</>
+                    : <>Foreman income this month: {inr(preview.income)}.</>}</p>
                   <form action={recordChitLiftAction} style={formGrid}>
                     <input type="hidden" name="submit_token" value={randomUUID()} />
                     <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="month_no" value={month} />
@@ -236,7 +337,8 @@ async function Content({ params, searchParams }: Props) {
                       {active.filter((x) => x.liftedMonth === null).map((x) => <option key={x.id} value={x.id}>{x.ticketNo}. {x.name}{x.isOwner ? " (mine)" : ""}</option>)}
                     </select></Field>
                     <Field label="Date"><input name="lift_date" type="date" required defaultValue={today} max={today} style={field} /></Field>
-                    {accountField("Paid from")}
+                    {holderRun && <Field label="Your fee this month (%)" hint={`Of the chit value ${inr(group.value)}; 0 if none.`}><input name="fee_pct" required inputMode="decimal" placeholder="e.g. 1" style={field} /></Field>}
+                    {accountField("Paid from", heldTickets.filter((x) => x.liftedMonth === null).map((x) => ({ id: x.heldByDivisionId as number, name: divisionName(x.heldByDivisionId) })))}
                     {methodField}
                     <Field label="Reference (optional)"><input name="reference" maxLength={60} placeholder="UTR / cheque no." style={field} /></Field>
                     <div style={{ alignSelf: "end" }}><SubmitButton label={`Pay ${inr(preview.paid)}`} question="Record this lift? The money is paid from the chosen bank or cash now." /></div>
@@ -255,7 +357,7 @@ async function Content({ params, searchParams }: Props) {
                 return (
                   <tr key={r.ticket.id}>
                     <td style={cell}>{r.ticket.ticketNo}</td>
-                    <td style={cell}><Link href={`${base}?tab=member&member=${r.ticket.id}`}>{r.ticket.name}</Link>{t?.isOwner ? <> <Badge>Mine</Badge></> : null}
+                    <td style={cell}><Link href={`${base}?tab=member&member=${r.ticket.id}`}>{r.ticket.name}</Link>{t?.isOwner ? <> <Badge>Mine</Badge></> : null}{t?.heldByDivisionId ? <> <Badge>{divisionName(t.heldByDivisionId)}</Badge></> : null}
                       <div style={muted}>{r.lifts ? "Lifts this month" : r.ticket.liftedMonth !== null && r.ticket.liftedMonth < month ? `Lifted in month ${r.ticket.liftedMonth}: pays Lift` : "Not lifted: pays Non Lift"}</div></td>
                     <td style={right}>{inr(r.due)}</td>
                     <td style={right}>{inr(r.paid + r.setOff)}{r.setOff > 0n ? <div style={muted}>kept back</div> : null}</td>
@@ -268,8 +370,12 @@ async function Content({ params, searchParams }: Props) {
                             <input type="hidden" name="group_id" value={group.id} /><input type="hidden" name="month_no" value={month} /><input type="hidden" name="member_id" value={r.ticket.id} />
                             <Field label="Amount (₹)"><input name="amount" required inputMode="decimal" defaultValue={rupeesText(r.balance)} style={field} /></Field>
                             <Field label="Date"><input name="receipt_date" type="date" required defaultValue={today} max={today} style={field} /></Field>
-                            {accountField("Came into")}
-                            {methodField}
+                            {t?.heldByDivisionId ? (
+                              <>
+                                <input type="hidden" name="account" value={`OWN:${t.heldByDivisionId}`} />
+                                <p style={{ ...muted, margin: 0 }}>Paid inside our books by {divisionName(t.heldByDivisionId)}: no bank or cash moves.</p>
+                              </>
+                            ) : <>{accountField("Came into")}{methodField}</>}
                             <Field label="Reference (optional)"><input name="reference" maxLength={60} style={field} /></Field>
                             <SubmitButton label="Save payment" />
                           </form>
@@ -290,7 +396,7 @@ async function Content({ params, searchParams }: Props) {
               <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>{monthReceipts.map((r) => (
                 <tr key={r.id}>
                   <td style={cell}>{r.receiptNo} · {r.date}</td><td style={cell}>{members.find((x) => x.id === r.memberId)?.name}</td>
-                  <td style={right}>{inr(r.amount)}</td><td style={cell}>{r.paidInto === "CASH" ? "Cash" : "Bank"}{r.reference ? ` · ${r.reference}` : ""}</td>
+                  <td style={right}>{inr(r.amount)}</td><td style={cell}>{whereWords(r.paidInto)}{r.reference ? ` · ${r.reference}` : ""}</td>
                   <td style={cell}>{(() => {
                     const t = members.find((x) => x.id === r.memberId);
                     const row = sheet.rows.find((x) => x.ticket.id === r.memberId);
@@ -315,10 +421,10 @@ async function Content({ params, searchParams }: Props) {
   return (
     <main style={{ padding: 16, maxWidth: 1100 }}>
       <PageHeader title={group.name} back={{ href: "/chits", label: "Chit groups" }}
-        intro={`${group.groupNo} · chit value ${inr(group.value)} · ${group.members} members · ${group.months} months from ${monthName(group.startMonth)} · pay by the ${group.dueDay}th`} />
+        intro={`${group.groupNo} · chit value ${inr(group.value)} · ${group.members} members · ${group.months} months from ${monthName(group.startMonth)} · pay by the ${group.dueDay}th${holderRun ? " · run for the chit holder" : ""}`} />
       {q.saved && <Notice tone="ok">{q.saved.slice(0, 300)}</Notice>}
       {q.error && <Notice tone="error">{q.error.slice(0, 300)}</Notice>}
-      <Tabs base={base} current={tab} tabs={[{ key: "month", label: "Month" }, { key: "schedule", label: "Schedule" }, { key: "members", label: `Members (${active.length}/${group.members})` }, { key: "history", label: "History" }]} />
+      <Tabs base={base} current={tab} tabs={[{ key: "month", label: "Month" }, { key: "schedule", label: "Schedule" }, { key: "members", label: `Members (${active.length}/${group.members})` }, { key: "history", label: "History" }, ...(holderRun ? [{ key: "holder", label: "Chit holder" }] : [])]} />
       {body}
     </main>
   );

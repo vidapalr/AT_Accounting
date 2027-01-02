@@ -53,6 +53,9 @@ const LABELS: Record<keyof typeof ACCOUNT, [string, string]> = {
   GST_INTEREST_FEES: ["GST interest and late fee", "Expenses"],
   CHIT_DUES: ["Chit dues from members", "Assets"],
   CHIT_INCOME: ["Chit foreman income", "Income"],
+  CHIT_HOLDER: ["Chit money held for the chit holder", "Liabilities"], // 2 Jan 2027, migration 161
+  CHIT_FEE: ["Chit management fee", "Income"],
+  CHIT_TICKETS: ["Chit tickets we hold", "Assets"],
 };
 
 const EXPENSE_LABELS: Record<string, string> = {

@@ -17,19 +17,30 @@ const p = (v: unknown) => toPaise(v == null ? "0" : String(v));
 const s = (v: unknown) => (v == null ? "" : String(v));
 
 export const NEEDS_159 = "Chits need the database step 159_chit_funds. Paste it in the phpMyAdmin SQL tab, then reload.";
+/** 2 Jan 2027: groups run for the chit holder and tickets held by our own divisions need database step 161. */
+export const NEEDS_161 = "This needs the database step 161_chit_holder_and_own_tickets. Paste it in the phpMyAdmin SQL tab, then try again.";
 
 export type ChitGroup = {
   id: number; groupNo: string; name: string; divisionId: number; value: bigint; members: number; months: number;
   startMonth: string; dueDay: number; status: string; note: string | null;
+  /** 2 Jan 2027 (161): OWN = the leftover is the business's income; HOLDER = run for the chit holder. */
+  runFor: "OWN" | "HOLDER"; has161: boolean;
 };
-export type ChitLift = { id: number; liftNo: string; month: number; memberId: number; date: string; payout: bigint; setOff: bigint; paid: bigint; dues: bigint; income: bigint; method: string; paidFrom: string; status: string };
+export type ChitLift = {
+  id: number; liftNo: string; month: number; memberId: number; date: string; payout: bigint; setOff: bigint; paid: bigint; dues: bigint; income: bigint;
+  method: string; paidFrom: string; status: string;
+  /** 2 Jan 2027 (161): a group run for the chit holder: the month's fee and what is held for the holder (null otherwise). */
+  fee: bigint | null; holder: bigint | null;
+};
+export type ChitHolderPayment = { id: number; paymentNo: string; date: string; amount: bigint; method: string; paidFrom: string; reference: string | null; status: string };
 export type ChitReceipt = { id: number; receiptNo: string; memberId: number; month: number; date: string; amount: bigint; method: string; paidInto: string; reference: string | null; status: string };
-export type ChitMember = ChitTicket & { phone: string | null; isOwner: boolean; status: string };
+export type ChitMember = ChitTicket & { phone: string | null; isOwner: boolean; status: string; heldByDivisionId: number | null };
 
 const groupOf = (r: Row): ChitGroup => ({
   id: Number(r.id), groupNo: s(r.group_no), name: s(r.group_name), divisionId: Number(r.division_id), value: p(r.chit_value),
   members: Number(r.members_count), months: Number(r.months_count), startMonth: s(r.sm), dueDay: Number(r.due_day), status: s(r.status),
   note: r.note ? s(r.note) : null,
+  runFor: s(r.run_for) === "HOLDER" ? "HOLDER" : "OWN", has161: "run_for" in r,
 });
 
 /** The groups this person may see (divisions = null: all). "needs-159" before the tables exist. */
@@ -62,20 +73,21 @@ export async function loadChitGroup(db: Q, businessId: number, groupId: number, 
     `SELECT month_no, not_lifted_amount, lifted_amount, payout_amount FROM acct_chit_schedule WHERE legal_business_id = ? AND group_id = ? ORDER BY month_no`, [businessId, groupId]);
   const schedule: ChitMonth[] = sched.map((r) => ({ month: Number(r.month_no), notLifted: p(r.not_lifted_amount), lifted: p(r.lifted_amount), payout: p(r.payout_amount) }));
   const [lr] = await db.execute<Row[]>(
-    `SELECT id, lift_no, month_no, member_id, DATE_FORMAT(lift_date, '%Y-%m-%d') AS d, payout_amount, set_off_amount, paid_amount, month_dues, foreman_income,
-            payment_method, paid_from, status
+    `SELECT *, DATE_FORMAT(lift_date, '%Y-%m-%d') AS d
        FROM acct_chit_lifts WHERE legal_business_id = ? AND group_id = ? ORDER BY month_no, id`, [businessId, groupId]);
   const lifts: ChitLift[] = lr.map((r) => ({
     id: Number(r.id), liftNo: s(r.lift_no), month: Number(r.month_no), memberId: Number(r.member_id), date: s(r.d), payout: p(r.payout_amount),
     setOff: p(r.set_off_amount), paid: p(r.paid_amount), dues: p(r.month_dues), income: p(r.foreman_income), method: s(r.payment_method), paidFrom: s(r.paid_from), status: s(r.status),
+    fee: r.fee_amount == null ? null : p(r.fee_amount), holder: r.holder_amount == null ? null : p(r.holder_amount),
   }));
   const live = lifts.filter((l) => l.status === "RECORDED");
   const liftedAt = new Map(live.map((l) => [l.memberId, l.month]));
   const [mr] = await db.execute<Row[]>(
-    `SELECT id, ticket_no, member_name, phone, is_owner, status FROM acct_chit_members WHERE legal_business_id = ? AND group_id = ? ORDER BY ticket_no`, [businessId, groupId]);
+    `SELECT * FROM acct_chit_members WHERE legal_business_id = ? AND group_id = ? ORDER BY ticket_no`, [businessId, groupId]);
   const members: ChitMember[] = mr.map((r) => ({
     id: Number(r.id), ticketNo: Number(r.ticket_no), name: s(r.member_name), phone: r.phone ? s(r.phone) : null, isOwner: Number(r.is_owner) === 1,
     status: s(r.status), liftedMonth: liftedAt.get(Number(r.id)) ?? null,
+    heldByDivisionId: r.held_by_division_id == null ? null : Number(r.held_by_division_id),
   }));
   const [rr] = await db.execute<Row[]>(
     `SELECT id, receipt_no, member_id, month_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS d, amount, payment_method, paid_into, reference, status
@@ -84,7 +96,16 @@ export async function loadChitGroup(db: Q, businessId: number, groupId: number, 
     id: Number(r.id), receiptNo: s(r.receipt_no), memberId: Number(r.member_id), month: Number(r.month_no), date: s(r.d), amount: p(r.amount),
     method: s(r.payment_method), paidInto: s(r.paid_into), reference: r.reference ? s(r.reference) : null, status: s(r.status),
   }));
-  return { group, schedule, members, lifts, receipts };
+  // 2 Jan 2027 (161): transfers to the chit holder, read once 161 is run (the group row has run_for; the same file
+  // creates the table). Any failure then stops the page; it is never taken as "no transfers".
+  let transfers: ChitHolderPayment[] = [];
+  if (group.has161) {
+    const [hr] = await db.execute<Row[]>(
+      `SELECT id, payment_no, DATE_FORMAT(payment_date, '%Y-%m-%d') AS d, amount, payment_method, paid_from, reference, status
+         FROM acct_chit_holder_payments WHERE legal_business_id = ? AND group_id = ? ORDER BY payment_date, id`, [businessId, groupId]);
+    transfers = hr.map((r) => ({ id: Number(r.id), paymentNo: s(r.payment_no), date: s(r.d), amount: p(r.amount), method: s(r.payment_method), paidFrom: s(r.paid_from), reference: r.reference ? s(r.reference) : null, status: s(r.status) }));
+  }
+  return { group, schedule, members, lifts, receipts, transfers };
 }
 
 export type ChitGroupData = NonNullable<Awaited<ReturnType<typeof loadChitGroup>>>;

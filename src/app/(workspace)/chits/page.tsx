@@ -69,6 +69,11 @@ async function Content({ searchParams }: Props) {
                 <Field label="Months"><input name="months_count" type="number" required min={2} max={120} defaultValue={12} style={field} /></Field>
                 <Field label="First month"><input name="start_month" type="month" required defaultValue={thisMonth} style={field} /></Field>
                 <Field label="Members pay by (day of month)"><input name="due_day" type="number" required min={1} max={28} defaultValue={10} style={field} /></Field>
+                {/* 2 Jan 2027 (owner 13:31, migration 161): run for the chit holder: only the monthly fee is the business's income. */}
+                <Field label="Run for" hint="For the chit holder: you keep the records and a monthly fee; the rest is theirs."><select name="run_for" defaultValue="OWN" style={field}>
+                  <option value="OWN">Our business (the leftover is our income)</option>
+                  <option value="HOLDER">The chit holder (only our fee is income)</option>
+                </select></Field>
                 <Field label="Note (optional)"><input name="note" maxLength={300} style={field} /></Field>
                 <div style={{ alignSelf: "end" }}><SubmitButton label="Create group" /></div>
               </form>

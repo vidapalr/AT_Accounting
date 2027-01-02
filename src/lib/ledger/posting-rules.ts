@@ -61,6 +61,10 @@ export const ACCOUNT = {
   // Chit funds run by the business (1 Jan 2027, migration 159).
   CHIT_DUES: "1140",
   CHIT_INCOME: "4400",
+  // A chit run for the chit holder, and a ticket held by one of the business's own divisions (2 Jan 2027, migration 161).
+  CHIT_HOLDER: "2150",
+  CHIT_FEE: "4410",
+  CHIT_TICKETS: "1145",
 } as const;
 
 export const EXPENSE_ACCOUNT_BY_CATEGORY: Record<string, string> = {
@@ -113,7 +117,8 @@ export type SourceType =
   | "GST_PAYMENT"
   | "TAX_CHALLAN"
   | "CHIT_LIFT"
-  | "CHIT_RECEIPT";
+  | "CHIT_RECEIPT"
+  | "CHIT_HOLDER_PAYMENT";
 
 export type Dimensions = {
   divisionId: number | null;
@@ -1029,31 +1034,75 @@ export function trialBalance(drafts: JournalDraft[]): TrialBalanceRow[] {
  * month's dues; the lifter's own instalment is kept back from the chit value (set-off), so the dues still to collect
  * are the month's dues less the set-off; the chit value less the set-off leaves the bank or cash; the month's dues
  * less the chit value is the foreman's income (a loss is a debit).
+ * Change (2 Jan 2027, owner 2 Jan 13:31, migration 161): two more cases.
+ * Before: the leftover was always the business's income, and the payout always left a business bank or drawer.
+ * Now: (1) a group run for the chit holder: only the month's fee is income (4410); the rest of the leftover is held for
+ * the chit holder (2150, a liability; a loss there is a debit). (2) a ticket held by one of the business's own
+ * divisions (Abhiram Textiles): the payout is not paid out of the bank; it comes off that division's "Chit tickets we
+ * hold" (1145) in that division, so the bank is never counted twice.
+ * Why: the owner only keeps the records of that chit ("i am not taking any profit"), and Abhiram Textiles pays in and
+ * receives from the same bank.
  */
 export function chitLiftEntry(l: {
   id: number; liftNo: string; groupName: string; memberName: string; date: string;
-  payout: string; setOff: string; dues: string; dims: Dimensions; settlement: Settlement;
+  payout: string; setOff: string; dues: string; dims: Dimensions; settlement: Settlement | null;
+  ownDivisionId?: number | null; holderFee?: string | null;
 }): JournalDraft {
-  if (l.settlement.kind !== "ACCOUNT") throw new Error(`Chit lift ${l.id}: paid from a business bank or cash only`);
+  const own = l.ownDivisionId ?? null;
+  if (own === null && l.settlement?.kind !== "ACCOUNT") throw new Error(`Chit lift ${l.id}: paid from a business bank or cash only`);
   const payout = parseMoney(l.payout), setOff = parseMoney(l.setOff), dues = parseMoney(l.dues);
   const income = dues - payout;
   const memo = `Chit ${l.groupName} ${l.liftNo}: lifted by ${l.memberName}`;
+  const paidOut = own !== null
+    ? credit(ACCOUNT.CHIT_TICKETS, payout - setOff, { divisionId: own, branchId: null }, `${memo} (received by our own ticket, inside the books)`)
+    : credit(settlementAccount(l.settlement as Settlement), payout - setOff, lineDims(l.settlement as Settlement, l.dims), `${memo} (paid out)`);
+  const rest: DraftLine[] = [];
+  if (l.holderFee !== undefined && l.holderFee !== null) {
+    const fee = parseMoney(l.holderFee);
+    const holder = income - fee;
+    if (fee > 0n) rest.push(credit(ACCOUNT.CHIT_FEE, fee, l.dims, `${memo} (management fee)`));
+    if (holder > 0n) rest.push(credit(ACCOUNT.CHIT_HOLDER, holder, l.dims, `${memo} (held for the chit holder)`));
+    if (holder < 0n) rest.push(debit(ACCOUNT.CHIT_HOLDER, -holder, l.dims, `${memo} (chit holder's loss this month)`));
+  } else {
+    rest.push(income >= 0n ? credit(ACCOUNT.CHIT_INCOME, income, l.dims, `${memo} (foreman income)`) : debit(ACCOUNT.CHIT_INCOME, -income, l.dims, `${memo} (foreman loss)`));
+  }
   return makeDraft("CHIT_LIFT", l.id, l.date, memo, [
     debit(ACCOUNT.CHIT_DUES, dues - setOff, l.dims, `${memo} (dues of the month less the set-off)`),
-    credit(settlementAccount(l.settlement), payout - setOff, lineDims(l.settlement, l.dims), `${memo} (paid out)`),
-    income >= 0n ? credit(ACCOUNT.CHIT_INCOME, income, l.dims, `${memo} (foreman income)`) : debit(ACCOUNT.CHIT_INCOME, -income, l.dims, `${memo} (foreman loss)`),
+    paidOut,
+    ...rest,
   ]);
 }
 
-/** A chit member's payment: bank or cash up, the dues from members down (1 Jan 2027, migration 159). */
+/**
+ * A chit member's payment: bank or cash up, the dues from members down (1 Jan 2027, migration 159).
+ * Change (2 Jan 2027, migration 161): a ticket held by one of the business's own divisions pays inside the books:
+ * that division's "Chit tickets we hold" (1145) goes up in that division instead of a bank or drawer.
+ */
 export function chitReceiptEntry(r: {
-  id: number; receiptNo: string; groupName: string; memberName: string; monthNo: number; date: string; amount: string; dims: Dimensions; settlement: Settlement;
+  id: number; receiptNo: string; groupName: string; memberName: string; monthNo: number; date: string; amount: string; dims: Dimensions;
+  settlement: Settlement | null; ownDivisionId?: number | null;
 }): JournalDraft {
-  if (r.settlement.kind !== "ACCOUNT") throw new Error(`Chit receipt ${r.id}: paid into a business bank or cash only`);
+  const own = r.ownDivisionId ?? null;
+  if (own === null && r.settlement?.kind !== "ACCOUNT") throw new Error(`Chit receipt ${r.id}: paid into a business bank or cash only`);
   const amount = parseMoney(r.amount);
   const memo = `Chit ${r.groupName} ${r.receiptNo}: ${r.memberName}, month ${r.monthNo}`;
   return makeDraft("CHIT_RECEIPT", r.id, r.date, memo, [
-    debit(settlementAccount(r.settlement), amount, lineDims(r.settlement, r.dims), memo),
+    own !== null
+      ? debit(ACCOUNT.CHIT_TICKETS, amount, { divisionId: own, branchId: null }, `${memo} (paid by our own ticket, inside the books)`)
+      : debit(settlementAccount(r.settlement as Settlement), amount, lineDims(r.settlement as Settlement, r.dims), memo),
     credit(ACCOUNT.CHIT_DUES, amount, r.dims, memo),
+  ]);
+}
+
+/** Money transferred to the chit holder: held for the chit holder down, bank or cash down (2 Jan 2027, migration 161). */
+export function chitHolderPaymentEntry(h: {
+  id: number; paymentNo: string; groupName: string; date: string; amount: string; dims: Dimensions; settlement: Settlement;
+}): JournalDraft {
+  if (h.settlement.kind !== "ACCOUNT") throw new Error(`Chit holder payment ${h.id}: paid from a business bank or cash only`);
+  const amount = parseMoney(h.amount);
+  const memo = `Chit ${h.groupName} ${h.paymentNo}: transferred to the chit holder`;
+  return makeDraft("CHIT_HOLDER_PAYMENT", h.id, h.date, memo, [
+    debit(ACCOUNT.CHIT_HOLDER, amount, h.dims, memo),
+    credit(settlementAccount(h.settlement), amount, lineDims(h.settlement, h.dims), memo),
   ]);
 }

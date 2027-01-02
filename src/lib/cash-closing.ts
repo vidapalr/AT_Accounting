@@ -198,6 +198,15 @@ export async function loadCashMovements(
         AND ((lift_date > ? AND lift_date <= ?) OR (lift_date <= ? AND created_at > ?))`,
     "OUT", (r) => `Chit paid to the lifter, ${r.lift_no}`, true
   );
+  // Change (2 Jan 2027, migration 161), Ravi Shanker Vidapalapati: chit money handed to the chit holder in cash.
+  // Before: not there (new). Before 161 the table does not exist, and `run` treats that as none.
+  await run(
+    `SELECT DATE_FORMAT(payment_date, '%Y-%m-%d') AS d, ROUND(amount * 100) AS paise, payment_no
+       FROM acct_chit_holder_payments
+      WHERE legal_business_id = ? AND cash_account_id = ? AND paid_from = 'CASH' AND status = 'RECORDED'
+        AND ((payment_date > ? AND payment_date <= ?) OR (payment_date <= ? AND created_at > ?))`,
+    "OUT", (r) => `Chit money given to the chit holder, ${r.payment_no}`, true
+  );
   return lines.sort((a, b) => a.date.localeCompare(b.date));
 }
 
