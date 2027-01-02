@@ -257,7 +257,23 @@ export async function runWorkTool(db: Pool, ctx: WorkContext, name: string, inpu
         const plan = await planOf(db, b, ref);
         if (plan !== "unavailable") {
           if (plan.length === 0) return { saved: false, problem: "First call plan_actions with every separate action this message asks for, then save each one." };
-          if (!plan.some((i) => i.draftId === null && i.kind === kind)) return { saved: false, problem: `There is no ${kind} action still to do on this message's list. Add it with plan_actions if the message asks for it.` };
+          /*
+           * Author: Ravi Shanker Vidapalapati
+           * Change (2 Jan 2027, GitHub run 53272836578 "three at once still give one draft": expected 1, actual 2).
+           * Before: an attempt that found no draft, then found the list's action already ticked off by another attempt
+           * of the same message saving at that moment, answered "There is no NOTE action still to do" (13 of 300
+           * rounds of five saves at once; never two drafts). Now: before that refusal the draft is looked for again;
+           * when the other attempt saved it, the same draft is returned as "already saved". Why: the assistant must
+           * not tell the person the work is not there when it has just been saved.
+           */
+          if (!plan.some((i) => i.draftId === null && i.kind === kind)) {
+            const savedMeanwhile = await already().catch((e) => { if (isMissingColumn(e)) return null; throw e; });
+            if (savedMeanwhile !== null) {
+              await tickOff(db, b, ref, kind, savedMeanwhile, wanted, facts);
+              return { saved: true, draftId: savedMeanwhile, already: true, summary: checked.summary, next: "The same draft is already waiting on 'Assistant drafts to approve'. Nothing was saved twice." };
+            }
+            return { saved: false, problem: `There is no ${kind} action still to do on this message's list. Add it with plan_actions if the message asks for it.` };
+          }
           // Review D29-02: the draft must match an open action's facts (amount, person, date), not only its kind.
           const m = matchAction(plan, kind, facts, wanted);
           if ("problems" in m) return { saved: false, problem: `This draft does not match the message: ${m.problems.join(" | ")}. Correct the draft to what the message says; nothing was saved.` };

@@ -385,3 +385,19 @@ test("D29-02 retest (D32): the drawer is checked by its real number; a wrong nam
   const payload = typeof d.payload_json === "string" ? JSON.parse(d.payload_json) : d.payload_json;
   assert.equal(payload.drawerName, "Drawer 1", "the draft shows the drawer's real name");
 });
+
+// Regression (2 Jan 2027, GitHub run 53272836578: "three at once still give one draft", expected 1, actual 2): an
+// attempt that missed the draft a moment before another attempt saved it answered "There is no NOTE action still to
+// do" instead of returning the saved draft (13 of 300 rounds of five at once before the fix). Many rounds, so the
+// timing window is hit; every attempt must come back with the one draft, and one draft is saved per message.
+test("D25 AI-02 regression: five saves of one message at once, 80 times: always the one draft, never a refusal", { skip: !enabled }, async () => {
+  for (let i = 0; i < 80; i++) {
+    const c = ctx({ messageId: `wamid.${runId}-burst-${i}` });
+    await plan(c, [{ kind: "NOTE", summary: "note for the owner" }]);
+    const res = await Promise.all([1, 2, 3, 4, 5].map(() => runWorkTool(pool, c, "save_draft", note(`Burst ${i}`))));
+    assert.deepEqual(res.filter((r) => !r.saved).map((r) => r.problem), [], `round ${i}: no attempt refused`);
+    assert.equal(new Set(res.map((r) => r.draftId)).size, 1, `round ${i}: one draft`);
+    const [[n]] = await pool.query("SELECT COUNT(*) AS n FROM acct_ai_drafts WHERE legal_business_id = ? AND source_ref = ?", [B, `wa:${c.messageId}`]);
+    assert.equal(Number(n.n), 1, `round ${i}: one draft saved`);
+  }
+});

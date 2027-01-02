@@ -25,7 +25,10 @@ process.env.OLLAMA_URL = "https://ai.example.test";
 process.env.OLLAMA_KEY = "k";
 process.env.WHATSAPP_ACCESS_TOKEN ??= "synthetic-token";
 process.env.WHATSAPP_PHONE_NUMBER_ID ??= "synthetic-sender";
-const B = 970000 + Math.floor(Math.random() * 4000) * 2;
+// Change (2 Jan 2027): its own id range. Before: 970000-977998, shared with auto-post-fair and money-form-references,
+// which leave rows behind (posted entries cannot be deleted), so a run could pick a taken id ("Duplicate entry
+// '970524' for key 'PRIMARY'", GitHub run 53274604241). Now: 1060000-1067998, used by no other suite.
+const B = 1060000 + Math.floor(Math.random() * 4000) * 2;
 const OWNER = B, OTHER = B + 1, DIV = B, BANK = B, SUP = B;
 const owner = { id: OWNER, legal_business_id: B, role: "GROUP_OWNER" };
 const TODAY = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
