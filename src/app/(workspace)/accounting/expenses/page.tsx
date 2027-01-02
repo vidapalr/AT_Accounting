@@ -34,6 +34,7 @@ const messages: Record<string, string> = {
   created: "Expense saved successfully.",
   // 2 Jan 2027 (migration 162): an expense for a chitti.
   "chit-division": "Not saved: an expense for a chitti must be booked to that chitti's division (or one of its branches). Open it again from the chitti's page.",
+  "chit-holder-kind": "Not saved: this chitti's expenses come out of the chit holder's money, so it cannot be a set-up cost or claim GST back. Untick those and save again.",
   "needs-162": "Not saved: expenses for a chitti need the database step 162_chit_cancel_refunds_member_details. Paste it in the phpMyAdmin SQL tab, then try again.",
   "invalid-gst": "Please check the GST boxes: claiming GST back needs the seller's 15-character GSTIN, and the rate must be a number.",
   invalid: "Please check the expense details. The name of the person or shop paid is needed.",

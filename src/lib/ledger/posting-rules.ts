@@ -650,19 +650,31 @@ export function expenseEntry(expense: {
   gst?: { mode: "ITC" | "RCM"; amounts: GstAmounts };
   /** The cost split across branches (a salary by days worked at each). Used only when they add up to the amount. */
   shares?: Array<{ dims: Dimensions; amount: string }>;
+  /**
+   * Author: Ravi Shanker Vidapalapati
+   * Change (2 Jan 2027, owner 19:33 "all the expenses from chit holder"): an expense for a chitti run for the chit
+   * holder. Before: always a business expense account. Now: debited to "Chit money held for the chit holder" (2150),
+   * so it comes out of the holder's money and never reduces the business's profit. Not with a set-up cost or a split.
+   */
+  chargedToChitHolder?: boolean;
 }): JournalDraft {
   const amount = parseMoney(expense.amount);
-  const shares = expense.shares && !expense.gst && !expense.isSetupCost && expense.shares.length > 1
+  if (expense.chargedToChitHolder && expense.isSetupCost) throw new Error(`Expense ${expense.id}: a chit holder's expense cannot be a set-up cost`);
+  const shares = !expense.chargedToChitHolder && expense.shares && !expense.gst && !expense.isSetupCost && expense.shares.length > 1
     && expense.shares.reduce((t, x) => t + parseMoney(x.amount), 0n) === amount ? expense.shares : null;
   const g = gstPaise(expense.gst?.amounts);
   const itc = expense.gst?.mode === "ITC";
   const rcm = expense.gst?.mode === "RCM";
   const memo = expense.isSetupCost
     ? `Set-up cost ${expense.expenseNo} (${expense.category})`
-    : `Expense ${expense.expenseNo} (${expense.category})`;
+    : expense.chargedToChitHolder
+      ? `Expense ${expense.expenseNo} (${expense.category}), charged to the chit holder`
+      : `Expense ${expense.expenseNo} (${expense.category})`;
   const expenseAccount = expense.isSetupCost
     ? ACCOUNT.SETUP_COSTS
-    : expenseAccountForCategory(expense.category);
+    : expense.chargedToChitHolder
+      ? ACCOUNT.CHIT_HOLDER
+      : expenseAccountForCategory(expense.category);
 
   return makeDraft("EXPENSE", expense.id, expense.date, memo, [
     ...(shares

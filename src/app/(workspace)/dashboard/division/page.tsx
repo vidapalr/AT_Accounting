@@ -77,7 +77,7 @@ async function Content({ searchParams }: Props) {
         const data = await loadChitGroup(db, businessId, g.id, [division.id]);
         if (!data || data.schedule.length !== data.group.months) continue;
         const glance = groupGlance({ startMonth: data.group.startMonth, months: data.group.months, schedule: data.schedule, tickets: data.members.filter((m) => m.status === "ACTIVE"), lifts: data.lifts, receipts: data.receipts }, today, from);
-        rows.push({ g: data.group, glance, holder: data.group.runFor === "HOLDER" ? holderBalance(data.lifts, data.transfers) : null });
+        rows.push({ g: data.group, glance, holder: data.group.runFor === "HOLDER" ? holderBalance(data.lifts, data.transfers, data.expenses) : null });
       }
       const sum = (fn: (r: (typeof rows)[number]) => bigint) => rows.reduce((t, r) => t + fn(r), 0n);
       chits = (

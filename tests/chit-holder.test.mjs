@@ -42,7 +42,7 @@ test("the split: fee to us, the rest held for the chit holder; a fee above the l
 test("held, transferred, still to transfer: cancelled ones never count; never more than held", () => {
   const b = holderBalance([{ holder: R(95000), status: "RECORDED" }, { holder: R(70000), status: "CANCELLED" }, { holder: null, status: "RECORDED" }],
     [{ amount: R(40000), status: "RECORDED" }, { amount: R(99999), status: "CANCELLED" }]);
-  assert.deepEqual(b, { held: R(95000), transferred: R(40000), left: R(55000) });
+  assert.deepEqual(b, { held: R(95000), charged: 0n, transferred: R(40000), left: R(55000) });
   assert.equal(holderTransferProblem(R(55000), b.left), null);
   assert.match(holderTransferProblem(R(55000.01), b.left), /more than is held/);
   assert.match(holderTransferProblem(null, b.left), /Type the amount/);
@@ -96,4 +96,16 @@ test("each bank account by division: the parts add up to the balance; no divisio
   assert.deepEqual(canara.parts.map((p) => [p.name, p.held]), [["Abhiram Chits", -R(400000)], ["Abhiram Textiles", R(250000)], ["No division", R(1000)]]);
   assert.equal(canara.total, -R(149000));
   assert.deepEqual(splitByDivision([], names), []);
+});
+
+// 2 Jan 2027 (owner 19:33 "all the expenses from chit holder").
+import { expenseEntry } from "../src/lib/ledger/posting-rules.ts";
+test("a chit holder's expense: off what is still to transfer, booked to 2150, never a set-up cost", () => {
+  const b = holderBalance([{ holder: R(95000), status: "RECORDED" }], [{ amount: R(40000), status: "RECORDED" }],
+    [{ amount: R(700), status: "CONFIRMED" }, { amount: R(300), status: "CANCELLED" }, { amount: R(50), status: "PENDING_APPROVAL" }]);
+  assert.deepEqual(b, { held: R(95000), charged: R(700), transferred: R(40000), left: R(54300) });
+  assert.equal(holderBalance([], [], [{ amount: R(500), status: "CONFIRMED" }]).left, -R(500), "an expense before any lift: the holder owes it");
+  const e = expenseEntry({ id: 1, expenseNo: "EXP-1", date: "2026-12-20", category: "TRANSPORT", description: "x", amount: "700.00", dims: { divisionId: 7, branchId: null }, chargedToChitHolder: true });
+  assert.deepEqual(e.lines.filter((l) => l.debit > 0n).map((l) => [l.accountCode, l.debit]), [["2150", R(700)]]);
+  assert.throws(() => expenseEntry({ id: 2, expenseNo: "EXP-2", date: "2026-12-20", category: "TRANSPORT", description: "x", amount: "1.00", dims: { divisionId: 7, branchId: null }, chargedToChitHolder: true, isSetupCost: true }), /set-up cost/);
 });
