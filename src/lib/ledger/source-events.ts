@@ -1086,6 +1086,13 @@ export async function buildLedgerDrafts(
     list.push({ dims: dims(sh.division_id, sh.branch_id), amount: str(sh.amount) });
     expenseShares.set(Number(sh.expense_id), list);
   }
+  // 2 Jan 2027 (owner 19:33): expenses for a chitti run for the chit holder come out of the holder's money. Read
+  // separately (migrations 161 and 162), so before they are run every expense posts as before.
+  const chargedToHolder = new Set(
+    (await selectOptional(conn,
+      `SELECT e.id FROM acct_expenses e JOIN acct_chit_groups g ON g.legal_business_id = e.legal_business_id AND g.id = e.chit_group_id
+        WHERE e.legal_business_id = ? AND e.status = 'CONFIRMED' AND g.run_for = 'HOLDER'`, [businessId])).map((r) => Number(r.id))
+  );
   const expenseById = new Map<number, Row>();
   for (const e of expenses) {
     const eg = expenseGst.get(Number(e.id));
@@ -1105,6 +1112,7 @@ export async function buildLedgerDrafts(
         isSetupCost: Number(e.is_setup_cost) === 1,
         gst,
         shares: expenseShares.get(Number(e.id)),
+        chargedToChitHolder: chargedToHolder.has(Number(e.id)),
       })
     );
     if (Number(e.is_setup_cost) === 1) {

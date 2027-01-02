@@ -269,7 +269,7 @@ async function Content({ params, searchParams }: Props) {
           <StatTile label="Money out" value={inr(st.totals.moneyOut)} note="Lifts, transfers, money returned" />
           <StatTile label="With the chitti now" value={inr(st.totals.balance)} />
           {holderRun ? <StatTile label="Your fees" value={inr(st.totals.fees)} note={`Held for the chit holder ${inr(st.totals.held)}`} /> : <StatTile label="Foreman income" value={inr(st.totals.income)} />}
-          <StatTile label="Expenses" value={inr(spent)} note="Booked to the chit division" />
+          <StatTile label="Expenses" value={inr(spent)} note={holderRun ? "Paid from the chit holder's money" : "The business's spending"} />
         </div>
         <p data-no-print style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
           <PrintButton label="Print statement" />
@@ -306,7 +306,9 @@ async function Content({ params, searchParams }: Props) {
               <tr key={e.id}><td style={cell}>{e.date}</td><td style={cell}>{e.expenseNo}</td><td style={cell}>{e.category}: {e.description}</td><td style={right}>{inr(e.amount)}</td><td style={cell}>{e.status === "CONFIRMED" ? <Badge tone="ok">Saved</Badge> : <Badge>{e.status.toLowerCase()}</Badge>}</td></tr>
             ))}</tbody></table>
           )}
-          <p style={muted}>Expenses are the business&rsquo;s spending in the chit division, so they reduce your fee or foreman income; they are not taken from the members&rsquo; money.</p>
+          <p style={muted}>{holderRun
+            ? "This chitti is run for the chit holder, so its expenses come out of the money held for the chit holder (see the Chit holder tab); they do not reduce your fee income."
+            : "Expenses are the business's spending in the chit division, so they reduce your foreman income; they are not taken from the members' money."}</p>
         </Section>
       </>
     );
@@ -358,15 +360,16 @@ async function Content({ params, searchParams }: Props) {
       </>
     );
   } else if (tab === "holder") {
-    const bal = holderBalance(lifts, transfers);
+    const bal = holderBalance(lifts, transfers, expenses);
     const liveTransfers = transfers.filter((t) => t.status === "RECORDED");
     const fees = live.reduce((t, l) => t + (l.fee ?? 0n), 0n);
     body = (
       <>
         <div style={tiles}>
           <StatTile label="Held for the chit holder" value={inr(bal.held)} note="Leftover of the months lifted, less your fee" />
+          <StatTile label="Chitti expenses" value={inr(bal.charged)} note="Taken from the chit holder's money" />
           <StatTile label="Transferred" value={inr(bal.transferred)} />
-          <StatTile label="Still to transfer" value={inr(bal.left)} />
+          <StatTile label="Still to transfer" value={inr(bal.left)} note={bal.left < 0n ? "The chit holder owes this back from the next leftover" : undefined} />
           <StatTile label="Your fee so far" value={inr(fees)} note="Your income from this chit" />
         </div>
         <Section title="Month by month">

@@ -85,7 +85,7 @@ after(async () => {
   if (!enabled) return;
   try {
     await pool.query("SET FOREIGN_KEY_CHECKS = 0");
-    for (const t of ["acct_cash_closings", "acct_chit_holder_payments", "acct_chit_receipts", "acct_chit_lifts", "acct_chit_members", "acct_chit_schedule", "acct_chit_groups", "acct_operation_keys",
+    for (const t of ["acct_expenses", "acct_expense_payments", "acct_document_sequences", "acct_cash_closings", "acct_chit_holder_payments", "acct_chit_receipts", "acct_chit_lifts", "acct_chit_members", "acct_chit_schedule", "acct_chit_groups", "acct_operation_keys",
       "acct_bank_accounts", "acct_cash_accounts", "acct_audit_events"])
       await pool.query(`DELETE FROM ${t} WHERE legal_business_id = ?`, [C]).catch(() => undefined);
     await pool.query("SET FOREIGN_KEY_CHECKS = 1");
@@ -239,4 +239,37 @@ test("bank by division works when the bank and cash tables use different text co
   } finally {
     await pool.query(`ALTER TABLE acct_cash_accounts MODIFY cash_name VARCHAR(150) CHARACTER SET utf8mb4 COLLATE ${col.c} ${col.n === "YES" ? "NULL" : "NOT NULL"}`);
   }
+});
+
+
+// 2 Jan 2027 (owner 19:33 "all the expenses from chit holder"): an expense for a chitti run for the chit holder comes out
+// of the holder's money: booked to 2150 (not a business expense), "still to transfer" drops by it, a transfer cannot
+// take it, it cannot be a set-up cost, and who the chitti is run for can no longer change.
+test("a chitti run for the chit holder pays its expenses from the holder's money", { skip: !enabled }, async () => {
+  const expense = await import("../src/lib/expense-create.ts");
+  const { holderBalance } = await import("../src/lib/chit.ts");
+  await pool.query(`INSERT INTO acct_chart_of_accounts (id, legal_business_id, account_code, account_name, account_type, account_subtype, normal_balance, is_posting_account, status, created_by)
+                    VALUES (?, ?, '2200', 'Accrued expenses', 'LIABILITY', 'TEST', 'CREDIT', 1, 'ACTIVE', 1)`, [C * 10 + 9, C]);
+  const form = (x) => {
+    const f = new FormData();
+    const v = { submit_token: randomUUID(), amount: "700", expense_date: "2026-12-20", category: "TRANSPORT", description: "Registration", payee_name: "Office",
+      allocation_level: "DIVISION", division_id: String(DIV), mode: "CONFIRMED", chit_group_id: String(group), ...x };
+    for (const [k, val] of Object.entries(v)) f.set(k, val);
+    return f;
+  };
+  const run = (f) => expense.createExpenseCore({ ...actor, role: "GROUP_OWNER" }, f, { activeDivisionId: DIV }).then(() => "", (e) => (e instanceof expense.ExpenseOutcome ? e.url : `threw ${e.message}`));
+  assert.match(await run(form({ is_setup_cost: "1" })), /result=chit-holder-kind/);
+  assert.match(await run(form({})), /result=created/);
+  const before = await data.loadChitGroup(pool, C, group, null);
+  const bal = holderBalance(before.lifts, before.transfers, before.expenses);
+  assert.equal(bal.charged, R(700));
+  const heldBefore = await balance(ACC.holder);
+  await postNow();
+  assert.equal(await balance(ACC.holder), heldBefore + R(700), "the holder's money goes down by the expense");
+  const [[biz]] = await pool.query(`SELECT COUNT(*) AS n FROM acct_journal_lines l JOIN acct_chart_of_accounts a ON a.id = l.account_id
+                                     WHERE l.legal_business_id = ? AND a.account_type = 'EXPENSE' AND l.description LIKE '%charged to the chit holder%'`, [C]);
+  assert.equal(Number(biz.n), 0, "never a business expense");
+  // A transfer cannot take the expense's share.
+  if (bal.left > 0n) await refused(transfer(Number(bal.left + 1n) / 100), /more than is held/);
+  await refused(save.saveChitRunFor(pool, actor, group, "OWN"), /cannot change now/);
 });

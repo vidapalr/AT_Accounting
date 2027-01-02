@@ -72,6 +72,8 @@ export async function saveChitRunFor(pool: Pool, actor: Actor, groupId: number, 
     const data = await lockedGroup(conn, actor.legal_business_id, groupId);
     if (data.group.runFor === runFor) return;
     if (data.lifts.some((l) => l.status === "RECORDED")) throw new ChitStop("A lift is already recorded, so who the chit is run for cannot change now.");
+    // 2 Jan 2027 (owner 19:33): an expense for the chitti was booked for the business or for the chit holder by this choice.
+    if (data.expenses.some((e) => e.status !== "CANCELLED" && e.status !== "REJECTED")) throw new ChitStop("An expense is recorded for this chitti, so who the chit is run for cannot change now.");
     await conn.execute(`UPDATE acct_chit_groups SET run_for = ? WHERE legal_business_id = ? AND id = ?`, [runFor, actor.legal_business_id, groupId]);
     await conn.execute(
       `INSERT INTO acct_audit_events (legal_business_id, actor_user_id, action, subject_type, subject_id, details_json) VALUES (?, ?, 'CHIT_RUN_FOR_CHANGED', 'CHIT_GROUP', ?, ?)`,
@@ -448,8 +450,10 @@ export async function cancelChitLift(pool: Pool, actor: Actor, groupId: number, 
       throw new ChitStop("This member already paid a later month at the lifted rate. Cancel that payment first.");
     }
     // 2 Jan 2027 (161): the chit holder must not end up paid more than is held for them.
-    const after = holderBalance(live.filter((x) => x.id !== liftId), data.transfers);
-    if (after.left < 0n) throw new ChitStop("More has been transferred to the chit holder than would be held without this lift. Cancel a transfer first.");
+    // Change (2 Jan 2027, owner 19:33): expenses come out of the holder's money too. Refused only when money was
+    // transferred that would then not be covered (an expense alone may leave the holder owing; that is not a transfer).
+    const after = holderBalance(live.filter((x) => x.id !== liftId), data.transfers, data.expenses);
+    if (after.transferred > 0n && after.left < 0n) throw new ChitStop("More has been transferred to the chit holder than would be held without this lift. Cancel a transfer first.");
     const [lock] = await conn.execute<Row[]>(`SELECT id FROM acct_chit_lifts WHERE legal_business_id = ? AND id = ? AND status = 'RECORDED' FOR UPDATE`, [actor.legal_business_id, liftId]);
     if (lock.length !== 1) throw new ChitStop("That lift is already cancelled.");
     const rev = await autoReverseForEdit(conn, { businessId: actor.legal_business_id, userId: actor.id, sourceType: "CHIT_LIFT", sourceId: liftId, reason: `Cancelled: ${reason.trim().slice(0, 200)}` });
@@ -497,7 +501,7 @@ export async function recordChitHolderPayment(pool: Pool, actor: Actor, h: Holde
     if (!data.group.has161) throw new ChitStop(NEEDS_161);
     if (data.group.runFor !== "HOLDER") throw new ChitStop("This chit is not run for a chit holder.");
     if (h.date < monthStart(data.group.startMonth, 1)) throw new ChitStop("The date is before the chit started.");
-    const bal = holderBalance(data.lifts, data.transfers);
+    const bal = holderBalance(data.lifts, data.transfers, data.expenses);
     const problem = holderTransferProblem(h.amount, bal.left);
     if (problem) throw new ChitStop(problem);
     await checkPlace(conn, actor.legal_business_id, h.place, h.method);

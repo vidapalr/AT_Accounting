@@ -217,11 +217,19 @@ export function holderSplit(income: bigint, fee: bigint): { fee: bigint; holder:
   return { fee, holder: income - fee };
 }
 
-/** Held for the chit holder so far, transferred, and still to transfer (recorded lifts and transfers only). */
-export function holderBalance(lifts: Array<{ holder: bigint | null; status: string }>, transfers: Array<{ amount: bigint; status: string }>) {
+/**
+ * Held for the chit holder so far, the chitti's expenses charged to the holder, transferred, and still to transfer
+ * (recorded lifts and transfers, saved expenses only).
+ * Change (2 Jan 2027, owner 19:33 "all the expenses from chit holder"): Before: held less transferred. Now: the
+ * chitti's expenses are taken off too; "left" can be below zero when an expense came before any lift (the holder owes
+ * it back from the next leftover).
+ */
+export function holderBalance(lifts: Array<{ holder: bigint | null; status: string }>, transfers: Array<{ amount: bigint; status: string }>,
+  expenses: Array<{ amount: bigint; status: string }> = []) {
   const held = lifts.filter((l) => l.status === "RECORDED").reduce((t, l) => t + (l.holder ?? 0n), 0n);
   const transferred = transfers.filter((t) => t.status === "RECORDED").reduce((t, x) => t + x.amount, 0n);
-  return { held, transferred, left: held - transferred };
+  const charged = expenses.filter((e) => e.status === "CONFIRMED").reduce((t, e) => t + e.amount, 0n);
+  return { held, charged, transferred, left: held - charged - transferred };
 }
 
 /** A transfer to the chit holder: above zero and not more than is still held. */

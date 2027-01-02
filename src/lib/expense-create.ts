@@ -366,8 +366,11 @@ export async function createExpenseCore(
        * 162 is run it is refused rather than saved without the name. Why: the chitti's statement lists its expenses.
        */
       if (chitGroupId !== null) {
-        const [g] = await conn.execute<RowDataPacket[]>(`SELECT division_id FROM acct_chit_groups WHERE legal_business_id = ? AND id = ?`, [businessId, chitGroupId]);
+        const [g] = await conn.execute<RowDataPacket[]>(`SELECT * FROM acct_chit_groups WHERE legal_business_id = ? AND id = ?`, [businessId, chitGroupId]);
         if (g.length !== 1 || divisionId === null || Number(g[0].division_id) !== divisionId) throw new ExpenseOutcome(`${PAGE}?result=chit-division&chit=${chitGroupId}`);
+        // 2 Jan 2027 (owner 19:33 "all the expenses from chit holder"): a chitti run for the chit holder pays its own
+        // expenses from the holder's money, so it cannot be a set-up cost, split across branches, or claim GST back.
+        if (String(g[0].run_for ?? "OWN") === "HOLDER" && (isSetupCost === 1 || gst.mode === "ITC")) throw new ExpenseOutcome(`${PAGE}?result=chit-holder-kind&chit=${chitGroupId}`);
         try {
           await conn.execute(`UPDATE acct_expenses SET chit_group_id = ? WHERE legal_business_id = ? AND id = ?`, [chitGroupId, businessId, createdId]);
         } catch (e) {
